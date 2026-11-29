@@ -170,7 +170,7 @@ class CategoryController extends Controller
         return response()->json(['message' => 'Category deleted successfully.']);
     }
 
-    public function seed(): JsonResponse
+    public function seed(Request $request): JsonResponse
     {
         if (! Auth::check()) {
             return response()->json(['message' => 'Authentication required.'], 401);
@@ -186,8 +186,22 @@ class CategoryController extends Controller
             ['name' => 'Power Tools', 'description' => 'Cordless drills, grinders, saws, and electric equipment.'],
         ];
 
+        $rawIndices = $request->input('indices');
+        if (is_array($rawIndices)) {
+            $selectedIndices = array_values(array_unique(array_filter(
+                array_map('intval', $rawIndices),
+                fn (int $idx) => $idx >= 0 && $idx < count($samples),
+            )));
+            if (empty($selectedIndices)) {
+                return response()->json(['message' => 'Please select at least one category to add.'], 422);
+            }
+        } else {
+            $selectedIndices = range(0, count($samples) - 1);
+        }
+
         $created = 0;
-        foreach ($samples as $sample) {
+        foreach ($selectedIndices as $idx) {
+            $sample = $samples[$idx];
             $base = $sample['name'];
             $name = $base;
             $suffix = 2;
@@ -203,7 +217,12 @@ class CategoryController extends Controller
             $created++;
         }
 
-        return response()->json(['message' => "{$created} sample categories added."], 201);
+        $label = $created === 1 ? 'category' : 'categories';
+
+        return response()->json([
+            'message' => "{$created} sample {$label} added.",
+            'created' => $created,
+        ], 201);
     }
 
     public function destroyAll(): JsonResponse

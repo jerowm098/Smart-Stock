@@ -3,6 +3,7 @@ import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import Modal, { MODAL_INFO_ICON } from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
 import InfoTip from '../../components/InfoTip.jsx';
 import Tooltip from '../../components/Tooltip.jsx';
 import Alert, { FieldError, Toast } from '../../components/Feedback.jsx';
@@ -101,6 +102,8 @@ export default function Categories() {
     const [optionsOpen, setOptionsOpen] = useState(false);
     const optionsRef = useRef(null);
     const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
     const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
     const [deletingAll, setDeletingAll] = useState(false);
     const [deleteAllError, setDeleteAllError] = useState(null);
@@ -314,17 +317,19 @@ export default function Categories() {
         }
     }
 
-    async function handleSeedCategories() {
+    async function handleSeedCategories(indices) {
         if (seeding) return;
         setSeeding(true);
+        setSeedError(null);
 
         try {
-            const response = await post('/api/categories/seed');
-            setToast(response?.message ?? '7 sample categories added.');
-            notifyConnectedNav('categoryAdded', response?.created ?? 7);
+            const response = await post('/api/categories/seed', { indices });
+            setSeedModalOpen(false);
+            setToast(response?.message ?? 'Sample categories added.');
+            notifyConnectedNav('categoryAdded', response?.created ?? indices.length);
             await refresh();
         } catch (err) {
-            setError(validationMessages(err)[0] ?? err.message ?? 'Could not add sample categories.');
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add sample categories.');
         } finally {
             setSeeding(false);
         }
@@ -474,13 +479,14 @@ export default function Categories() {
                                     disabled={seeding || deletingAll}
                                     onClick={() => {
                                         setOptionsOpen(false);
-                                        handleSeedCategories();
+                                        setSeedError(null);
+                                        setSeedModalOpen(true);
                                     }}
                                 >
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                         <path d="M4 6h16M4 12h16M4 18h10" />
                                     </svg>
-                                    <span>Add 7 sample categories</span>
+                                    <span>Add sample data</span>
                                 </button>
                                 <button
                                     type="button"
@@ -772,7 +778,7 @@ export default function Categories() {
             {showAdd && (
                 <Modal
                     title="Add category"
-                    description="Create a hardware category to organize products."
+                    titleIcon={MODAL_INFO_ICON}
                     className="modal-user-form"
                     loading={saving}
                     onClose={closeAddModal}
@@ -994,6 +1000,20 @@ export default function Categories() {
                     }}
                 />
             )}
+
+            <SampleDataModal
+                open={seedModalOpen}
+                catalogKey="categories"
+                loading={seeding}
+                error={seedError}
+                onConfirm={handleSeedCategories}
+                onCancel={() => {
+                    if (!seeding) {
+                        setSeedModalOpen(false);
+                        setSeedError(null);
+                    }
+                }}
+            />
         </div>
     );
 }
