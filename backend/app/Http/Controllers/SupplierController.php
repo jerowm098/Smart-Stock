@@ -124,9 +124,9 @@ class SupplierController extends Controller
     }
 
     /**
-     * Seed 7 sample hardware suppliers for quick pagination / table testing.
+     * Seed selected sample hardware suppliers (defaults to all 7 when no indices are provided).
      */
-    public function seed(): JsonResponse
+    public function seed(Request $request): JsonResponse
     {
         $user = $this->currentUser();
         if (! $user) {
@@ -143,9 +143,23 @@ class SupplierController extends Controller
             ['name' => 'Apex Power Tools Distribution', 'contact_person' => 'Dennis Aquino', 'phone' => '0923-555-0107', 'email' => 'support@apexpowertools.ph'],
         ];
 
+        $rawIndices = $request->input('indices');
+        if (is_array($rawIndices)) {
+            $selectedIndices = array_values(array_unique(array_filter(
+                array_map('intval', $rawIndices),
+                fn (int $idx) => $idx >= 0 && $idx < count($samples),
+            )));
+            if (empty($selectedIndices)) {
+                return response()->json(['message' => 'Please select at least one supplier to add.'], 422);
+            }
+        } else {
+            $selectedIndices = range(0, count($samples) - 1);
+        }
+
         $created = 0;
 
-        foreach ($samples as $sample) {
+        foreach ($selectedIndices as $idx) {
+            $sample = $samples[$idx];
             $baseName = $sample['name'];
             $name = $baseName;
             $suffix = 2;
@@ -165,8 +179,11 @@ class SupplierController extends Controller
             $created++;
         }
 
+        $label = $created === 1 ? 'supplier' : 'suppliers';
+
         return response()->json([
-            'message' => "{$created} sample suppliers added.",
+            'message' => "{$created} sample {$label} added.",
+            'created' => $created,
         ], 201);
     }
 

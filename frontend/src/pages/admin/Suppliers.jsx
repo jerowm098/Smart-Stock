@@ -6,6 +6,7 @@ import InfoTip from '../../components/InfoTip.jsx';
 import Tooltip from '../../components/Tooltip.jsx';
 import Alert, { FieldError, Toast } from '../../components/Feedback.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
 import { del, get, post, put, validationMessages } from '../../lib/api.js';
 import { formatDate } from '../../lib/format.js';
 import { notifyConnectedNav } from '../../lib/navBadges.js';
@@ -126,6 +127,8 @@ export default function Suppliers() {
     const [suppliersOptionsOpen, setSuppliersOptionsOpen] = useState(false);
     const suppliersOptionsRef = useRef(null);
     const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
     const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
     const [deletingAll, setDeletingAll] = useState(false);
     const [deleteAllError, setDeleteAllError] = useState(null);
@@ -368,17 +371,19 @@ export default function Suppliers() {
         }
     }
 
-    async function handleSeedSuppliers() {
+    async function handleSeedSuppliers(indices) {
         if (seeding) return;
         setSeeding(true);
+        setSeedError(null);
 
         try {
-            const response = await post('/api/suppliers/seed');
-            setToast(response?.message ?? '7 sample suppliers added.');
-            notifyConnectedNav('supplierAdded', response?.created ?? 7);
+            const response = await post('/api/suppliers/seed', { indices });
+            setSeedModalOpen(false);
+            setToast(response?.message ?? 'Sample suppliers added.');
+            notifyConnectedNav('supplierAdded', response?.created ?? indices.length);
             await refresh();
         } catch (err) {
-            setError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample suppliers.');
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample suppliers.');
         } finally {
             setSeeding(false);
         }
@@ -546,7 +551,8 @@ export default function Suppliers() {
                                     disabled={seeding || deletingAll}
                                     onClick={() => {
                                         setSuppliersOptionsOpen(false);
-                                        handleSeedSuppliers();
+                                        setSeedError(null);
+                                        setSeedModalOpen(true);
                                     }}
                                 >
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -555,7 +561,7 @@ export default function Suppliers() {
                                         <circle cx="7" cy="17.5" r="1.5" />
                                         <circle cx="17.5" cy="17.5" r="1.5" />
                                     </svg>
-                                    <span>Add 7 sample suppliers</span>
+                                    <span>Add sample data</span>
                                 </button>
                                 <button
                                     type="button"
@@ -863,105 +869,101 @@ export default function Suppliers() {
             {showAdd && (
                 <Modal
                     title="Add supplier"
-                    description="Register a supplier so you can link incoming deliveries on Stock Inventory."
-                    className="modal-user-create"
+                    titleIcon={MODAL_INFO_ICON}
+                    className="modal-supplier-create"
                     noClose
                     loading={saving}
                     onClose={closeAddModal}
                 >
                     <form className="form" onSubmit={handleSave}>
-                        <div className="field-row">
-                            <label className="field">
-                                <span className="field-label">
-                                    Supplier name
-                                    <InfoTip text="Official business or distributor name shown in Stock-In." />
-                                    <span className="text-danger">*</span>
+                        <label className="field field-supplier-wide">
+                            <span className="field-label">
+                                Supplier name
+                                <InfoTip text="Official business or distributor name shown in Stock-In." />
+                                <span className="text-danger">*</span>
+                            </span>
+                            <div className="input-prefix-wrap has-icon">
+                                <span className="input-prefix input-prefix-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <path d="M3 21h18" />
+                                        <path d="M5 21V7l8-4v18" />
+                                        <path d="M19 21V11l-6-4" />
+                                        <path d="M9 9v.01M9 12v.01M9 15v.01M9 18v.01" />
+                                    </svg>
                                 </span>
-                                <div className="input-prefix-wrap has-icon">
-                                    <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                            <path d="M3 21h18" />
-                                            <path d="M5 21V7l8-4v18" />
-                                            <path d="M19 21V11l-6-4" />
-                                            <path d="M9 9v.01M9 12v.01M9 15v.01M9 18v.01" />
-                                        </svg>
-                                    </span>
-                                    <input
-                                        type="text"
-                                        required
-                                        maxLength={255}
-                                        placeholder="e.g. Metro Steel & Hardware Supply"
-                                        value={form.name}
-                                        onChange={setField('name')}
-                                        autoFocus
-                                    />
-                                </div>
-                            </label>
-                            <label className="field">
-                                <span className="field-label">
-                                    Contact person
-                                    <InfoTip text="Primary sales representative or delivery coordinator." />
+                                <input
+                                    type="text"
+                                    required
+                                    maxLength={255}
+                                    placeholder="e.g. Metro Steel & Hardware Supply"
+                                    value={form.name}
+                                    onChange={setField('name')}
+                                    autoFocus
+                                />
+                            </div>
+                        </label>
+                        <label className="field field-supplier-wide">
+                            <span className="field-label">
+                                Email
+                                <InfoTip text="Optional email address for purchase orders or receipts." />
+                            </span>
+                            <div className="input-prefix-wrap has-icon">
+                                <span className="input-prefix input-prefix-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <rect x="2" y="4" width="20" height="16" rx="2" />
+                                        <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                                    </svg>
                                 </span>
-                                <div className="input-prefix-wrap has-icon">
-                                    <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                            <circle cx="12" cy="8" r="4" />
-                                            <path d="M4 21a8 8 0 0 1 16 0" />
-                                        </svg>
-                                    </span>
-                                    <input
-                                        type="text"
-                                        maxLength={255}
-                                        placeholder="e.g. Juan Dela Cruz"
-                                        value={form.contact_person}
-                                        onChange={setField('contact_person')}
-                                    />
-                                </div>
-                            </label>
-                        </div>
-                        <div className="field-row">
-                            <label className="field">
-                                <span className="field-label">
-                                    Email
-                                    <InfoTip text="Optional email address for purchase orders or receipts." />
+                                <input
+                                    type="email"
+                                    maxLength={255}
+                                    placeholder="e.g. sales@metrosteel.ph"
+                                    value={form.email}
+                                    onChange={setField('email')}
+                                />
+                            </div>
+                        </label>
+                        <label className="field field-supplier-narrow">
+                            <span className="field-label">
+                                Contact person
+                                <InfoTip text="Primary sales representative or delivery coordinator." />
+                            </span>
+                            <div className="input-prefix-wrap has-icon">
+                                <span className="input-prefix input-prefix-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <circle cx="12" cy="8" r="4" />
+                                        <path d="M4 21a8 8 0 0 1 16 0" />
+                                    </svg>
                                 </span>
-                                <div className="input-prefix-wrap has-icon">
-                                    <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                            <rect x="2" y="4" width="20" height="16" rx="2" />
-                                            <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                                        </svg>
-                                    </span>
-                                    <input
-                                        type="email"
-                                        maxLength={255}
-                                        placeholder="e.g. sales@metrosteel.example.com"
-                                        value={form.email}
-                                        onChange={setField('email')}
-                                    />
-                                </div>
-                            </label>
-                            <label className="field">
-                                <span className="field-label">
-                                    Phone
-                                    <InfoTip text="Mobile or landline number for order follow-ups." />
+                                <input
+                                    type="text"
+                                    maxLength={255}
+                                    placeholder="e.g. Juan Dela Cruz"
+                                    value={form.contact_person}
+                                    onChange={setField('contact_person')}
+                                />
+                            </div>
+                        </label>
+                        <label className="field field-supplier-narrow">
+                            <span className="field-label">
+                                Phone
+                                <InfoTip text="Mobile or landline number for order follow-ups." />
+                            </span>
+                            <div className="input-prefix-wrap has-icon">
+                                <span className="input-prefix input-prefix-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+                                    </svg>
                                 </span>
-                                <div className="input-prefix-wrap has-icon">
-                                    <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                            <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
-                                        </svg>
-                                    </span>
-                                    <input
-                                        type="text"
-                                        maxLength={50}
-                                        placeholder="e.g. 0917-123-4567"
-                                        value={form.phone}
-                                        onChange={setField('phone')}
-                                    />
-                                </div>
-                            </label>
-                        </div>
+                                <input
+                                    type="text"
+                                    maxLength={50}
+                                    placeholder="e.g. 0917-123-4567"
+                                    value={form.phone}
+                                    onChange={setField('phone')}
+                                />
+                            </div>
+                        </label>
 
                         {formError && (
                             <div className="alert alert-error" role="alert">
@@ -1176,6 +1178,20 @@ export default function Suppliers() {
                     }}
                 />
             )}
+
+            <SampleDataModal
+                open={seedModalOpen}
+                catalogKey="suppliers"
+                loading={seeding}
+                error={seedError}
+                onConfirm={handleSeedSuppliers}
+                onCancel={() => {
+                    if (!seeding) {
+                        setSeedModalOpen(false);
+                        setSeedError(null);
+                    }
+                }}
+            />
         </div>
     );
 }
