@@ -6,6 +6,7 @@ import InfoTip from '../../components/InfoTip.jsx';
 import Tooltip from '../../components/Tooltip.jsx';
 import Alert, { Toast } from '../../components/Feedback.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
 import { del, get, post, put, validationMessages } from '../../lib/api.js';
 import { notifyConnectedNav } from '../../lib/navBadges.js';
 
@@ -137,6 +138,8 @@ export default function Users() {
     const [usersOptionsOpen, setUsersOptionsOpen] = useState(false);
     const usersOptionsRef = useRef(null);
     const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
     const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
     const [deletingAll, setDeletingAll] = useState(false);
     const [deleteAllError, setDeleteAllError] = useState(null);
@@ -236,17 +239,19 @@ export default function Users() {
         };
     }, [activityOptionsOpen, usersOptionsOpen]);
 
-    async function handleSeedUsers() {
+    async function handleSeedUsers(indices) {
         if (seeding) return;
         setSeeding(true);
+        setSeedError(null);
 
         try {
-            const response = await post('/api/users/seed');
-            setToast(response?.message ?? '7 sample users added.');
-            notifyConnectedNav('userAdded', response?.created ?? 7);
+            const response = await post('/api/users/seed', { indices });
+            setSeedModalOpen(false);
+            setToast(response?.message ?? 'Sample users added.');
+            notifyConnectedNav('userAdded', response?.created ?? indices.length);
             await refresh();
         } catch (err) {
-            setError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample users.');
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample users.');
         } finally {
             setSeeding(false);
         }
@@ -623,7 +628,8 @@ export default function Users() {
                                     disabled={seeding || deletingAll}
                                     onClick={() => {
                                         setUsersOptionsOpen(false);
-                                        handleSeedUsers();
+                                        setSeedError(null);
+                                        setSeedModalOpen(true);
                                     }}
                                 >
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -632,7 +638,7 @@ export default function Users() {
                                         <line x1="19" y1="8" x2="19" y2="14" />
                                         <line x1="22" y1="11" x2="16" y2="11" />
                                     </svg>
-                                    <span>Add 7 sample users</span>
+                                    <span>Add sample data</span>
                                 </button>
                                 <button
                                     type="button"
@@ -1063,7 +1069,7 @@ export default function Users() {
                                         type="email"
                                         required
                                         maxLength={255}
-                                        placeholder="e.g. jdelacruz123@example.com"
+                                        placeholder="e.g. jdelacruz123@gmail.com"
                                         value={createForm.email}
                                         onChange={createSet('email')}
                                     />
@@ -1498,6 +1504,20 @@ export default function Users() {
                     }}
                 />
             )}
+
+            <SampleDataModal
+                open={seedModalOpen}
+                catalogKey="users"
+                loading={seeding}
+                error={seedError}
+                onConfirm={handleSeedUsers}
+                onCancel={() => {
+                    if (!seeding) {
+                        setSeedModalOpen(false);
+                        setSeedError(null);
+                    }
+                }}
+            />
         </div>
     );
 }

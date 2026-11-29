@@ -167,7 +167,7 @@ class UserController extends Controller
     }
 
     /**
-     * Add 7 sample user accounts (demo/testing data, mirrors BackupController::seed).
+     * Add selected sample user accounts (defaults to all 7 when no indices are provided).
      */
     public function seed(Request $request): JsonResponse
     {
@@ -181,14 +181,28 @@ class UserController extends Controller
             ['name' => 'Grace Navarro', 'prefix' => 'gnavarro', 'role' => 'admin'],
         ];
 
+        $rawIndices = $request->input('indices');
+        if (is_array($rawIndices)) {
+            $selectedIndices = array_values(array_unique(array_filter(
+                array_map('intval', $rawIndices),
+                fn (int $idx) => $idx >= 0 && $idx < count($samples),
+            )));
+            if (empty($selectedIndices)) {
+                return response()->json(['message' => 'Please select at least one user to add.'], 422);
+            }
+        } else {
+            $selectedIndices = range(0, count($samples) - 1);
+        }
+
         $hash = Hash::make('123456');
         $created = 0;
 
-        foreach ($samples as $sample) {
+        foreach ($selectedIndices as $idx) {
+            $sample = $samples[$idx];
             $suffix = 1;
             do {
                 $username = $sample['prefix'] . ($suffix === 1 ? '' : $suffix);
-                $email = $username . '@smartstock.local';
+                $email = $username . '@gmail.com';
                 $exists = User::where('username', $username)->orWhere('email', $email)->exists();
                 $suffix++;
             } while ($exists);
@@ -204,8 +218,11 @@ class UserController extends Controller
             $created++;
         }
 
+        $label = $created === 1 ? 'user' : 'users';
+
         return response()->json([
-            'message' => "{$created} sample users added.",
+            'message' => "{$created} sample {$label} added.",
+            'created' => $created,
         ], 201);
     }
 

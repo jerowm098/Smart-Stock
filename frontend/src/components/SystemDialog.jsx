@@ -242,7 +242,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared }) {
                                             type="email"
                                             required
                                             maxLength={255}
-                                            placeholder="e.g. jdelacruz123@example.com"
+                                            placeholder="e.g. jdelacruz123@gmail.com"
                                             value={form.email}
                                             onChange={setField('email')}
                                             disabled={saving}
