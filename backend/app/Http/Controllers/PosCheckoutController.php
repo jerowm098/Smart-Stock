@@ -106,10 +106,16 @@ class PosCheckoutController extends Controller
                         ->orderByDesc('stock_ins.id')
                         ->limit(1);
                 },
+                'last_sold_at' => function ($sub) {
+                    $sub->select('sales.created_at')
+                        ->from('sale_items')
+                        ->join('sales', 'sale_items.sale_id', '=', 'sales.id')
+                        ->whereColumn('sale_items.product_id', 'products.id')
+                        ->orderByDesc('sales.created_at')
+                        ->orderByDesc('sale_items.id')
+                        ->limit(1);
+                },
             ])
-            // Most recently added-or-updated products first, consistent with the
-            // Admin tables: a newly stocked or newly added item floats to the
-            // top so cashiers immediately see what changed in the catalog.
             ->orderByDesc('updated_at');
 
         if ($search !== '') {
@@ -128,7 +134,20 @@ class PosCheckoutController extends Controller
             });
         }
 
-        return response()->json($query->get()->map(fn (Product $product) => $this->formatCatalogProduct($product)));
+        // Most recently bought products float to the very start of the POS
+        // catalog; items never sold yet follow in newest-updated order.
+        $ordered = $query->get()->sort(function (Product $a, Product $b) {
+            $aSold = $a->last_sold_at ? strtotime((string) $a->last_sold_at) : 0;
+            $bSold = $b->last_sold_at ? strtotime((string) $b->last_sold_at) : 0;
+            if ($aSold !== $bSold) {
+                return $bSold <=> $aSold;
+            }
+            $aUpd = $a->updated_at ? $a->updated_at->getTimestamp() : 0;
+            $bUpd = $b->updated_at ? $b->updated_at->getTimestamp() : 0;
+            return $bUpd <=> $aUpd;
+        })->values();
+
+        return response()->json($ordered->map(fn (Product $product) => $this->formatCatalogProduct($product)));
     }
 
     /**

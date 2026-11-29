@@ -399,13 +399,21 @@ export default function PosTerminal({ channel = 'cashier' }) {
     function finalizeSaleUi() {
         const updates = receipt?.stockUpdates ?? [];
         if (updates.length > 0) {
-            setItems((current) =>
-                current.map((item) => {
-                    const updated = updates.find((row) => row.id === item.id);
-
-                    return updated ? { ...item, ...updated } : item;
-                }),
-            );
+            const updateMap = new Map(updates.map((row) => [row.id, row]));
+            setItems((current) => {
+                const bought = [];
+                const rest = [];
+                for (const item of current) {
+                    const updated = updateMap.get(item.id);
+                    if (updated) {
+                        bought.push({ ...item, ...updated });
+                    } else {
+                        rest.push(item);
+                    }
+                }
+                return [...bought, ...rest];
+            });
+            setPage(1);
         }
 
         setCart([]);
