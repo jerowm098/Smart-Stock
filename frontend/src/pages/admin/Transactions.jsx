@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
 import Alert, { Toast } from '../../components/Feedback.jsx';
 import Modal from '../../components/Modal.jsx';
 import { del, exportFile, get, post, validationMessages } from '../../lib/api.js';
@@ -117,6 +118,8 @@ export default function Transactions() {
     const [txnOptionsOpen, setTxnOptionsOpen] = useState(false);
     const txnOptionsRef = useRef(null);
     const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
     const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
     const [deletingAll, setDeletingAll] = useState(false);
     const [deleteAllError, setDeleteAllError] = useState(null);
@@ -374,20 +377,19 @@ export default function Transactions() {
         }
     }
 
-    async function handleSeedTransactions() {
+    async function handleSeedTransactions(indices) {
         if (seeding) return;
         setSeeding(true);
+        setSeedError(null);
 
         try {
-            const response = await post('/api/dashboard/transactions/seed');
-            setToast({ tone: 'success', text: response?.message ?? '7 sample transactions added.' });
-            notifyConnectedNav('transactionAdded', response?.created ?? 7);
+            const response = await post('/api/dashboard/transactions/seed', { indices });
+            setSeedModalOpen(false);
+            setToast({ tone: 'success', text: response?.message ?? 'Sample transactions added.' });
+            notifyConnectedNav('transactionAdded', response?.created ?? indices.length);
             await refresh();
         } catch (err) {
-            setToast({
-                tone: 'error',
-                text: validationMessages(err)[0] ?? err.message ?? 'Could not add the sample transactions.',
-            });
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample transactions.');
         } finally {
             setSeeding(false);
         }
@@ -694,7 +696,8 @@ export default function Transactions() {
                                     disabled={seeding || deletingAll}
                                     onClick={() => {
                                         setTxnOptionsOpen(false);
-                                        handleSeedTransactions();
+                                        setSeedError(null);
+                                        setSeedModalOpen(true);
                                     }}
                                 >
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -702,7 +705,7 @@ export default function Transactions() {
                                         <path d="M9 8h6" />
                                         <path d="M9 12h6" />
                                     </svg>
-                                    <span>Add 7 sample transactions</span>
+                                    <span>Add sample data</span>
                                 </button>
                                 <button
                                     type="button"
@@ -1357,6 +1360,20 @@ export default function Transactions() {
                     }}
                 />
             )}
+
+            <SampleDataModal
+                open={seedModalOpen}
+                catalogKey="transactions"
+                loading={seeding}
+                error={seedError}
+                onConfirm={handleSeedTransactions}
+                onCancel={() => {
+                    if (!seeding) {
+                        setSeedModalOpen(false);
+                        setSeedError(null);
+                    }
+                }}
+            />
         </div>
     );
 }
