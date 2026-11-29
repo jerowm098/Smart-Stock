@@ -144,6 +144,41 @@
     box-sizing: border-box;
 }
 
+@supports not selector(::-webkit-scrollbar) {
+    * {
+        scrollbar-width: thin;
+        scrollbar-color: transparent transparent;
+    }
+    *:hover {
+        scrollbar-color: var(--scroll-thumb) transparent;
+    }
+}
+
+*::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+*::-webkit-scrollbar-corner {
+    background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+    background: var(--scroll-thumb-hover);
+    background-clip: content-box;
+}
+
 html,
 body,
 #root {
@@ -1013,8 +1048,6 @@ body:has(.app-shell) {
     min-height: 0;
     margin-right: -14px;
     padding-right: 10px;
-    scrollbar-width: thin;
-    scrollbar-color: var(--scroll-thumb) transparent;
 }
 
 .nav::-webkit-scrollbar {
@@ -1024,7 +1057,7 @@ body:has(.app-shell) {
     background: transparent;
 }
 .nav::-webkit-scrollbar-thumb {
-    background: var(--scroll-thumb);
+    background: transparent;
     border-radius: 999px;
     border: 2px solid transparent;
     background-clip: content-box;
@@ -1289,11 +1322,9 @@ body:has(.app-shell) {
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: none;
-    scrollbar-width: thin;
-    scrollbar-color: var(--scroll-thumb) transparent;
 }
 
-/* Custom scrollbar — WebKit/Blink */
+/* Custom scrollbar — WebKit/Blink (revealed only when hovering the scrollbar itself) */
 .content-scroll::-webkit-scrollbar {
     width: 10px;
 }
@@ -1301,7 +1332,7 @@ body:has(.app-shell) {
     background: transparent;
 }
 .content-scroll::-webkit-scrollbar-thumb {
-    background: var(--scroll-thumb);
+    background: transparent;
     border-radius: 999px;
     border: 2px solid transparent;
     background-clip: content-box;
@@ -1328,8 +1359,6 @@ html.landing-page body {
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: none;
-    scrollbar-width: thin;
-    scrollbar-color: var(--scroll-thumb) transparent;
 }
 .landing-scroll::-webkit-scrollbar {
     width: 10px;
@@ -1338,7 +1367,7 @@ html.landing-page body {
     background: transparent;
 }
 .landing-scroll::-webkit-scrollbar-thumb {
-    background: var(--scroll-thumb);
+    background: transparent;
     border-radius: 999px;
     border: 2px solid transparent;
     background-clip: content-box;
@@ -2163,6 +2192,12 @@ html.landing-page body {
     .modal-user-create .field-row { grid-template-columns: 1fr; }
 }
 .field-password-fixed { max-width: 400px; }
+
+/* Add supplier modal: single-column stack preserving the exact input widths
+   from the previous 2-column (1.45fr / 1fr inside 660px) layout. */
+.modal-supplier-create { width: min(400px, 100%); }
+.field-supplier-wide { max-width: 360px; }
+.field-supplier-narrow { max-width: 248px; }
 
 /* Reset password holds only two stacked fields — narrower still. */
 .modal-reset { width: min(360px, 100%); }
@@ -3588,17 +3623,20 @@ button.pos-card:disabled { cursor: not-allowed; }
     border: 1px solid var(--border-soft);
     border-radius: 10px;
     background: var(--inset-bg);
-    scrollbar-width: thin;
-    scrollbar-color: var(--scroll-thumb) transparent;
 }
 
 .cart-lines::-webkit-scrollbar { width: 8px; }
 .cart-lines::-webkit-scrollbar-track { background: transparent; }
 .cart-lines::-webkit-scrollbar-thumb {
-    background: var(--scroll-thumb);
+    background: transparent;
     border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
 }
-.cart-lines::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); }
+.cart-lines::-webkit-scrollbar-thumb:hover {
+    background: var(--scroll-thumb-hover);
+    background-clip: content-box;
+}
 
 /* Loading skeleton: the placeholder rows are not a real cart, so keep the list
    scrollbar-free until the live data arrives. */
@@ -3808,6 +3846,38 @@ button.pos-card:disabled { cursor: not-allowed; }
     gap: 16px;
 }
 
+.dashboard-grid-2 > .card {
+    display: flex;
+    flex-direction: column;
+}
+
+.dashboard-grid-2 > .card > .table-shell,
+.dashboard-grid-2 > .card > .revenue-chart-wrap {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 216px;
+}
+
+.dashboard-grid-2 > .card > .table-shell {
+    background: var(--surface);
+}
+
+.dashboard-grid-2 > .card > .revenue-chart-wrap {
+    justify-content: center;
+}
+
+.dashboard-grid-2 > .card > .table-shell > .table-wrap {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+}
+
+.dashboard-grid-2 > .card > .table-shell > .table-empty,
+.dashboard-grid-2 > .card > .table-shell > .table-wrap > .table-empty {
+    flex: 1;
+}
+
 @media (max-width: 1024px) {
     .dashboard-grid-2 {
         grid-template-columns: 1fr;
@@ -3845,4 +3915,101 @@ button.pos-card:disabled { cursor: not-allowed; }
     fill: var(--muted);
     font-size: 11px;
     font-family: inherit;
+}
+
+/* ── Sample Data Preview & Select Modal ────────────────────────────────── */
+.modal-sample-data {
+    width: min(920px, 100%);
+}
+
+.modal-sample-products {
+    border-radius: 6px;
+}
+
+.field-empty-cta {
+    display: inline-block;
+    font-size: 12.5px;
+    color: var(--danger-text);
+    line-height: 1.4;
+}
+
+.field-inline-link {
+    font-size: inherit;
+    font-weight: 600;
+    padding: 0;
+    display: inline;
+    color: var(--primary);
+}
+
+.overview-date {
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.dashboard-grid-2 .table th {
+    padding: 10px 12px;
+}
+
+.dashboard-grid-2 .table td {
+    padding: 10px 12px;
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.dashboard-grid-2 .table-empty {
+    padding: 36px 20px;
+}
+
+.dashboard-grid-2 .table td.overview-ellipsis {
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sample-select-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 2px 2px 0;
+}
+
+.sample-select-all {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+    user-select: none;
+}
+
+.sample-select-count {
+    font-size: 13px;
+}
+
+.sample-checkbox {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--primary);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.sample-preview-shell {
+    background: var(--surface);
+}
+
+.sample-preview-table th.sample-check-col,
+.sample-preview-table td.sample-check-col {
+    width: 42px;
+    padding-right: 6px;
+}
+
+.sample-preview-table tbody tr.is-selected {
+    background-color: var(--surface);
+    background-image: linear-gradient(var(--row-hover), var(--row-hover));
 }
