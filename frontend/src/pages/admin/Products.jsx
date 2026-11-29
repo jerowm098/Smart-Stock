@@ -6,6 +6,7 @@ import InfoTip from '../../components/InfoTip.jsx';
 import Tooltip from '../../components/Tooltip.jsx';
 import { FieldError, Toast } from '../../components/Feedback.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
 import { del, get, post, put, validationMessages } from '../../lib/api.js';
 import { formatPeso, timeAgo } from '../../lib/format.js';
 import { clearConnectedNav, notifyConnectedNav } from '../../lib/navBadges.js';
@@ -324,6 +325,8 @@ export default function Products() {
     const [productsOptionsOpen, setProductsOptionsOpen] = useState(false);
     const productsOptionsRef = useRef(null);
     const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
     const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
     const [deletingAll, setDeletingAll] = useState(false);
     const [deleteAllError, setDeleteAllError] = useState(null);
@@ -1384,14 +1387,16 @@ export default function Products() {
         }
     }
 
-    async function handleSeedProducts() {
+    async function handleSeedProducts(indices) {
         if (seeding) return;
         setSeeding(true);
+        setSeedError(null);
 
         try {
-            const response = await post('/api/inventory/seed');
-            setMessage(response?.message ?? '7 sample products added.');
-            notifyConnectedNav('productAdded', response?.created ?? 7);
+            const response = await post('/api/inventory/seed', { indices });
+            setSeedModalOpen(false);
+            setMessage(response?.message ?? 'Sample products added.');
+            notifyConnectedNav('productAdded', response?.created ?? indices.length);
             if (Number(response?.created_categories) > 0) {
                 notifyConnectedNav('categoriesSynced', Number(response.created_categories));
             }
@@ -1400,7 +1405,7 @@ export default function Products() {
             }
             await refresh();
         } catch (err) {
-            setError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample products.');
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample products.');
         } finally {
             setSeeding(false);
         }
@@ -2024,7 +2029,8 @@ export default function Products() {
                                             disabled={seeding || deletingAll}
                                             onClick={() => {
                                                 setProductsOptionsOpen(false);
-                                                handleSeedProducts();
+                                                setSeedError(null);
+                                                setSeedModalOpen(true);
                                             }}
                                         >
                                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2032,7 +2038,7 @@ export default function Products() {
                                                 <path d="m3.3 7 8.7 5 8.7-5" />
                                                 <path d="M12 22V12" />
                                             </svg>
-                                            <span>Add 7 sample products</span>
+                                            <span>Add sample data</span>
                                         </button>
                                         <button
                                             type="button"
@@ -3149,6 +3155,20 @@ export default function Products() {
                     }}
                 />
             )}
+
+            <SampleDataModal
+                open={seedModalOpen}
+                catalogKey="products"
+                loading={seeding}
+                error={seedError}
+                onConfirm={handleSeedProducts}
+                onCancel={() => {
+                    if (!seeding) {
+                        setSeedModalOpen(false);
+                        setSeedError(null);
+                    }
+                }}
+            />
         </div>
     );
 }
