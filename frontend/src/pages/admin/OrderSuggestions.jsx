@@ -3,6 +3,7 @@ import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import Modal from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
 import Tooltip from '../../components/Tooltip.jsx';
 import Alert, { Toast } from '../../components/Feedback.jsx';
 import { exportFile, del, get, post, validationMessages } from '../../lib/api.js';
@@ -159,6 +160,8 @@ export default function OrderSuggestions() {
     const [suggestionsOptionsOpen, setSuggestionsOptionsOpen] = useState(false);
     const suggestionsOptionsRef = useRef(null);
     const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
     const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
     const [deletingAll, setDeletingAll] = useState(false);
     const [deleteAllError, setDeleteAllError] = useState(null);
@@ -333,14 +336,16 @@ export default function OrderSuggestions() {
         }
     }
 
-    async function handleSeedSuggestions() {
+    async function handleSeedSuggestions(indices) {
         if (seeding) return;
         setSeeding(true);
+        setSeedError(null);
 
         try {
-            const response = await post('/api/dashboard/order-suggestions/seed');
-            setMessage(response?.message ?? '7 sample order suggestions added.');
-            notifyConnectedNav('suggestionAdded', response?.created ?? 7);
+            const response = await post('/api/dashboard/order-suggestions/seed', { indices });
+            setSeedModalOpen(false);
+            setMessage(response?.message ?? 'Sample order suggestions added.');
+            notifyConnectedNav('suggestionAdded', response?.created ?? indices.length);
             if ((response?.created_products ?? 0) > 0) {
                 notifyConnectedNav('productAdded', response.created_products);
             }
@@ -355,7 +360,7 @@ export default function OrderSuggestions() {
             }
             await refresh();
         } catch (err) {
-            setError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample suggestions.');
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample suggestions.');
         } finally {
             setSeeding(false);
         }
@@ -821,13 +826,14 @@ export default function OrderSuggestions() {
                                                     disabled={seeding || deletingAll}
                                                     onClick={() => {
                                                         setSuggestionsOptionsOpen(false);
-                                                        handleSeedSuggestions();
+                                                        setSeedError(null);
+                                                        setSeedModalOpen(true);
                                                     }}
                                                 >
                                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                                         <path d="M9 12h6m-6 3.75h6M9 4.5h6M6.75 6.75h10.5a1.5 1.5 0 011.5 1.5v10.5a1.5 1.5 0 01-1.5 1.5H6.75a1.5 1.5 0 01-1.5-1.5V8.25a1.5 1.5 0 011.5-1.5z" />
                                                     </svg>
-                                                    <span>Add 7 sample suggestions</span>
+                                                    <span>Add sample data</span>
                                                 </button>
                                             )}
                                             <button
@@ -1505,6 +1511,20 @@ export default function OrderSuggestions() {
                 }}
             />
         )}
+
+        <SampleDataModal
+            open={seedModalOpen}
+            catalogKey="orderSuggestions"
+            loading={seeding}
+            error={seedError}
+            onConfirm={handleSeedSuggestions}
+            onCancel={() => {
+                if (!seeding) {
+                    setSeedModalOpen(false);
+                    setSeedError(null);
+                }
+            }}
+        />
         </>
     );
 }

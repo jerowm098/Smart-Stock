@@ -275,10 +275,33 @@ class TransactionSuggestionController extends Controller
     }
 
     /**
-     * Seed 7 sample active order suggestions for quick pagination / table testing.
+     * Seed selected sample active order suggestions (defaults to all 7 when no indices are provided).
      */
-    public function seed(): JsonResponse
+    public function seed(Request $request): JsonResponse
     {
+        $presets = [
+            ['urgency' => 'critical', 'avg_daily' => 4.2, 'reorder_point' => 15, 'suggested_qty' => 30, 'reason' => 'Critical: under 2 days of supply left at current sales velocity.'],
+            ['urgency' => 'critical', 'avg_daily' => 3.5, 'reorder_point' => 14, 'suggested_qty' => 25, 'reason' => 'Critical: projected stockout within 3 days at current demand.'],
+            ['urgency' => 'critical', 'avg_daily' => 2.8, 'reorder_point' => 12, 'suggested_qty' => 20, 'reason' => 'Critical: stock is at or below the configured reorder threshold.'],
+            ['urgency' => 'low', 'avg_daily' => 2.1, 'reorder_point' => 10, 'suggested_qty' => 18, 'reason' => 'Stock is below the 7-day reorder point based on recent POS demand.'],
+            ['urgency' => 'low', 'avg_daily' => 1.6, 'reorder_point' => 10, 'suggested_qty' => 15, 'reason' => 'Below safety stock buffer; suggested top-up restores 30-day supply.'],
+            ['urgency' => 'low', 'avg_daily' => 1.1, 'reorder_point' => 8, 'suggested_qty' => 12, 'reason' => 'Moderate sales pace; restock recommended before next week.'],
+            ['urgency' => 'low', 'avg_daily' => 0.7, 'reorder_point' => 6, 'suggested_qty' => 10, 'reason' => 'Flagged below reorder point; top-up restores 30-day coverage.'],
+        ];
+
+        $rawIndices = $request->input('indices');
+        if (is_array($rawIndices)) {
+            $selectedIndices = array_values(array_unique(array_filter(
+                array_map('intval', $rawIndices),
+                fn (int $idx) => $idx >= 0 && $idx < count($presets),
+            )));
+            if (empty($selectedIndices)) {
+                return response()->json(['message' => 'Please select at least one order suggestion to add.'], 422);
+            }
+        } else {
+            $selectedIndices = range(0, count($presets) - 1);
+        }
+
         $user = Auth::user();
         $products = \App\Models\Product::orderBy('id')->limit(7)->get();
         $createdProductsCount = 0;
@@ -407,18 +430,9 @@ class TransactionSuggestionController extends Controller
             }
         }
 
-        $presets = [
-            ['urgency' => 'critical', 'avg_daily' => 4.2, 'reorder_point' => 15, 'suggested_qty' => 30, 'reason' => 'Critical: under 2 days of supply left at current sales velocity.'],
-            ['urgency' => 'critical', 'avg_daily' => 3.5, 'reorder_point' => 14, 'suggested_qty' => 25, 'reason' => 'Critical: projected stockout within 3 days at current demand.'],
-            ['urgency' => 'critical', 'avg_daily' => 2.8, 'reorder_point' => 12, 'suggested_qty' => 20, 'reason' => 'Critical: stock is at or below the configured reorder threshold.'],
-            ['urgency' => 'low', 'avg_daily' => 2.1, 'reorder_point' => 10, 'suggested_qty' => 18, 'reason' => 'Stock is below the 7-day reorder point based on recent POS demand.'],
-            ['urgency' => 'low', 'avg_daily' => 1.6, 'reorder_point' => 10, 'suggested_qty' => 15, 'reason' => 'Below safety stock buffer; suggested top-up restores 30-day supply.'],
-            ['urgency' => 'low', 'avg_daily' => 1.1, 'reorder_point' => 8, 'suggested_qty' => 12, 'reason' => 'Moderate sales pace; restock recommended before next week.'],
-            ['urgency' => 'low', 'avg_daily' => 0.7, 'reorder_point' => 6, 'suggested_qty' => 10, 'reason' => 'Flagged below reorder point; top-up restores 30-day coverage.'],
-        ];
-
         $created = 0;
-        foreach ($presets as $i => $preset) {
+        foreach ($selectedIndices as $i) {
+            $preset = $presets[$i];
             $product = $products[$i % $products->count()];
             OrderSuggestion::create([
                 'product_id' => $product->id,
@@ -435,8 +449,10 @@ class TransactionSuggestionController extends Controller
             $created++;
         }
 
+        $label = $created === 1 ? 'order suggestion' : 'order suggestions';
+
         return response()->json([
-            'message' => "{$created} sample order suggestions added.",
+            'message' => "{$created} sample {$label} added.",
             'created' => $created,
             'created_products' => $createdProductsCount,
             'created_sales' => $createdSalesCount,
