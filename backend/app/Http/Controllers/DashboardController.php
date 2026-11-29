@@ -147,11 +147,13 @@ class DashboardController extends Controller
                 return [
                     'id'              => $si->id,
                     'product_name'    => $si->product?->name ?? '—',
+                    'sku'             => $si->product?->sku ?? '—',
                     'supplier_name'   => $si->supplier?->name ?? '—',
                     'quantity'        => $si->quantity_received,
                     'unit'            => $si->unit_of_measure,
                     'staff_name'      => $si->staff?->name ?? '—',
-                    'date'            => $si->created_at->format('M d, Y g:i A'),
+                    'note'            => $si->note ?: null,
+                    'date'            => $si->created_at->format('m/d/Y H:i'),
                 ];
             });
 
@@ -635,25 +637,29 @@ class DashboardController extends Controller
             ->join('sales', 'sale_items.sale_id', '=', 'sales.id')
             ->select(
                 'sale_items.id',
+                'sales.id as sale_id',
+                'sales.channel',
                 'products.name as product_name',
+                'products.sku',
                 'sale_items.quantity',
                 'sale_items.unit_price',
                 'sale_items.line_total',
                 'sales.created_at'
             )
             ->orderByDesc('sales.created_at')
-            // Kept at 5 to match recentStockIns() so the two side-by-side
-            // dashboard panels render the same number of rows.
             ->limit(5)
             ->get()
             ->map(function ($item) {
                 return [
                     'id'           => $item->id,
+                    'receipt_no'   => 'SS-' . str_pad((string) $item->sale_id, 6, '0', STR_PAD_LEFT),
+                    'channel'      => $item->channel ?? 'cashier',
                     'product_name' => $item->product_name ?? '—',
+                    'sku'          => $item->sku ?? '—',
                     'quantity'     => $item->quantity,
                     'unit_price'   => $item->unit_price,
                     'line_total'   => $item->line_total,
-                    'date'         => \Carbon\Carbon::parse($item->created_at)->format('M d, Y g:i A'),
+                    'date'         => \Carbon\Carbon::parse($item->created_at)->format('m/d/Y H:i'),
                 ];
             });
 
@@ -661,22 +667,35 @@ class DashboardController extends Controller
     }
 
     /**
-     * Seed 7 sample transactions for quick pagination / table testing.
+     * Seed selected sample transactions (defaults to all 7 when no indices are provided).
      */
-    public function seedTransactions(): JsonResponse
+    public function seedTransactions(Request $request): JsonResponse
     {
         $user = Auth::user();
         if (! $user) {
             return response()->json(['message' => 'Unauthenticated'], 401);
         }
 
-        $products = Product::orderBy('id')->limit(7)->get();
         $sampleTotals = [150.00, 245.00, 380.00, 120.00, 540.00, 290.00, 460.00];
+        $rawIndices = $request->input('indices');
+        if (is_array($rawIndices)) {
+            $selectedIndices = array_values(array_unique(array_filter(
+                array_map('intval', $rawIndices),
+                fn (int $idx) => $idx >= 0 && $idx < count($sampleTotals),
+            )));
+            if (empty($selectedIndices)) {
+                return response()->json(['message' => 'Please select at least one transaction to add.'], 422);
+            }
+        } else {
+            $selectedIndices = range(0, count($sampleTotals) - 1);
+        }
+
+        $products = Product::orderBy('id')->limit(7)->get();
         $cashier = \App\Models\User::where('role', 'cashier')->first();
         $created = 0;
 
-        DB::transaction(function () use ($products, $sampleTotals, $user, $cashier, &$created) {
-            for ($i = 0; $i < 7; $i++) {
+        DB::transaction(function () use ($products, $sampleTotals, $selectedIndices, $user, $cashier, &$created) {
+            foreach ($selectedIndices as $i) {
                 $product = $products->isNotEmpty() ? $products[$i % $products->count()] : null;
                 $qty = ($i % 3) + 1;
                 $unitPrice = $product ? (float) ($product->price ?: 100) : $sampleTotals[$i];
@@ -710,8 +729,11 @@ class DashboardController extends Controller
             }
         });
 
+        $label = $created === 1 ? 'transaction' : 'transactions';
+
         return response()->json([
-            'message' => "{$created} sample transactions added.",
+            'message' => "{$created} sample {$label} added.",
+            'created' => $created,
         ], 201);
     }
 

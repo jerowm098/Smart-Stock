@@ -1,14 +1,32 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import { Link } from 'react-router-dom';
-import { Toast } from '../../components/Feedback.jsx';
-import { get, post, validationMessages } from '../../lib/api.js';
+import Modal, { MODAL_INFO_ICON } from '../../components/Modal.jsx';
+import { get } from '../../lib/api.js';
 import { formatPeso } from '../../lib/format.js';
-import { notifyConnectedNav } from '../../lib/navBadges.js';
 
 // Restock Suggestions pager: 5 rows per page (same compact chevron pager as
 // the Products / Transactions / Stock Inventory tables).
 const SUGGESTIONS_PER_PAGE = 5;
+const OVERVIEW_LIST_LIMIT = 5;
+
+function formatNumericDate(value) {
+    if (!value) return '—';
+    const str = String(value).trim();
+    if (/^\d{2}\/\d{2}\/\d{4}\s+\d{2}:\d{2}$/.test(str)) {
+        return str;
+    }
+    const parsed = new Date(str);
+    if (Number.isNaN(parsed.getTime())) {
+        return str;
+    }
+    const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+    const dd = String(parsed.getDate()).padStart(2, '0');
+    const yyyy = parsed.getFullYear();
+    const hh = String(parsed.getHours()).padStart(2, '0');
+    const min = String(parsed.getMinutes()).padStart(2, '0');
+    return `${mm}/${dd}/${yyyy} ${hh}:${min}`;
+}
 
 const URGENCY_RANK = { critical: 0, low: 1 };
 
@@ -33,10 +51,7 @@ export default function Dashboard() {
     const [sortBy, setSortBy] = useState(null);
     const [sortDir, setSortDir] = useState(null);
     const [page, setPage] = useState(1);
-    const [suggestionsOptionsOpen, setSuggestionsOptionsOpen] = useState(false);
-    const suggestionsOptionsRef = useRef(null);
-    const [seedingSuggestions, setSeedingSuggestions] = useState(false);
-    const [toast, setToast] = useState(null);
+    const [detailModal, setDetailModal] = useState(null);
 
     const loadStats = useCallback(async (silent = false) => {
         try {
@@ -68,54 +83,6 @@ export default function Dashboard() {
     useEffect(() => {
         loadStats();
     }, [loadStats]);
-
-    useEffect(() => {
-        if (!suggestionsOptionsOpen) return;
-        const onDown = (event) => {
-            if (suggestionsOptionsRef.current && !suggestionsOptionsRef.current.contains(event.target)) {
-                setSuggestionsOptionsOpen(false);
-            }
-        };
-        const onKey = (event) => {
-            if (event.key === 'Escape') setSuggestionsOptionsOpen(false);
-        };
-        document.addEventListener('mousedown', onDown);
-        document.addEventListener('keydown', onKey);
-        return () => {
-            document.removeEventListener('mousedown', onDown);
-            document.removeEventListener('keydown', onKey);
-        };
-    }, [suggestionsOptionsOpen]);
-
-    async function handleSeedSuggestions() {
-        if (seedingSuggestions) return;
-        setSeedingSuggestions(true);
-        try {
-            const response = await post('/api/dashboard/order-suggestions/seed');
-            setToast({ tone: 'success', text: response?.message ?? '7 sample order suggestions added.' });
-            notifyConnectedNav('suggestionAdded', response?.created ?? 7);
-            if ((response?.created_products ?? 0) > 0) {
-                notifyConnectedNav('productAdded', response.created_products);
-            }
-            if ((response?.created_sales ?? 0) > 0) {
-                notifyConnectedNav('saleCompleted', response.created_sales);
-            }
-            if ((response?.created_categories ?? 0) > 0) {
-                notifyConnectedNav('categoriesSynced', response.created_categories);
-            }
-            if ((response?.created_suppliers ?? 0) > 0) {
-                notifyConnectedNav('suppliersSynced', response.created_suppliers);
-            }
-            await loadStats(true);
-        } catch (err) {
-            setToast({
-                tone: 'error',
-                text: validationMessages(err)[0] ?? err.message ?? 'Could not add sample suggestions.',
-            });
-        } finally {
-            setSeedingSuggestions(false);
-        }
-    }
 
     /** Column sort: 1st click asc → 2nd desc → 3rd back to the default order. */
     function toggleSort(field) {
@@ -190,8 +157,6 @@ export default function Dashboard() {
                     </div>
                 </header>
             </section>
-
-            {toast && <Toast tone={toast.tone} onClose={() => setToast(null)}>{toast.text}</Toast>}
 
             {loading && (
                 /* Loading phase: the hero above stays put (its loadbar is the
@@ -368,6 +333,12 @@ export default function Dashboard() {
                             ) : (
                                 <div className="table-shell">
                                     <div className="table-empty table-empty-solid">
+                                        <span className="table-empty-icon" aria-hidden="true">
+                                            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                                                <path d="M3 3v18h18" />
+                                                <path d="M7 14l4-4 4 3 5-6" />
+                                            </svg>
+                                        </span>
                                         <p className="table-empty-title">No revenue data yet</p>
                                         <p className="table-empty-sub">Completed POS sales over the last 30 days will plot here.</p>
                                     </div>
@@ -394,16 +365,18 @@ export default function Dashboard() {
                                         <thead>
                                             <tr>
                                                 <th>Product</th>
-                                                <th>SKU</th>
                                                 <th>Sold</th>
                                                 <th>Revenue</th>
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {topProducts.map((p) => (
-                                                <tr key={p.id}>
-                                                    <td><strong>{p.name}</strong></td>
-                                                    <td className="mono">{p.sku}</td>
+                                            {topProducts.slice(0, OVERVIEW_LIST_LIMIT).map((p) => (
+                                                <tr
+                                                    key={p.id}
+                                                    className="row-clickable"
+                                                    onClick={() => setDetailModal({ type: 'top_product', item: p })}
+                                                >
+                                                    <td className="overview-ellipsis" title={p.name}><strong>{p.name}</strong></td>
                                                     <td>{p.total_qty}</td>
                                                     <td><strong>{formatPeso(p.total_revenue)}</strong></td>
                                                 </tr>
@@ -412,6 +385,13 @@ export default function Dashboard() {
                                     </table>
                                     {topProducts.length === 0 && (
                                         <div className="table-empty table-empty-solid">
+                                            <span className="table-empty-icon" aria-hidden="true">
+                                                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                                                    <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+                                                    <path d="m3.3 7 8.7 5 8.7-5" />
+                                                    <path d="M12 22V12" />
+                                                </svg>
+                                            </span>
                                             <p className="table-empty-title">No product sales yet</p>
                                             <p className="table-empty-sub">Top-selling hardware items will rank here once sales are recorded.</p>
                                         </div>
@@ -428,54 +408,17 @@ export default function Dashboard() {
                                 <h3>Restock Suggestions</h3>
                                 <p className="muted">Demand-based restocking recommendations.</p>
                             </div>
-                            <div className="head-actions">
-                                <Link
-                                    to="/order-suggestions"
-                                    className="icon-btn is-outlined"
-                                    aria-label="View all restock suggestions"
-                                    title="View all"
-                                >
-                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                        <path d="M7 17L17 7" />
-                                        <path d="M7 7h10v10" />
-                                    </svg>
-                                </Link>
-                                <div className="activity-options" ref={suggestionsOptionsRef}>
-                                    <button
-                                        type="button"
-                                        className="icon-btn is-outlined"
-                                        onClick={() => setSuggestionsOptionsOpen((open) => !open)}
-                                        aria-haspopup="menu"
-                                        aria-expanded={suggestionsOptionsOpen}
-                                        aria-label="Restock suggestion options"
-                                    >
-                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" aria-hidden="true">
-                                            <circle cx="12" cy="5" r="1.7" />
-                                            <circle cx="12" cy="12" r="1.7" />
-                                            <circle cx="12" cy="19" r="1.7" />
-                                        </svg>
-                                    </button>
-                                    {suggestionsOptionsOpen && (
-                                        <div className="activity-options-panel" role="menu" aria-label="Restock suggestion options">
-                                            <button
-                                                type="button"
-                                                className="activity-options-item"
-                                                role="menuitem"
-                                                disabled={seedingSuggestions}
-                                                onClick={() => {
-                                                    setSuggestionsOptionsOpen(false);
-                                                    handleSeedSuggestions();
-                                                }}
-                                            >
-                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                                    <path d="M9 12h6m-6 3.75h6M9 4.5h6M6.75 6.75h10.5a1.5 1.5 0 011.5 1.5v10.5a1.5 1.5 0 01-1.5 1.5H6.75a1.5 1.5 0 01-1.5-1.5V8.25a1.5 1.5 0 011.5-1.5z" />
-                                                </svg>
-                                                <span>Add 7 sample suggestions</span>
-                                            </button>
-                                        </div>
-                                    )}
-                                </div>
-                            </div>
+                            <Link
+                                to="/order-suggestions"
+                                className="icon-btn is-outlined"
+                                aria-label="View all restock suggestions"
+                                title="View all"
+                            >
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="M7 17L17 7" />
+                                    <path d="M7 7h10v10" />
+                                </svg>
+                            </Link>
                         </div>
                         <div className="table-shell">
                             <div className="table-wrap">
@@ -520,7 +463,11 @@ export default function Dashboard() {
                                     </thead>
                                     <tbody>
                                         {pagedSuggestions.map((s) => (
-                                            <tr key={s.id}>
+                                            <tr
+                                                key={s.id}
+                                                className="row-clickable"
+                                                onClick={() => setDetailModal({ type: 'suggestion', item: s })}
+                                            >
                                                 <td><strong>{s.name}</strong></td>
                                                 <td className="mono">{s.sku}</td>
                                                 <td>{s.current_stock}</td>
@@ -606,24 +553,34 @@ export default function Dashboard() {
                                         <thead>
                                             <tr>
                                                 <th>Product</th>
-                                                <th>Qty</th>
                                                 <th>Total</th>
                                                 <th>Date</th>
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {recentSales.map((s) => (
-                                                <tr key={s.id}>
-                                                    <td><strong>{s.product_name}</strong></td>
-                                                    <td>{s.quantity}</td>
+                                            {recentSales.slice(0, OVERVIEW_LIST_LIMIT).map((s) => (
+                                                <tr
+                                                    key={s.id}
+                                                    className="row-clickable"
+                                                    onClick={() => setDetailModal({ type: 'sale', item: s })}
+                                                >
+                                                    <td className="overview-ellipsis" title={s.product_name}><strong>{s.product_name}</strong></td>
                                                     <td><strong>{formatPeso(s.line_total)}</strong></td>
-                                                    <td className="txn-date">{s.date}</td>
+                                                    <td className="overview-date">{formatNumericDate(s.date)}</td>
                                                 </tr>
                                             ))}
                                         </tbody>
                                     </table>
                                     {recentSales.length === 0 && (
                                         <div className="table-empty table-empty-solid">
+                                            <span className="table-empty-icon" aria-hidden="true">
+                                                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                                                    <path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z" />
+                                                    <path d="M8 7h8" />
+                                                    <path d="M8 11h8" />
+                                                    <path d="M8 15h5" />
+                                                </svg>
+                                            </span>
                                             <p className="table-empty-title">No recent sales</p>
                                             <p className="table-empty-sub">Completed POS checkouts will appear here.</p>
                                         </div>
@@ -652,23 +609,32 @@ export default function Dashboard() {
                                             <tr>
                                                 <th>Product</th>
                                                 <th>Supplier</th>
-                                                <th>Qty</th>
                                                 <th>Date</th>
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {recentStockIns.map((si) => (
-                                                <tr key={si.id}>
-                                                    <td><strong>{si.product_name}</strong></td>
-                                                    <td>{si.supplier_name}</td>
-                                                    <td>+{si.quantity} {si.unit}</td>
-                                                    <td className="txn-date">{si.date}</td>
+                                            {recentStockIns.slice(0, OVERVIEW_LIST_LIMIT).map((si) => (
+                                                <tr
+                                                    key={si.id}
+                                                    className="row-clickable"
+                                                    onClick={() => setDetailModal({ type: 'stock_in', item: si })}
+                                                >
+                                                    <td className="overview-ellipsis" title={si.product_name}><strong>{si.product_name}</strong></td>
+                                                    <td className="overview-ellipsis" title={si.supplier_name}>{si.supplier_name}</td>
+                                                    <td className="overview-date">{formatNumericDate(si.date)}</td>
                                                 </tr>
                                             ))}
                                         </tbody>
                                     </table>
                                     {recentStockIns.length === 0 && (
                                         <div className="table-empty table-empty-solid">
+                                            <span className="table-empty-icon" aria-hidden="true">
+                                                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                                    <path d="M7 10l5 5 5-5" />
+                                                    <path d="M12 15V3" />
+                                                </svg>
+                                            </span>
                                             <p className="table-empty-title">No recent stock-ins</p>
                                             <p className="table-empty-sub">Logged supplier deliveries will appear here.</p>
                                         </div>
@@ -678,6 +644,165 @@ export default function Dashboard() {
                         </section>
                     </div>
                 </>
+            )}
+
+            {detailModal && (
+                <Modal
+                    title={
+                        detailModal.type === 'top_product'
+                            ? 'Top-Selling Product Details'
+                            : detailModal.type === 'sale'
+                                ? 'Recent Sale Details'
+                                : detailModal.type === 'stock_in'
+                                    ? 'Recent Stock-In Details'
+                                    : 'Restock Suggestion Details'
+                    }
+                    titleIcon={MODAL_INFO_ICON}
+                    className="modal-detail-wide"
+                    onClose={() => setDetailModal(null)}
+                >
+                    {detailModal.type === 'top_product' && (
+                        <dl className="activity-detail-list detail-grid-2">
+                            <div className="activity-detail-item">
+                                <dt>Product</dt>
+                                <dd><strong>{detailModal.item.name}</strong></dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>SKU</dt>
+                                <dd className="mono">{detailModal.item.sku || '—'}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Units Sold</dt>
+                                <dd>{detailModal.item.total_qty}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Total Revenue</dt>
+                                <dd><strong>{formatPeso(detailModal.item.total_revenue)}</strong></dd>
+                            </div>
+                        </dl>
+                    )}
+
+                    {detailModal.type === 'sale' && (
+                        <dl className="activity-detail-list detail-grid-2">
+                            <div className="activity-detail-item">
+                                <dt>Receipt</dt>
+                                <dd className="mono">{detailModal.item.receipt_no || '—'}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Type</dt>
+                                <dd>
+                                    <span className={`pill ${detailModal.item.channel === 'admin' ? 'pill-info' : 'pill-neutral'}`}>
+                                        {detailModal.item.channel === 'admin' ? 'Admin POS' : 'Cashier POS'}
+                                    </span>
+                                </dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Product</dt>
+                                <dd><strong>{detailModal.item.product_name}</strong></dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>SKU</dt>
+                                <dd className="mono">{detailModal.item.sku || '—'}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Quantity</dt>
+                                <dd>{detailModal.item.quantity}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Unit Price</dt>
+                                <dd>{formatPeso(detailModal.item.unit_price)}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Total</dt>
+                                <dd><strong>{formatPeso(detailModal.item.line_total)}</strong></dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Date</dt>
+                                <dd>{formatNumericDate(detailModal.item.date)}</dd>
+                            </div>
+                        </dl>
+                    )}
+
+                    {detailModal.type === 'stock_in' && (
+                        <dl className="activity-detail-list detail-grid-2">
+                            <div className="activity-detail-item">
+                                <dt>Product</dt>
+                                <dd><strong>{detailModal.item.product_name}</strong></dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>SKU</dt>
+                                <dd className="mono">{detailModal.item.sku || '—'}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Supplier</dt>
+                                <dd>{detailModal.item.supplier_name || '—'}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Quantity</dt>
+                                <dd>+{detailModal.item.quantity} {detailModal.item.unit || ''}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Logged By</dt>
+                                <dd>{detailModal.item.staff_name || '—'}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Date</dt>
+                                <dd>{formatNumericDate(detailModal.item.date)}</dd>
+                            </div>
+                            {detailModal.item.note && (
+                                <div className="activity-detail-item detail-span-2">
+                                    <dt>Note</dt>
+                                    <dd>{detailModal.item.note}</dd>
+                                </div>
+                            )}
+                        </dl>
+                    )}
+
+                    {detailModal.type === 'suggestion' && (
+                        <dl className="activity-detail-list detail-grid-2">
+                            <div className="activity-detail-item">
+                                <dt>Product</dt>
+                                <dd><strong>{detailModal.item.name}</strong></dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>SKU</dt>
+                                <dd className="mono">{detailModal.item.sku || '—'}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Current Stock</dt>
+                                <dd>{detailModal.item.current_stock}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Suggested Qty</dt>
+                                <dd><strong>{detailModal.item.suggested_qty}</strong></dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Urgency</dt>
+                                <dd>
+                                    <span className={`urgency-badge ${detailModal.item.urgency === 'critical' ? 'is-critical' : 'is-low'}`}>
+                                        {detailModal.item.urgency}
+                                    </span>
+                                </dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Reorder Point</dt>
+                                <dd>{detailModal.item.reorder_point ?? '—'}</dd>
+                            </div>
+                            {detailModal.item.reason && (
+                                <div className="activity-detail-item detail-span-2">
+                                    <dt>Reason</dt>
+                                    <dd>{detailModal.item.reason}</dd>
+                                </div>
+                            )}
+                        </dl>
+                    )}
+
+                    <div className="modal-actions modal-actions-center">
+                        <button type="button" className="btn btn-ghost" onClick={() => setDetailModal(null)}>
+                            Close
+                        </button>
+                    </div>
+                </Modal>
             )}
         </section>
     );
