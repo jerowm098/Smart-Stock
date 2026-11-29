@@ -136,10 +136,14 @@ export default function AppLayout() {
     const navItems = nav.flatMap((section) => section.items);
     const current = navItems.find((item) => location.pathname.startsWith(item.to));
     const title = current?.label ?? 'Smart-Stock';
-    const isSupplierFromStockIn =
-        user?.role === 'admin'
-        && location.pathname.startsWith('/suppliers')
-        && Boolean(location.state?.fromStockIn);
+    const stockInDrilldown =
+        user?.role === 'admin' && Boolean(location.state?.fromStockIn)
+            ? (location.pathname.startsWith('/suppliers')
+                ? { to: '/suppliers', label: 'Suppliers', icon: 'truck' }
+                : location.pathname.startsWith('/categories')
+                    ? { to: '/categories', label: 'Categories', icon: 'tag' }
+                    : null)
+            : null;
 
     // Close the mobile drawer whenever the route changes.
     useEffect(() => {
@@ -178,23 +182,31 @@ export default function AppLayout() {
                 <div className="role-chip">{user?.role === 'admin' ? 'Administrator' : 'Cashier'}</div>
 
                 <nav className="nav">
-                    {isSupplierFromStockIn ? (
+                    {stockInDrilldown ? (
                         <div className="nav-group">
                             <button
                                 type="button"
                                 className="nav-back-btn"
-                                onClick={() => navigate('/stock-in')}
+                                onClick={() => navigate(
+                                    '/stock-in',
+                                    location.state?.returnToReceiveModal
+                                        ? { state: { reopenReceiveModal: true } }
+                                        : undefined,
+                                )}
                             >
                                 <Icon name="back" />
                                 <span>Back</span>
                             </button>
                             <NavLink
-                                to="/suppliers"
-                                state={{ fromStockIn: true }}
+                                to={stockInDrilldown.to}
+                                state={{
+                                    fromStockIn: true,
+                                    returnToReceiveModal: Boolean(location.state?.returnToReceiveModal),
+                                }}
                                 className="nav-link is-active"
                             >
-                                <Icon name="truck" />
-                                <span>Suppliers</span>
+                                <Icon name={stockInDrilldown.icon} />
+                                <span>{stockInDrilldown.label}</span>
                             </NavLink>
                         </div>
                     ) : nav.map((section, index) => (

@@ -850,6 +850,9 @@ public function getProducts(Request $request): JsonResponse
             ['name' => 'THHN Wire 12 AWG', 'category' => 'Electrical', 'category_desc' => 'Wires, conduits, switches, breakers, and lighting.', 'price' => 38, 'current_stock' => 80, 'reorder_threshold' => 25, 'receiving_unit' => 'meter', 'note' => 'Supplier delivery — DR #1045'],
             ['name' => 'Common Wire Nails 2in', 'category' => 'Fasteners', 'category_desc' => 'Nails, screws, bolts, anchors, and washers.', 'price' => 85, 'current_stock' => 0, 'reorder_threshold' => 10, 'receiving_unit' => 'kilogram', 'note' => 'Initial stock entry — awaiting restock'],
             ['name' => 'Cordless Drill 18V', 'category' => 'Power Tools', 'category_desc' => 'Cordless drills, grinders, saws, and electric equipment.', 'price' => 1850, 'current_stock' => 3, 'reorder_threshold' => 5, 'receiving_unit' => 'piece', 'note' => 'Received — warranty sealed'],
+            ['name' => 'Angle Grinder 4in', 'category' => 'Power Tools', 'category_desc' => 'Cordless drills, grinders, saws, and electric equipment.', 'price' => 1450, 'current_stock' => 2, 'reorder_threshold' => 0, 'receiving_unit' => 'piece', 'note' => 'Damaged casing reported during inspection', 'is_defect' => true, 'is_active' => false],
+            ['name' => 'Steel Measuring Tape 5m', 'category' => 'Hand Tools', 'category_desc' => 'Manual carpentry and workshop hand tools.', 'price' => 185, 'current_stock' => 12, 'reorder_threshold' => 6, 'receiving_unit' => 'piece', 'note' => 'Deactivated from active catalog', 'is_active' => false],
+            ['name' => 'Marine Plywood 1/2in', 'category' => 'Building Materials', 'category_desc' => 'Cement, lumber, aggregates, and structural supplies.', 'price' => 920, 'current_stock' => 18, 'reorder_threshold' => 8, 'receiving_unit' => 'piece', 'note' => 'Supplier deactivated — awaiting new vendor', 'is_active' => false, 'inactive_supplier' => true],
         ];
 
         $createdSuppliers = 0;
@@ -890,10 +893,24 @@ public function getProducts(Request $request): JsonResponse
             $suppliers = Supplier::active()->orderBy('id')->get();
         }
 
+        $rawIndices = $request->input('indices');
+        if (is_array($rawIndices)) {
+            $selectedIndices = array_values(array_unique(array_filter(
+                array_map('intval', $rawIndices),
+                fn (int $idx) => $idx >= 0 && $idx < count($samples),
+            )));
+            if (empty($selectedIndices)) {
+                return response()->json(['message' => 'Please select at least one product to add.'], 422);
+            }
+        } else {
+            $selectedIndices = range(0, count($samples) - 1);
+        }
+
         $created = 0;
         $createdCategories = 0;
 
-        foreach ($samples as $index => $sample) {
+        foreach ($selectedIndices as $index) {
+            $sample = $samples[$index];
             $baseName = $sample['name'];
             $name = $baseName;
             $suffix = 2;
@@ -913,33 +930,64 @@ public function getProducts(Request $request): JsonResponse
                 $createdCategories++;
             }
 
+            $isDefect = (bool) ($sample['is_defect'] ?? false);
+            $isActive = array_key_exists('is_active', $sample) ? (bool) $sample['is_active'] : true;
+            $needsInactiveSupplier = (bool) ($sample['inactive_supplier'] ?? false);
+
+            $sku = $this->generateSku($name);
+            if ($isDefect) {
+                $baseDefSku = $sku . '-DEF';
+                $sku = $baseDefSku;
+                $defSuffix = 2;
+                while (Product::where('sku', $sku)->exists()) {
+                    $sku = "{$baseDefSku}-{$defSuffix}";
+                    $defSuffix++;
+                }
+            }
+
             $product = Product::create([
                 'name' => $name,
-                'sku' => $this->generateSku($name),
+                'sku' => $sku,
                 'category' => $sample['category'],
                 'category_id' => $categoryId,
                 'price' => $sample['price'],
                 'current_stock' => $sample['current_stock'],
                 'reorder_threshold' => $sample['reorder_threshold'],
                 'receiving_unit' => $sample['receiving_unit'],
-                'is_active' => true,
+                'is_active' => $isActive,
                 'is_listed' => true,
-                'is_queue_dismissed' => false,
+                'is_queue_dismissed' => $isDefect,
+                'is_defect' => $isDefect,
             ]);
 
-            $supplier = $suppliers->isNotEmpty()
-                ? $suppliers[$index % $suppliers->count()]
-                : null;
+            if ($needsInactiveSupplier) {
+                $inactiveSupplier = Supplier::where('is_active', false)->orderBy('id')->first();
+                if (! $inactiveSupplier) {
+                    $inactiveSupplier = Supplier::create([
+                        'name' => 'Legacy Timber & Hardware Corp.',
+                        'contact_person' => 'Victor Soriano',
+                        'phone' => '0924-555-0199',
+                        'email' => 'archive@legacytimber.ph',
+                        'is_active' => false,
+                    ]);
+                }
+                $supplier = $inactiveSupplier;
+            } else {
+                $supplier = $suppliers->isNotEmpty()
+                    ? $suppliers[$index % $suppliers->count()]
+                    : null;
+            }
 
             if ($supplier) {
+                $receivedQty = $isDefect ? 0 : $sample['current_stock'];
                 StockIn::create([
                     'product_id' => $product->id,
                     'user_id' => $user->id,
                     'supplier_id' => $supplier->id,
-                    'quantity_received' => $sample['current_stock'],
+                    'quantity_received' => $receivedQty,
                     'unit_of_measure' => $sample['receiving_unit'],
                     'unit_conversion' => 1,
-                    'piece_delta' => $sample['current_stock'],
+                    'piece_delta' => $receivedQty,
                     'stock_before' => 0,
                     'stock_after' => $sample['current_stock'],
                     'note' => $sample['note'] ?? 'Received',
@@ -949,8 +997,10 @@ public function getProducts(Request $request): JsonResponse
             $created++;
         }
 
+        $label = $created === 1 ? 'product' : 'products';
+
         return response()->json([
-            'message' => "{$created} sample products added.",
+            'message' => "{$created} sample {$label} added.",
             'created' => $created,
             'created_categories' => $createdCategories,
             'created_suppliers' => $createdSuppliers,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import { FieldError, Toast } from '../../components/Feedback.jsx';
 import { get, post, put, del, validationMessages } from '../../lib/api.js';
@@ -9,8 +9,11 @@ import { prefetchPriceHint } from '../../lib/priceHints.js';
 import Modal from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
 import Tooltip from '../../components/Tooltip.jsx';
 import InfoTip from '../../components/InfoTip.jsx';
+
+const RECEIVE_DRAFT_KEY = 'smartstock_receive_new_draft';
 
 const ADJUST_REASONS = [
     { value: 'damaged', label: 'Damaged items' },
@@ -421,6 +424,7 @@ function stockStatusPill(product) {
 
 export default function StockIn() {
     const navigate = useNavigate();
+    const location = useLocation();
     const stockTableRef = useRef(null);
     const statGridRef = useRef(null);
     const [activeStat, setActiveStat] = useState(null);
@@ -457,6 +461,7 @@ export default function StockIn() {
     const [addOpen, setAddOpen] = useState(false);
     const [addForm, setAddForm] = useState(EMPTY_ADD_FORM);
     const [addSubmitting, setAddSubmitting] = useState(false);
+    const [addAttempted, setAddAttempted] = useState(false);
     const [addError, setAddError] = useState(null);
     const [addFieldErrors, setAddFieldErrors] = useState([]);
     const [suggestions, setSuggestions] = useState({});
@@ -490,6 +495,8 @@ export default function StockIn() {
     const [stockOptionsOpen, setStockOptionsOpen] = useState(false);
     const stockOptionsRef = useRef(null);
     const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
     const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
     const [deletingAll, setDeletingAll] = useState(false);
     const [deleteAllError, setDeleteAllError] = useState(null);
@@ -872,8 +879,10 @@ export default function StockIn() {
         categoryTouchedRef.current = false;
         setShowAllUnits(false);
         setShowAllCategories(false);
+        setAddAttempted(false);
         setAddError(null);
         setAddFieldErrors([]);
+        try { sessionStorage.removeItem(RECEIVE_DRAFT_KEY); } catch {}
         setAddOpen(true);
     }
 
@@ -890,9 +899,71 @@ export default function StockIn() {
         categoryTouchedRef.current = false;
         setShowAllUnits(false);
         setShowAllCategories(false);
+        setAddAttempted(false);
         setAddError(null);
         setAddFieldErrors([]);
+        try { sessionStorage.removeItem(RECEIVE_DRAFT_KEY); } catch {}
     }
+
+    function navigateFromReceiveModal(targetPath) {
+        try {
+            sessionStorage.setItem(
+                RECEIVE_DRAFT_KEY,
+                JSON.stringify({
+                    addForm,
+                    suggestions,
+                    showAllUnits,
+                    showAllCategories,
+                    reorderTouched: reorderTouchedRef.current,
+                    unitTouched: unitTouchedRef.current,
+                    categoryTouched: categoryTouchedRef.current,
+                }),
+            );
+        } catch {}
+        navigate(targetPath, { state: { fromStockIn: true, returnToReceiveModal: true } });
+    }
+
+    // Re-open Receive New Stock modal with preserved form draft when returning
+    // via the Back button after adding a supplier or category.
+    useEffect(() => {
+        if (!location.state?.reopenReceiveModal) return;
+
+        try {
+            const raw = sessionStorage.getItem(RECEIVE_DRAFT_KEY);
+            sessionStorage.removeItem(RECEIVE_DRAFT_KEY);
+            if (raw) {
+                const draft = JSON.parse(raw);
+                const restoredForm = { ...EMPTY_ADD_FORM, ...(draft?.addForm ?? {}) };
+                setAddForm(restoredForm);
+                setSuggestions(draft?.suggestions ?? {});
+                setShowAllUnits(Boolean(draft?.showAllUnits));
+                setShowAllCategories(Boolean(draft?.showAllCategories));
+                currentNameRef.current = '';
+                lastSuggestedName.current = '';
+                reorderTouchedRef.current = Boolean(draft?.reorderTouched);
+                unitTouchedRef.current = Boolean(draft?.unitTouched);
+                categoryTouchedRef.current = Boolean(draft?.categoryTouched);
+            }
+        } catch {}
+
+        setAddAttempted(false);
+        setAddError(null);
+        setAddFieldErrors([]);
+        setAddOpen(true);
+        navigate('/stock-in', { replace: true, state: null });
+    }, [location.state?.reopenReceiveModal, navigate]);
+
+    // Auto-match smart category suggestion once categories load (e.g. right after
+    // returning from Categories via Back while a product name is already typed).
+    useEffect(() => {
+        if (!addOpen || categoriesList.length === 0 || categoryTouchedRef.current) return;
+        const catMatch = matchCategorySuggestion(addForm.name, dropdownCategories);
+        if (!catMatch) return;
+        setAddForm((current) => {
+            if (categoryTouchedRef.current || current.category === catMatch) return current;
+            return { ...current, category: catMatch };
+        });
+    }, [addOpen, addForm.name, categoriesList.length, dropdownCategories]);
 
     // Merge the ghost hints into any field left blank, so the preview values
     // are used on submit even though they were only placeholders. Anything the
@@ -977,14 +1048,16 @@ export default function StockIn() {
         }
     }
 
-    async function handleSeedProducts() {
+    async function handleSeedProducts(indices) {
         if (seeding) return;
         setSeeding(true);
+        setSeedError(null);
 
         try {
-            const response = await post('/api/inventory/seed');
-            setToast(response?.message ?? '7 sample products added.');
-            notifyConnectedNav('productAdded', response?.created ?? 7);
+            const response = await post('/api/inventory/seed', { indices });
+            setSeedModalOpen(false);
+            setToast(response?.message ?? 'Sample products added.');
+            notifyConnectedNav('productAdded', response?.created ?? indices.length);
             if (Number(response?.created_categories) > 0) {
                 notifyConnectedNav('categoriesSynced', Number(response.created_categories));
             }
@@ -993,7 +1066,7 @@ export default function StockIn() {
             }
             await refresh();
         } catch (err) {
-            setError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample products.');
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample products.');
         } finally {
             setSeeding(false);
         }
@@ -1165,6 +1238,11 @@ export default function StockIn() {
 
         try {
             const merged = mergeSuggestions();
+            setAddAttempted(true);
+            if (suppliers.length === 0 || !merged.supplier_id || categoriesList.length === 0 || !String(merged.category ?? '').trim()) {
+                setAddSubmitting(false);
+                return;
+            }
             const baseName = String(merged.name ?? '').trim();
             const specDigits = String(merged.spec_value ?? '').replace(/[^0-9]/g, '');
             const unitMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === merged.unit_choice);
@@ -1557,7 +1635,8 @@ export default function StockIn() {
                                         disabled={seeding || deletingAll}
                                         onClick={() => {
                                             setStockOptionsOpen(false);
-                                            handleSeedProducts();
+                                            setSeedError(null);
+                                            setSeedModalOpen(true);
                                         }}
                                     >
                                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1565,7 +1644,7 @@ export default function StockIn() {
                                             <path d="m3.3 7 8.7 5 8.7-5" />
                                             <path d="M12 22V12" />
                                         </svg>
-                                        <span>Add 7 sample products</span>
+                                        <span>Add sample data</span>
                                     </button>
                                     <button
                                         type="button"
@@ -1698,17 +1777,6 @@ export default function StockIn() {
                                                     </svg>
                                                 </Tooltip>
                                                 <Tooltip
-                                                    label={product.is_defect ? 'Defect items cannot be edited' : 'Edit stock'}
-                                                    className="btn btn-ghost btn-sm action-icon-btn"
-                                                    disabled={Boolean(product.is_defect)}
-                                                    onClick={() => openReceive(product)}
-                                                >
-                                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                        <path d="M12 20h9" />
-                                                        <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                                                    </svg>
-                                                </Tooltip>
-                                                <Tooltip
                                                     label={product.is_defect ? 'Defect items cannot be adjusted' : 'Adjust stock'}
                                                     className="btn btn-ghost btn-sm action-icon-btn"
                                                     disabled={Boolean(product.is_defect)}
@@ -1728,6 +1796,17 @@ export default function StockIn() {
                                                         <line x1="14" x2="14" y1="2" y2="6" />
                                                         <line x1="8" x2="8" y1="10" y2="14" />
                                                         <line x1="16" x2="16" y1="18" y2="22" />
+                                                    </svg>
+                                                </Tooltip>
+                                                <Tooltip
+                                                    label={product.is_defect ? 'Defect items cannot be edited' : 'Edit stock'}
+                                                    className="btn btn-ghost btn-sm action-icon-btn"
+                                                    disabled={Boolean(product.is_defect)}
+                                                    onClick={() => openReceive(product)}
+                                                >
+                                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                        <path d="M12 20h9" />
+                                                        <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
                                                     </svg>
                                                 </Tooltip>
                                                 {product.is_active ? (
@@ -2345,7 +2424,7 @@ export default function StockIn() {
                                                     if (!unitTouchedRef.current && rule) {
                                                         next.unit_choice = rule.defaultUnit;
                                                     }
-                                                    if (!categoryTouchedRef.current && catMatch) {
+                                                    if (!categoryTouchedRef.current && categoriesList.length > 0 && catMatch) {
                                                         next.category = catMatch;
                                                     }
                                                     return next;
@@ -2553,36 +2632,68 @@ export default function StockIn() {
 
                             <div className="receive-modal-aside">
                                 <label className="field">
-                                    <span className="field-label">Supplier <InfoTip text="Supplier who delivered the stock. Choose 'No supplier' if none." /></span>
-                                    <select className="input" disabled={suppliers.length === 0} {...addInput('supplier_id')}>
-                                        <option value="" disabled hidden>No supplier</option>
+                                    <span className="field-label">
+                                        Supplier
+                                        <InfoTip text="Supplier who delivered the stock." />
+                                        <span className="text-danger">*</span>
+                                    </span>
+                                    <select className="input" required disabled={suppliers.length === 0} {...addInput('supplier_id')}>
+                                        <option value="" disabled hidden>
+                                            {suppliers.length === 0 ? 'No suppliers yet' : 'Select supplier'}
+                                        </option>
                                         {suppliers.map((supplier) => (
                                             <option key={supplier.id} value={supplier.id}>
                                                 {supplier.name}
                                             </option>
                                         ))}
                                     </select>
+                                    {addAttempted && suppliers.length === 0 && (
+                                        <span className="field-note field-empty-cta" role="alert">
+                                            No suppliers yet, go{' '}
+                                            <button
+                                                type="button"
+                                                className="link field-inline-link"
+                                                onClick={() => navigateFromReceiveModal('/suppliers')}
+                                            >
+                                                add
+                                            </button>
+                                            .
+                                        </span>
+                                    )}
+                                    {addAttempted && suppliers.length > 0 && !addForm.supplier_id && (
+                                        <span className="field-note field-empty-cta" role="alert">
+                                            Please select a supplier.
+                                        </span>
+                                    )}
                                 </label>
                                 {(() => {
-                                    const localCat = matchCategorySuggestion(addForm.name, dropdownCategories);
-                                    const aiCatRaw = suggestions.category ? String(suggestions.category).trim() : '';
+                                    const hasCategories = categoriesList.length > 0;
+                                    const localCat = hasCategories ? matchCategorySuggestion(addForm.name, dropdownCategories) : '';
+                                    const aiCatRaw = hasCategories && suggestions.category ? String(suggestions.category).trim() : '';
                                     const aiCat = aiCatRaw
                                         ? (dropdownCategories.find((c) => c.toLowerCase() === aiCatRaw.toLowerCase()) ?? aiCatRaw)
                                         : '';
                                     const matchedCat = localCat || aiCat;
-                                    const allCats = matchedCat && !dropdownCategories.includes(matchedCat)
-                                        ? [matchedCat, ...dropdownCategories]
-                                        : dropdownCategories;
+                                    const allCats = hasCategories
+                                        ? (matchedCat && !dropdownCategories.includes(matchedCat)
+                                            ? [matchedCat, ...dropdownCategories]
+                                            : dropdownCategories)
+                                        : [];
                                     const categoryOptionsToShow = matchedCat && !showAllCategories
                                         ? [...new Set([matchedCat, addForm.category].filter(Boolean))]
                                         : allCats;
 
                                     return (
                                         <label className="field">
-                                            <span className="field-label">Category <InfoTip text="Groups products for easier filtering." /></span>
+                                            <span className="field-label">
+                                                Category
+                                                <InfoTip text="Groups products for easier filtering." />
+                                                <span className="text-danger">*</span>
+                                            </span>
                                             <select
                                                 className="input"
-                                                disabled={categoryOptionsToShow.length === 0}
+                                                required
+                                                disabled={!hasCategories}
                                                 value={addForm.category}
                                                 onChange={(event) => {
                                                     const val = event.target.value;
@@ -2594,7 +2705,9 @@ export default function StockIn() {
                                                     setAddForm((current) => ({ ...current, category: val }));
                                                 }}
                                             >
-                                                <option value="" disabled hidden>No category</option>
+                                                <option value="" disabled hidden>
+                                                    {!hasCategories ? 'No categories yet' : 'Select category'}
+                                                </option>
                                                 {categoryOptionsToShow.map((cat) => (
                                                     <option key={cat} value={cat}>
                                                         {cat}
@@ -2604,6 +2717,24 @@ export default function StockIn() {
                                                     <option value="__all__">Show all categories…</option>
                                                 )}
                                             </select>
+                                            {addAttempted && !hasCategories && (
+                                                <span className="field-note field-empty-cta" role="alert">
+                                                    No categories yet, go{' '}
+                                                    <button
+                                                        type="button"
+                                                        className="link field-inline-link"
+                                                        onClick={() => navigateFromReceiveModal('/categories')}
+                                                    >
+                                                        add
+                                                    </button>
+                                                    .
+                                                </span>
+                                            )}
+                                            {addAttempted && hasCategories && !addForm.category && (
+                                                <span className="field-note field-empty-cta" role="alert">
+                                                    Please select a category.
+                                                </span>
+                                            )}
                                         </label>
                                     );
                                 })()}
@@ -2619,7 +2750,12 @@ export default function StockIn() {
 
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={resetAdd}>Cancel</button>
-                            <button type="submit" className="btn btn-primary" disabled={addSubmitting}>
+                            <button
+                                type="submit"
+                                className="btn btn-primary"
+                                disabled={addSubmitting}
+                                onClick={() => setAddAttempted(true)}
+                            >
                                 {addSubmitting ? 'Receiving…' : 'Receive'}
                             </button>
                         </div>
@@ -2826,6 +2962,20 @@ export default function StockIn() {
                     }}
                 />
             )}
+
+            <SampleDataModal
+                open={seedModalOpen}
+                catalogKey="products"
+                loading={seeding}
+                error={seedError}
+                onConfirm={handleSeedProducts}
+                onCancel={() => {
+                    if (!seeding) {
+                        setSeedModalOpen(false);
+                        setSeedError(null);
+                    }
+                }}
+            />
         </div>
     );
 }
