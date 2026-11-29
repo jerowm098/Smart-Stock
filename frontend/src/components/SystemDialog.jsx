@@ -4,6 +4,7 @@ import Modal from './Modal.jsx';
 import InfoTip from './InfoTip.jsx';
 import { post, put, validationMessages } from '../lib/api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
+import { setDevMode, useDevMode } from '../lib/devMode.js';
 
 const sanitizeName = (value) => value.replace(/[^A-Za-zÑñ ]/g, '');
 
@@ -16,7 +17,7 @@ const sanitizeName = (value) => value.replace(/[^A-Za-zÑñ ]/g, '');
  *
  * Portaled to <body> so the overlay escapes the topbar's stacking context.
  */
-export default function SystemDialog({ onClose, onSaved, onCleared }) {
+export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeChanged }) {
     const { user, refresh } = useAuth();
     const isAdmin = user?.role === 'admin';
 
@@ -41,7 +42,52 @@ export default function SystemDialog({ onClose, onSaved, onCleared }) {
     const [clearing, setClearing] = useState(false);
     const [clearError, setClearError] = useState(null);
 
-    const busy = saving || clearing;
+    // Dev Mode tab state
+    const devMode = useDevMode();
+    const [devPending, setDevPending] = useState(false);
+    const [devPassword, setDevPassword] = useState('');
+    const [showDevPassword, setShowDevPassword] = useState(false);
+    const [devVerifying, setDevVerifying] = useState(false);
+    const [devError, setDevError] = useState(null);
+
+    const busy = saving || clearing || devVerifying;
+
+    function handleDevToggle() {
+        setDevError(null);
+        setDevPassword('');
+        setShowDevPassword(false);
+        if (devMode) {
+            // Turning OFF needs no password: hides every "Add sample data" option.
+            setDevMode(false);
+            setDevPending(false);
+            return;
+        }
+        // Turning ON reveals the password input; it only activates after verification.
+        setDevPending((pending) => !pending);
+    }
+
+    async function handleDevSubmit(event) {
+        event.preventDefault();
+        setDevError(null);
+
+        if (!devPassword.trim()) {
+            setDevError('Please enter your current password to confirm.');
+            return;
+        }
+
+        setDevVerifying(true);
+        try {
+            await post('/api/system/dev-mode/verify', { password: devPassword });
+            setDevMode(true);
+            setDevPending(false);
+            setDevPassword('');
+            onDevModeChanged?.('Dev Mode is ON. "Add sample data" options are now visible.');
+        } catch (err) {
+            setDevError(validationMessages(err)[0] ?? err.message ?? 'Could not enable Dev Mode.');
+        } finally {
+            setDevVerifying(false);
+        }
+    }
 
     const setField = (key) => (event) => {
         const value = key === 'name' ? sanitizeName(event.target.value) : event.target.value;
@@ -147,6 +193,23 @@ export default function SystemDialog({ onClose, onSaved, onCleared }) {
                             </svg>
                             <span>Account</span>
                         </button>
+
+                        {isAdmin && (
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={activeTab === 'dev-mode'}
+                                className={`settings-tab${activeTab === 'dev-mode' ? ' is-active' : ''}`}
+                                disabled={busy}
+                                onClick={() => setActiveTab('dev-mode')}
+                            >
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="m16 18 6-6-6-6" />
+                                    <path d="m8 6-6 6 6 6" />
+                                </svg>
+                                <span>Dev Mode</span>
+                            </button>
+                        )}
 
                         {isAdmin && (
                             <button
@@ -319,6 +382,78 @@ export default function SystemDialog({ onClose, onSaved, onCleared }) {
                                     <button type="submit" className="btn btn-primary" disabled={saving}>
                                         {saving ? 'Saving…' : 'Save changes'}
                                     </button>
+                                </div>
+                            </form>
+                        </div>
+                    )}
+
+                    {isAdmin && activeTab === 'dev-mode' && (
+                        <div className="settings-pane" role="tabpanel" aria-label="Dev Mode">
+                            <header className="settings-pane-head">
+                                <h4>Dev Mode</h4>
+                                <p className="muted">Show or hide every &quot;Add sample data&quot; option in the kebab menus across the system.</p>
+                            </header>
+
+                            <form className="form" onSubmit={handleDevSubmit}>
+                                <div className="dev-switch-row">
+                                    <div>
+                                        <strong>Dev Mode</strong>
+                                        <small>{devMode ? 'ON: sample data options are visible.' : 'OFF: sample data options are hidden.'}</small>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={devMode || devPending}
+                                        aria-label="Toggle Dev Mode"
+                                        className={`dev-switch${devMode || devPending ? ' is-on' : ''}`}
+                                        disabled={devVerifying}
+                                        onClick={handleDevToggle}
+                                    />
+                                </div>
+
+                                {devPending && !devMode && (
+                                    <>
+                                        <label className="field">
+                                            <span className="field-label">
+                                                Enter your password to confirm <span className="text-danger">*</span>
+                                            </span>
+                                            <div className="input-with-action">
+                                                <input
+                                                    type={showDevPassword ? 'text' : 'password'}
+                                                    required
+                                                    autoComplete="current-password"
+                                                    placeholder="******"
+                                                    value={devPassword}
+                                                    onChange={(event) => {
+                                                        setDevPassword(event.target.value);
+                                                        setDevError(null);
+                                                    }}
+                                                    disabled={devVerifying}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    className="input-action"
+                                                    onClick={() => setShowDevPassword((visible) => !visible)}
+                                                    disabled={devVerifying}
+                                                >
+                                                    {showDevPassword ? 'Hide' : 'Show'}
+                                                </button>
+                                            </div>
+                                        </label>
+
+                                        {devError && <div className="alert alert-error" role="alert"><span>{devError}</span></div>}
+                                    </>
+                                )}
+
+                                <div className="modal-actions modal-actions-end">
+                                    <button type="button" className="btn btn-ghost" onClick={onClose} disabled={devVerifying}>
+                                        Cancel
+                                    </button>
+                                    {devPending && !devMode && (
+                                        <button type="submit" className="btn btn-primary" disabled={devVerifying || !devPassword}>
+                                            {devVerifying ? 'Verifying…' : 'Enable Dev Mode'}
+                                        </button>
+                                    )}
                                 </div>
                             </form>
                         </div>

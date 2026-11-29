@@ -154,6 +154,11 @@ Route::middleware('auth')->group(function () {
         ->name('system.clearAll')
         ->middleware(EnsureUserIsAdmin::class);
 
+    // Dev Mode unlock (Admin only, password-confirmed).
+    Route::post('/api/system/dev-mode/verify', [SystemResetController::class, 'verifyDevMode'])
+        ->name('system.devMode.verify')
+        ->middleware(EnsureUserIsAdmin::class);
+
     // User management API (Admin only) — BRD (Account Management)
     Route::get('/api/users', [UserController::class, 'list'])->name('users.index')->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/users', [UserController::class, 'store'])->name('users.store')->middleware(EnsureUserIsAdmin::class);

@@ -4,6 +4,7 @@ import Modal, { MODAL_INFO_ICON } from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
 import InfoTip from '../../components/InfoTip.jsx';
 import Tooltip from '../../components/Tooltip.jsx';
 import Alert, { FieldError, Toast } from '../../components/Feedback.jsx';
@@ -472,6 +473,7 @@ export default function Categories() {
                         </button>
                         {optionsOpen && (
                             <div className="activity-options-panel" role="menu" aria-label="Category options">
+                                <DevOnly>
                                 <button
                                     type="button"
                                     className="activity-options-item"
@@ -488,6 +490,7 @@ export default function Categories() {
                                     </svg>
                                     <span>Add sample data</span>
                                 </button>
+                                </DevOnly>
                                 <button
                                     type="button"
                                     className="activity-options-item activity-options-danger"

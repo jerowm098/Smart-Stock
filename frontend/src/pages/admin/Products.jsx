@@ -7,6 +7,7 @@ import Tooltip from '../../components/Tooltip.jsx';
 import { FieldError, Toast } from '../../components/Feedback.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
 import { del, get, post, put, validationMessages } from '../../lib/api.js';
 import { formatPeso, timeAgo } from '../../lib/format.js';
 import { clearConnectedNav, notifyConnectedNav } from '../../lib/navBadges.js';
@@ -2022,6 +2023,7 @@ export default function Products() {
                                 </button>
                                 {productsOptionsOpen && (
                                     <div className="activity-options-panel" role="menu" aria-label="Product list options">
+                                        <DevOnly>
                                         <button
                                             type="button"
                                             className="activity-options-item"
@@ -2040,6 +2042,7 @@ export default function Products() {
                                             </svg>
                                             <span>Add sample data</span>
                                         </button>
+                                        </DevOnly>
                                         <button
                                             type="button"
                                             className="activity-options-item activity-options-danger"

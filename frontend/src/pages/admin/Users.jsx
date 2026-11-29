@@ -7,6 +7,7 @@ import Tooltip from '../../components/Tooltip.jsx';
 import Alert, { Toast } from '../../components/Feedback.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
 import { del, get, post, put, validationMessages } from '../../lib/api.js';
 import { notifyConnectedNav } from '../../lib/navBadges.js';
 
@@ -621,6 +622,7 @@ export default function Users() {
                         </button>
                         {usersOptionsOpen && (
                             <div className="activity-options-panel" role="menu" aria-label="User account options">
+                                <DevOnly>
                                 <button
                                     type="button"
                                     className="activity-options-item"
@@ -640,6 +642,7 @@ export default function Users() {
                                     </svg>
                                     <span>Add sample data</span>
                                 </button>
+                                </DevOnly>
                                 <button
                                     type="button"
                                     className="activity-options-item activity-options-danger"

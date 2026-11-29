@@ -12,6 +12,33 @@ use Illuminate\Support\Facades\Schema;
 class SystemResetController extends Controller
 {
     /**
+     * Verify the signed-in admin's password before Dev Mode is switched ON
+     * in Settings (Dev Mode reveals the "Add sample data" kebab options).
+     */
+    public function verifyDevMode(Request $request): JsonResponse
+    {
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['message' => 'Unauthenticated'], 401);
+        }
+
+        $validated = $request->validate([
+            'password' => ['required', 'string'],
+        ]);
+
+        if (! Hash::check($validated['password'], $user->password)) {
+            return response()->json([
+                'message' => 'The password you entered is incorrect.',
+                'errors' => [
+                    'password' => ['The password you entered is incorrect.'],
+                ],
+            ], 422);
+        }
+
+        return response()->json(['message' => 'Dev mode enabled.']);
+    }
+
+    /**
      * Clear all operational, catalog, audit, backup, and other-user data
      * across the system after verifying the signed-in admin's password.
      * The currently signed-in admin account is always preserved.

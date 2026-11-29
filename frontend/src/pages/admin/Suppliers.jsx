@@ -7,6 +7,7 @@ import Tooltip from '../../components/Tooltip.jsx';
 import Alert, { FieldError, Toast } from '../../components/Feedback.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
 import { del, get, post, put, validationMessages } from '../../lib/api.js';
 import { formatDate } from '../../lib/format.js';
 import { notifyConnectedNav } from '../../lib/navBadges.js';
@@ -544,6 +545,7 @@ export default function Suppliers() {
                         </button>
                         {suppliersOptionsOpen && (
                             <div className="activity-options-panel" role="menu" aria-label="Supplier options">
+                                <DevOnly>
                                 <button
                                     type="button"
                                     className="activity-options-item"
@@ -563,6 +565,7 @@ export default function Suppliers() {
                                     </svg>
                                     <span>Add sample data</span>
                                 </button>
+                                </DevOnly>
                                 <button
                                     type="button"
                                     className="activity-options-item activity-options-danger"

@@ -10,6 +10,7 @@ import Modal from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
 import Tooltip from '../../components/Tooltip.jsx';
 import InfoTip from '../../components/InfoTip.jsx';
 
@@ -1628,6 +1629,7 @@ export default function StockIn() {
                             </button>
                             {stockOptionsOpen && (
                                 <div className="activity-options-panel" role="menu" aria-label="Stock receiving options">
+                                    <DevOnly>
                                     <button
                                         type="button"
                                         className="activity-options-item"
@@ -1646,6 +1648,7 @@ export default function StockIn() {
                                         </svg>
                                         <span>Add sample data</span>
                                     </button>
+                                    </DevOnly>
                                     <button
                                         type="button"
                                         className="activity-options-item activity-options-danger"

@@ -3,6 +3,7 @@ import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
 import Alert, { Toast } from '../../components/Feedback.jsx';
 import Modal from '../../components/Modal.jsx';
 import { del, exportFile, get, post, validationMessages } from '../../lib/api.js';
@@ -689,6 +690,7 @@ export default function Transactions() {
                         </button>
                         {txnOptionsOpen && (
                             <div className="activity-options-panel" role="menu" aria-label="Transaction list options">
+                                <DevOnly>
                                 <button
                                     type="button"
                                     className="activity-options-item"
@@ -707,6 +709,7 @@ export default function Transactions() {
                                     </svg>
                                     <span>Add sample data</span>
                                 </button>
+                                </DevOnly>
                                 <button
                                     type="button"
                                     className="activity-options-item activity-options-danger"

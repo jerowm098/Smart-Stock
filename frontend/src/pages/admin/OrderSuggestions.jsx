@@ -4,6 +4,7 @@ import Modal from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
 import Tooltip from '../../components/Tooltip.jsx';
 import Alert, { Toast } from '../../components/Feedback.jsx';
 import { exportFile, del, get, post, validationMessages } from '../../lib/api.js';
@@ -819,6 +820,7 @@ export default function OrderSuggestions() {
                                     {suggestionsOptionsOpen && (
                                         <div className="activity-options-panel" role="menu" aria-label="Order suggestion options">
                                             {status === 'active' && (
+                                                <DevOnly>
                                                 <button
                                                     type="button"
                                                     className="activity-options-item"
@@ -835,6 +837,7 @@ export default function OrderSuggestions() {
                                                     </svg>
                                                     <span>Add sample data</span>
                                                 </button>
+                                                </DevOnly>
                                             )}
                                             <button
                                                 type="button"

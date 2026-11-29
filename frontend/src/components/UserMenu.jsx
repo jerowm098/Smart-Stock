@@ -147,6 +147,7 @@ export default function UserMenu() {
             {systemOpen && (
                 <SystemDialog
                     onClose={() => setSystemOpen(false)}
+                    onDevModeChanged={(message) => setToast(message)}
                     onSaved={(message) => {
                         setSystemOpen(false);
                         setToast(message);

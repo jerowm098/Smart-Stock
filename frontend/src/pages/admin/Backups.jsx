@@ -6,6 +6,7 @@ import Alert, { Toast } from '../../components/Feedback.jsx';
 import SuccessDialog from '../../components/SuccessDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
 import { del, exportFile, get, post, validationMessages } from '../../lib/api.js';
 import { formatDate } from '../../lib/format.js';
 
@@ -605,6 +606,7 @@ export default function Backups() {
                         </button>
                         {filesOptionsOpen && (
                             <div className="activity-options-panel" role="menu" aria-label="Backup options">
+                                <DevOnly>
                                 <button
                                     type="button"
                                     className="activity-options-item"
@@ -624,6 +626,7 @@ export default function Backups() {
                                     </svg>
                                     <span>Add sample data</span>
                                 </button>
+                                </DevOnly>
                                 <button
                                     type="button"
                                     className="activity-options-item activity-options-danger"
