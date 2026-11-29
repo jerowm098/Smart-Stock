@@ -5,6 +5,7 @@ import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import Alert, { Toast } from '../../components/Feedback.jsx';
 import SuccessDialog from '../../components/SuccessDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
 import { del, exportFile, get, post, validationMessages } from '../../lib/api.js';
 import { formatDate } from '../../lib/format.js';
 
@@ -139,6 +140,8 @@ export default function Backups() {
     const [filesOptionsOpen, setFilesOptionsOpen] = useState(false);
     const filesOptionsRef = useRef(null);
     const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
     const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
     const [deletingAll, setDeletingAll] = useState(false);
     const [deleteAllError, setDeleteAllError] = useState(null);
@@ -458,21 +461,19 @@ export default function Backups() {
         }
     }
 
-    // Backup Files kebab action 1: generate 7 sample backup rows (demo data
-    // only, not real dumps).
-    async function handleSeed() {
+    // Backup Files kebab action 1: add selected sample backup rows.
+    async function handleSeed(indices) {
         if (seeding) return;
         setSeeding(true);
+        setSeedError(null);
 
         try {
-            const response = await post('/api/backups/seed');
-            setToast({ tone: 'success', text: response?.message ?? '7 sample backups added.' });
+            const response = await post('/api/backups/seed', { indices });
+            setSeedModalOpen(false);
+            setToast({ tone: 'success', text: response?.message ?? 'Sample backups added.' });
             await refresh();
         } catch (err) {
-            setToast({
-                tone: 'error',
-                text: validationMessages(err)[0] ?? err.message ?? 'Could not add the sample backups.',
-            });
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample backups.');
         } finally {
             setSeeding(false);
         }
@@ -611,7 +612,8 @@ export default function Backups() {
                                     disabled={seeding || deletingAll}
                                     onClick={() => {
                                         setFilesOptionsOpen(false);
-                                        handleSeed();
+                                        setSeedError(null);
+                                        setSeedModalOpen(true);
                                     }}
                                 >
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -620,7 +622,7 @@ export default function Backups() {
                                         <path d="M12 12v7" />
                                         <path d="M9 16l3 3 3-3" />
                                     </svg>
-                                    <span>Add 7 sample backups</span>
+                                    <span>Add sample data</span>
                                 </button>
                                 <button
                                     type="button"
@@ -1163,6 +1165,20 @@ export default function Backups() {
                     }}
                 />
             )}
+
+            <SampleDataModal
+                open={seedModalOpen}
+                catalogKey="backups"
+                loading={seeding}
+                error={seedError}
+                onConfirm={handleSeed}
+                onCancel={() => {
+                    if (!seeding) {
+                        setSeedModalOpen(false);
+                        setSeedError(null);
+                    }
+                }}
+            />
         </div>
     );
 }

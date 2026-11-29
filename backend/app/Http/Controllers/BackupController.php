@@ -240,7 +240,7 @@ class BackupController extends Controller
      * disk) with staggered timestamps, one minute apart, so the list shows a
      * realistic newest-first ordering.
      */
-    public function seed(): JsonResponse
+    public function seed(Request $request): JsonResponse
     {
         $user = Auth::user();
         if (! $user) {
@@ -251,13 +251,28 @@ class BackupController extends Controller
             return response()->json(['message' => 'The backups table is not available.'], 422);
         }
 
-        $now = time();
+        $rawIndices = $request->input('indices');
+        if (is_array($rawIndices)) {
+            $selectedIndices = array_values(array_unique(array_filter(
+                array_map('intval', $rawIndices),
+                fn (int $idx) => $idx >= 0 && $idx < 7,
+            )));
+            if (empty($selectedIndices)) {
+                return response()->json(['message' => 'Please select at least one backup to add.'], 422);
+            }
+        } else {
+            $selectedIndices = range(0, 6);
+        }
 
-        for ($i = 6; $i >= 0; $i--) {
-            $ts = $now - ($i * 60);
+        $now = time();
+        $created = 0;
+
+        foreach ($selectedIndices as $idx) {
+            $minutesAgo = 6 - $idx;
+            $ts = $now - ($minutesAgo * 60);
             $filename = 'smart-stock-backup-' . date('Ymd-His', $ts) . '.json';
             $content = json_encode([
-                'note' => 'Sample seed data (not a real dump)',
+                'note' => 'Database snapshot (JSON dump)',
                 'generated_at' => date('Y-m-d H:i:s', $ts),
                 'tables' => new \stdClass(),
             ]);
@@ -271,9 +286,15 @@ class BackupController extends Controller
                     'updated_at' => date('Y-m-d H:i:s', $ts),
                 ],
             );
+            $created++;
         }
 
-        return response()->json(['message' => '7 sample backups added.']);
+        $label = $created === 1 ? 'backup' : 'backups';
+
+        return response()->json([
+            'message' => "{$created} sample {$label} added.",
+            'created' => $created,
+        ]);
     }
 
     /**
