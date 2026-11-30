@@ -44,6 +44,20 @@ class SupplierController extends Controller
             'email' => 'nullable|email|max:255',
         ]);
 
+        $dupErrors = [];
+        if (Supplier::whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {
+            $dupErrors['name'] = ['A supplier with this name already exists.'];
+        }
+        if (! empty($validated['email']) && Supplier::whereRaw('LOWER(TRIM(email)) = ?', [strtolower(trim($validated['email']))])->exists()) {
+            $dupErrors['email'] = ['A supplier with this email already exists.'];
+        }
+        if (! empty($dupErrors)) {
+            return response()->json([
+                'message' => reset($dupErrors)[0],
+                'errors' => $dupErrors,
+            ], 422);
+        }
+
         $supplier = Supplier::create($validated);
 
         ActivityLogger::safe(fn () => ActivityLogger::supplierCreated($user, $supplier));
@@ -72,6 +86,20 @@ class SupplierController extends Controller
             'phone' => 'nullable|string|max:50',
             'email' => 'nullable|email|max:255',
         ]);
+
+        $dupErrors = [];
+        if (Supplier::where('id', '!=', $supplier->id)->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {
+            $dupErrors['name'] = ['A supplier with this name already exists.'];
+        }
+        if (! empty($validated['email']) && Supplier::where('id', '!=', $supplier->id)->whereRaw('LOWER(TRIM(email)) = ?', [strtolower(trim($validated['email']))])->exists()) {
+            $dupErrors['email'] = ['A supplier with this email already exists.'];
+        }
+        if (! empty($dupErrors)) {
+            return response()->json([
+                'message' => reset($dupErrors)[0],
+                'errors' => $dupErrors,
+            ], 422);
+        }
 
         $before = $supplier->only(['name', 'contact_person', 'phone', 'email']);
         $supplier->update($validated);

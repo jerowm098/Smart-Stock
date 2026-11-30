@@ -9,8 +9,48 @@ import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
 import DevOnly from '../../components/DevOnly.jsx';
 import { del, get, post, put, validationMessages } from '../../lib/api.js';
+import { loadSavedPlaceholder, savePlaceholder } from '../../lib/placeholderStore.js';
 import { formatDate } from '../../lib/format.js';
 import { notifyConnectedNav } from '../../lib/navBadges.js';
+
+const SUPPLIER_PLACEHOLDER_POOL = [
+    { name: 'e.g. Metro Steel & Hardware Supply', email: 'e.g. sales@metrosteel.ph', contact_person: 'e.g. Juan Dela Cruz', phone: 'e.g. 0917-123-4567' },
+    { name: 'e.g. Pacific Paint & Coatings Co.', email: 'e.g. orders@pacificpaint.ph', contact_person: 'e.g. Maria Santos', phone: 'e.g. 0918-445-8821' },
+    { name: 'e.g. Luzon Electrical Distributors', email: 'e.g. inquiry@luzonelectric.ph', contact_person: 'e.g. Carlo Mendoza', phone: 'e.g. 0919-772-3104' },
+    { name: 'e.g. Prime Plumbing & Pipe Corp.', email: 'e.g. supply@primepipe.ph', contact_person: 'e.g. Ana Reyes', phone: 'e.g. 0927-609-5518' },
+    { name: 'e.g. Apex Power Tools Trading', email: 'e.g. trade@apextools.ph', contact_person: 'e.g. Mark Villanueva', phone: 'e.g. 0915-883-2490' },
+];
+
+function normalizeSupPlaceholder(value) {
+    return String(value ?? '')
+        .replace(/^e\.g\.\s*/i, '')
+        .replace(/[^a-z0-9\s]/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+}
+
+function isSupPlaceholderTaken(sampleName, existingNames = []) {
+    const clean = normalizeSupPlaceholder(sampleName);
+    if (!clean) return false;
+    return existingNames.some((n) => {
+        const existing = normalizeSupPlaceholder(n);
+        if (!existing) return false;
+        return existing === clean
+            || (existing.length >= 3 && clean.includes(existing))
+            || (clean.length >= 3 && existing.includes(clean));
+    });
+}
+
+function pickRandomSupplierPlaceholder(excludeName = '', existingNames = []) {
+    const lower = normalizeSupPlaceholder(excludeName);
+    const candidates = SUPPLIER_PLACEHOLDER_POOL.filter((item) => {
+        const clean = normalizeSupPlaceholder(item.name);
+        return clean !== lower && !isSupPlaceholderTaken(item.name, existingNames);
+    });
+    const list = candidates.length > 0 ? candidates : SUPPLIER_PLACEHOLDER_POOL;
+    return list[Math.floor(Math.random() * list.length)];
+}
 
 const EMPTY = { name: '', contact_person: '', phone: '', email: '' };
 const PER_PAGE = 6;
@@ -279,6 +319,35 @@ export default function Suppliers() {
         setActivityPage(1);
     }, [activity.length]);
 
+    const [supPlaceholder, setSupPlaceholder] = useState(() =>
+        loadSavedPlaceholder('smartstock.placeholder.supplier', SUPPLIER_PLACEHOLDER_POOL[0]),
+    );
+
+    const rotateSupPlaceholder = useCallback((excludeName, extraExisting = []) => {
+        const existingNames = [...suppliers.map((s) => s.name), ...extraExisting];
+        const fallback = pickRandomSupplierPlaceholder(excludeName, existingNames);
+        setSupPlaceholder(fallback);
+        savePlaceholder('smartstock.placeholder.supplier', fallback);
+        get('/api/inventory/placeholder-sample', { type: 'supplier', ...(excludeName ? { exclude: excludeName } : {}) })
+            .then((res) => {
+                if (res?.sample?.name && !isSupPlaceholderTaken(res.sample.name, existingNames)) {
+                    setSupPlaceholder(res.sample);
+                    savePlaceholder('smartstock.placeholder.supplier', res.sample);
+                }
+            })
+            .catch(() => {});
+    }, [suppliers]);
+
+    useEffect(() => {
+        if (suppliers.length === 0) return;
+        const existingNames = suppliers.map((s) => s.name);
+        if (isSupPlaceholderTaken(supPlaceholder.name, existingNames)) {
+            const next = pickRandomSupplierPlaceholder(supPlaceholder.name, existingNames);
+            setSupPlaceholder(next);
+            savePlaceholder('smartstock.placeholder.supplier', next);
+        }
+    }, [suppliers, supPlaceholder.name]);
+
     function closeAddModal() {
         if (saving) return;
         setShowAdd(false);
@@ -302,9 +371,11 @@ export default function Suppliers() {
                 email: form.email || null,
             });
 
+            const createdName = form.name;
             setToast(response.message ?? 'Supplier added successfully.');
             setForm(EMPTY);
             setShowAdd(false);
+            rotateSupPlaceholder(supPlaceholder.name, [createdName]);
             notifyConnectedNav('supplierAdded', 1);
             await refresh();
         } catch (err) {
@@ -898,7 +969,7 @@ export default function Suppliers() {
                                     type="text"
                                     required
                                     maxLength={255}
-                                    placeholder="e.g. Metro Steel & Hardware Supply"
+                                    placeholder={supPlaceholder.name}
                                     value={form.name}
                                     onChange={setField('name')}
                                     autoFocus
@@ -920,7 +991,7 @@ export default function Suppliers() {
                                 <input
                                     type="email"
                                     maxLength={255}
-                                    placeholder="e.g. sales@metrosteel.ph"
+                                    placeholder={supPlaceholder.email}
                                     value={form.email}
                                     onChange={setField('email')}
                                 />
@@ -941,7 +1012,7 @@ export default function Suppliers() {
                                 <input
                                     type="text"
                                     maxLength={255}
-                                    placeholder="e.g. Juan Dela Cruz"
+                                    placeholder={supPlaceholder.contact_person}
                                     value={form.contact_person}
                                     onChange={setField('contact_person')}
                                 />
@@ -961,7 +1032,7 @@ export default function Suppliers() {
                                 <input
                                     type="text"
                                     maxLength={50}
-                                    placeholder="e.g. 0917-123-4567"
+                                    placeholder={supPlaceholder.phone}
                                     value={form.phone}
                                     onChange={setField('phone')}
                                 />
