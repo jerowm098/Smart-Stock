@@ -20,12 +20,24 @@ function read() {
 
 let current = read();
 
+function syncDomAttr(on) {
+    if (typeof document === 'undefined') return;
+    if (on) {
+        document.documentElement.setAttribute('data-dev-mode', 'on');
+    } else {
+        document.documentElement.removeAttribute('data-dev-mode');
+    }
+}
+
+syncDomAttr(current);
+
 export function getDevMode() {
     return current;
 }
 
 export function setDevMode(next) {
     current = Boolean(next);
+    syncDomAttr(current);
     try {
         if (current) window.localStorage.setItem(KEY, '1');
         else window.localStorage.removeItem(KEY);
@@ -40,6 +52,7 @@ function subscribe(listener) {
     const onStorage = (event) => {
         if (event.key === KEY) {
             current = read();
+            syncDomAttr(current);
             listener();
         }
     };

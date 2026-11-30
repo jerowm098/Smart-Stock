@@ -179,7 +179,7 @@ export default function AppLayout() {
                     </span>
                 </div>
 
-                <div className="role-chip">{user?.role === 'admin' ? 'Administrator' : 'Cashier'}</div>
+                <div className="role-chip">{user?.role === 'admin' ? 'Store Administrator' : 'Cashier'}</div>
 
                 <nav className="nav">
                     {stockInDrilldown ? (

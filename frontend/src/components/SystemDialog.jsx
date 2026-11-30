@@ -2,9 +2,11 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import Modal from './Modal.jsx';
 import InfoTip from './InfoTip.jsx';
+import ConfirmDialog from './ConfirmDialog.jsx';
 import { post, put, validationMessages } from '../lib/api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { setDevMode, useDevMode } from '../lib/devMode.js';
+import { evaluatePassword } from '../lib/passwordStrength.js';
 
 const sanitizeName = (value) => value.replace(/[^A-Za-zÑñ ]/g, '');
 
@@ -35,6 +37,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
     const [accountError, setAccountError] = useState(null);
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirm, setShowConfirm] = useState(false);
+    const [strengthConfirm, setStrengthConfirm] = useState(null);
 
     // Clear All Data tab state
     const [clearPassword, setClearPassword] = useState('');
@@ -96,22 +99,17 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
     };
 
     const passwordTouched = form.password.length > 0 || form.password_confirmation.length > 0;
+    const {
+        rules: passwordRules,
+        score: strengthScore,
+        meta: strengthMeta,
+        warning: strengthWarning,
+    } = evaluatePassword(form.password);
+    const hasConfirm = form.password_confirmation.length > 0;
+    const passwordsMatch = hasConfirm && form.password === form.password_confirmation;
 
-    async function handleAccountSubmit(event) {
-        event.preventDefault();
-        setAccountError(null);
-
-        if (passwordTouched) {
-            if (form.password.length < 6) {
-                setAccountError('The new password must be at least 6 characters.');
-                return;
-            }
-            if (form.password !== form.password_confirmation) {
-                setAccountError('The password confirmation does not match.');
-                return;
-            }
-        }
-
+    async function submitAccountUpdate() {
+        setStrengthConfirm(null);
         setSaving(true);
         try {
             const payload = {
@@ -132,6 +130,28 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
         } finally {
             setSaving(false);
         }
+    }
+
+    async function handleAccountSubmit(event) {
+        event.preventDefault();
+        setAccountError(null);
+
+        if (passwordTouched) {
+            if (form.password.length < 6) {
+                setAccountError('The new password must be at least 6 characters.');
+                return;
+            }
+            if (form.password !== form.password_confirmation) {
+                setAccountError('The password confirmation does not match.');
+                return;
+            }
+            if (strengthWarning) {
+                setStrengthConfirm(strengthWarning);
+                return;
+            }
+        }
+
+        await submitAccountUpdate();
     }
 
     async function handleClearAllSubmit(event) {
@@ -155,16 +175,17 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
     }
 
     return createPortal(
-        <Modal
-            bare
-            noClose
-            ariaLabel="Settings"
-            className="modal-system-settings"
-            loading={busy}
-            onClose={() => {
-                if (!busy) onClose?.();
-            }}
-        >
+        <>
+            <Modal
+                bare
+                noClose
+                ariaLabel="Settings"
+                className="modal-system-settings"
+                loading={busy}
+                onClose={() => {
+                    if (!busy && !strengthConfirm) onClose?.();
+                }}
+            >
             <div className="settings-modal">
                 {/* Left vertical tab navigation rail */}
                 <aside className="settings-nav" aria-label="Settings sections">
@@ -242,28 +263,27 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                             </header>
 
                             <form className="form" onSubmit={handleAccountSubmit}>
-                                <label className="field">
-                                    <span className="field-label">Full name *</span>
-                                    <div className="input-prefix-wrap has-icon">
-                                        <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                <circle cx="12" cy="8" r="4" />
-                                                <path d="M4 21a8 8 0 0 1 16 0" />
-                                            </svg>
-                                        </span>
-                                        <input
-                                            type="text"
-                                            required
-                                            maxLength={100}
-                                            placeholder="e.g. Juan Dela Cruz"
-                                            value={form.name}
-                                            onChange={setField('name')}
-                                            disabled={saving}
-                                        />
-                                    </div>
-                                </label>
-
                                 <div className="field-row">
+                                    <label className="field">
+                                        <span className="field-label">Full name *</span>
+                                        <div className="input-prefix-wrap has-icon">
+                                            <span className="input-prefix input-prefix-icon" aria-hidden="true">
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                    <circle cx="12" cy="8" r="4" />
+                                                    <path d="M4 21a8 8 0 0 1 16 0" />
+                                                </svg>
+                                            </span>
+                                            <input
+                                                type="text"
+                                                required
+                                                maxLength={100}
+                                                placeholder="e.g. Juan Dela Cruz"
+                                                value={form.name}
+                                                onChange={setField('name')}
+                                                disabled={saving}
+                                            />
+                                        </div>
+                                    </label>
                                     <label className="field">
                                         <span className="field-label">Username *</span>
                                         <div className="input-prefix-wrap has-icon">
@@ -286,32 +306,36 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                             />
                                         </div>
                                     </label>
-                                    <div className="field">
-                                        <span className="field-label">Role</span>
-                                        <div className="readonly-field">{user?.role ?? '—'}</div>
-                                    </div>
                                 </div>
 
-                                <label className="field">
-                                    <span className="field-label">Email *</span>
-                                    <div className="input-prefix-wrap has-icon">
-                                        <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                <rect x="2" y="4" width="20" height="16" rx="2" />
-                                                <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                                            </svg>
-                                        </span>
-                                        <input
-                                            type="email"
-                                            required
-                                            maxLength={255}
-                                            placeholder="e.g. jdelacruz123@gmail.com"
-                                            value={form.email}
-                                            onChange={setField('email')}
-                                            disabled={saving}
-                                        />
+                                <div className="field-row">
+                                    <label className="field">
+                                        <span className="field-label">Email *</span>
+                                        <div className="input-prefix-wrap has-icon">
+                                            <span className="input-prefix input-prefix-icon" aria-hidden="true">
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                    <rect x="2" y="4" width="20" height="16" rx="2" />
+                                                    <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                                                </svg>
+                                            </span>
+                                            <input
+                                                type="email"
+                                                required
+                                                maxLength={255}
+                                                placeholder="e.g. jdelacruz123@gmail.com"
+                                                value={form.email}
+                                                onChange={setField('email')}
+                                                disabled={saving}
+                                            />
+                                        </div>
+                                    </label>
+                                    <div className="field">
+                                        <span className="field-label">Role</span>
+                                        <div className="readonly-field">
+                                            {user?.role === 'admin' ? 'Store Admin' : (user?.role ?? '—')}
+                                        </div>
                                     </div>
-                                </label>
+                                </div>
 
                                 <div className="account-section">
                                     <div className="account-section-title">
@@ -319,11 +343,11 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                         <small className="muted">Optional. Leave both fields blank to keep the current password.</small>
                                     </div>
 
-                                    <div className="field-row">
+                                    <div className="field-row" style={{ alignItems: 'start' }}>
                                         <label className="field">
                                             <span className="field-label">
                                                 New password
-                                                <InfoTip text="Minimum 6 characters." />
+                                                <InfoTip text="Minimum 6 characters, with a number and special character." />
                                             </span>
                                             <div className="input-with-action">
                                                 <input
@@ -343,6 +367,41 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                 >
                                                     {showPassword ? 'Hide' : 'Show'}
                                                 </button>
+                                            </div>
+                                            <div className="pw-strength" aria-live="polite">
+                                                <div className="pw-meter-row">
+                                                    <div className="pw-meter" aria-hidden="true">
+                                                        {[1, 2, 3].map((step) => (
+                                                            <span
+                                                                key={step}
+                                                                className={`pw-meter-seg${
+                                                                    strengthScore >= step && strengthMeta
+                                                                        ? ` is-${strengthMeta.tone}`
+                                                                        : ''
+                                                                }`}
+                                                            />
+                                                        ))}
+                                                    </div>
+                                                    {form.password.length > 0 && strengthMeta && (
+                                                        <span className={`pw-meter-label is-${strengthMeta.tone}`}>
+                                                            {strengthMeta.label}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <ul className="pw-rules">
+                                                    {passwordRules.map((rule) => (
+                                                        <li key={rule.key} className={`pw-rule${rule.met ? ' is-met' : ''}`}>
+                                                            <span className="pw-check-dot" aria-hidden="true">
+                                                                {rule.met && (
+                                                                    <svg viewBox="0 0 12 12" fill="none">
+                                                                        <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
+                                                                    </svg>
+                                                                )}
+                                                            </span>
+                                                            <span>{rule.label}</span>
+                                                        </li>
+                                                    ))}
+                                                </ul>
                                             </div>
                                         </label>
                                         <label className="field">
@@ -369,6 +428,30 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                     {showConfirm ? 'Hide' : 'Show'}
                                                 </button>
                                             </div>
+                                            <div
+                                                className={`pw-match${
+                                                    passwordsMatch ? ' is-met' : hasConfirm ? ' is-mismatch' : ''
+                                                }`}
+                                                aria-live="polite"
+                                            >
+                                                <span className="pw-check-dot" aria-hidden="true">
+                                                    {passwordsMatch && (
+                                                        <svg viewBox="0 0 12 12" fill="none">
+                                                            <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
+                                                        </svg>
+                                                    )}
+                                                    {hasConfirm && !passwordsMatch && (
+                                                        <svg viewBox="0 0 12 12" fill="none">
+                                                            <path d="M3.5 3.5 8.5 8.5M8.5 3.5 3.5 8.5" />
+                                                        </svg>
+                                                    )}
+                                                </span>
+                                                <span>
+                                                    {hasConfirm && !passwordsMatch
+                                                        ? 'Passwords do not match'
+                                                        : 'Passwords match'}
+                                                </span>
+                                            </div>
                                         </label>
                                     </div>
                                 </div>
@@ -391,7 +474,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                         <div className="settings-pane" role="tabpanel" aria-label="Dev Mode">
                             <header className="settings-pane-head">
                                 <h4>Dev Mode</h4>
-                                <p className="muted">Show or hide every &quot;Add sample data&quot; option in the kebab menus across the system.</p>
+                                <p className="muted">Show or hide kebab menu options (Add sample data, Delete all, Clear activity) and allow ₱0.00 pricing across the system.</p>
                             </header>
 
                             <form className="form" onSubmit={handleDevSubmit}>
@@ -521,7 +604,20 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                     )}
                 </div>
             </div>
-        </Modal>,
+        </Modal>
+            {strengthConfirm && (
+                <ConfirmDialog
+                    tone={strengthConfirm.tone}
+                    title={strengthConfirm.title}
+                    description={strengthConfirm.description}
+                    confirmLabel={strengthConfirm.confirmLabel}
+                    cancelLabel="Cancel"
+                    loading={saving}
+                    onCancel={() => setStrengthConfirm(null)}
+                    onConfirm={submitAccountUpdate}
+                />
+            )}
+        </>,
         document.body,
     );
 }
