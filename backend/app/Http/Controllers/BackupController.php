@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -103,6 +104,14 @@ class BackupController extends Controller
         $user = Auth::user();
         if (! $user) {
             return response()->json(['message' => 'Unauthenticated'], 401);
+        }
+
+        // Prevent duplicate back-to-back backup runs from accidental double-clicks.
+        $lockKey = 'backup_run_dedup:' . $user->id;
+        if (! Cache::add($lockKey, true, now()->addSeconds(5))) {
+            return response()->json([
+                'message' => 'A backup was just created. Please wait a few seconds before running another backup.',
+            ], 409);
         }
 
         $validated = $request->validate([
