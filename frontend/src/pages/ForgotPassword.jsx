@@ -4,7 +4,7 @@ import ThemeToggle from '../components/ThemeToggle.jsx';
 import { post, validationMessages } from '../lib/api.js';
 
 export default function ForgotPassword() {
-    const [identifier, setIdentifier] = useState('');
+    const [email, setEmail] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState(null);
     const [result, setResult] = useState(null);
@@ -17,7 +17,7 @@ export default function ForgotPassword() {
 
         try {
             const response = await post('/api/auth/forgot-password', {
-                identifier: identifier.trim(),
+                email: email.trim(),
             });
             setResult(response);
         } catch (err) {
@@ -42,7 +42,7 @@ export default function ForgotPassword() {
                     <div className="auth-aside-copy">
                         <h2>Recover your access.</h2>
                         <p>
-                            Request a time-limited reset token using your assigned username or email address.
+                            Request a time-limited reset token using your registered email address.
                         </p>
                     </div>
 
@@ -59,26 +59,27 @@ export default function ForgotPassword() {
                     </div>
                     <header className="auth-main-head">
                         <h1>Forgot password</h1>
-                        <p>Enter your username or email to generate a password reset link.</p>
+                        <p>Enter your registered email address to generate a password reset link.</p>
                     </header>
 
                     <form onSubmit={handleSubmit} className="form">
                         <label className="field">
-                            <span className="field-label">Username or email</span>
+                            <span className="field-label">Email address</span>
                             <div className="input-prefix-wrap has-icon">
                                 <span className="input-prefix input-prefix-icon" aria-hidden="true">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <circle cx="12" cy="8" r="4" />
-                                        <path d="M4 21a8 8 0 0 1 16 0" />
+                                        <rect x="2" y="4" width="20" height="16" rx="2" />
+                                        <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
                                     </svg>
                                 </span>
                                 <input
-                                    type="text"
+                                    type="email"
                                     required
                                     autoFocus
-                                    value={identifier}
-                                    onChange={(e) => setIdentifier(e.target.value)}
-                                    placeholder="e.g. testadmin or testadmin@gmail.com"
+                                    autoComplete="email"
+                                    value={email}
+                                    onChange={(e) => setEmail(e.target.value)}
+                                    placeholder="e.g. testadmin@gmail.com"
                                 />
                             </div>
                         </label>
@@ -92,7 +93,11 @@ export default function ForgotPassword() {
                         {result && (
                             <div className="alert alert-success" role="status">
                                 <div>
-                                    <p style={{ margin: 0 }}>{result.message}</p>
+                                    <p style={{ margin: 0 }}>
+                                        {result.email_sent
+                                            ? 'A password reset link has been sent to your email, please check your inbox or spam folder.'
+                                            : result.message}
+                                    </p>
                                     {result.reset_url && (
                                         <p style={{ margin: '8px 0 0' }}>
                                             <Link to={result.reset_url} className="btn btn-primary btn-sm">

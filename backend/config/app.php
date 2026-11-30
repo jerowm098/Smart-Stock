@@ -56,6 +56,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Frontend URL (for emailed links)
+    |--------------------------------------------------------------------------
+    |
+    | Production serves the SPA from the same Render service as the API, so
+    | this defaults to APP_URL. Local development runs Vite on :5173 while
+    | the API is on :8000, so FRONTEND_URL must point to Vite for the
+    | password-reset link in the email to open the React page.
+    |
+    */
+    'frontend_url' => env('FRONTEND_URL', env('APP_URL', 'http://localhost')),
+
+    /*
+    |--------------------------------------------------------------------------
     | Application Timezone
     |--------------------------------------------------------------------------
     |

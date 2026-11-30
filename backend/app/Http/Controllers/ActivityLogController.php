@@ -58,6 +58,7 @@ class ActivityLogController extends Controller
                 'user_deactivated',
                 'user_reactivated',
                 'user_password_reset',
+                'password_reset_requested',
                 'backup_created',
                 'backup_deleted',
                 'backup_downloaded',
@@ -120,6 +121,7 @@ class ActivityLogController extends Controller
             'user_deactivated',
             'user_reactivated',
             'user_password_reset',
+            'password_reset_requested',
             'backup_created',
             'backup_deleted',
             'backup_downloaded',
@@ -169,7 +171,7 @@ class ActivityLogController extends Controller
             'supplier'    => ['supplier_created', 'supplier_updated', 'supplier_removed'],
             'transaction' => ['sale_completed', 'transactions_exported'],
             'suggestion'  => ['suggestion_ordered', 'suggestion_dismissed'],
-            'user'        => ['user_created', 'user_updated', 'user_deactivated', 'user_reactivated', 'user_password_reset'],
+            'user'        => ['user_created', 'user_updated', 'user_deactivated', 'user_reactivated', 'user_password_reset', 'password_reset_requested'],
             'backup'      => ['backup_created', 'backup_deleted', 'backup_downloaded'],
         ];
 

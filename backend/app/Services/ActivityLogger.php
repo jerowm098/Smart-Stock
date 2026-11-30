@@ -421,6 +421,23 @@ class ActivityLogger
     }
 
     /**
+     * SS-120 / D3: a self-service password reset was requested.
+     *
+     * Only the fact of the request is logged — never the token or the link.
+     */
+    public static function passwordResetRequested(User $user, bool $viaEmail): void
+    {
+        self::log($user, 'password_reset_requested', "Password reset link requested for {$user->name}", [
+            'subject_type' => 'user',
+            'subject_id' => $user->id,
+            'subject_name' => $user->name,
+            'meta' => [
+                'delivery' => $viaEmail ? 'Brevo (API/SMTP)' : 'Local demo link (no mail provider)',
+            ],
+        ]);
+    }
+
+    /**
      * Backups page feed: an on-demand backup completed successfully.
      */
     public static function backupCreated(User $user, ?string $filename, int $keep = 7): void

@@ -191,7 +191,7 @@ class Sprint6Test extends TestCase
 
         // 4. Fresh valid token resets password and allows login
         $forgotAgain = $this->postJson('/api/auth/forgot-password', [
-            'identifier' => 'resettester',
+            'email' => 'resettester@example.com',
         ])->assertOk();
         $freshToken = $forgotAgain->json('reset_token');
 
