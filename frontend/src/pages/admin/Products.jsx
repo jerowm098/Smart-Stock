@@ -8,6 +8,7 @@ import { FieldError, Toast } from '../../components/Feedback.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
 import DevOnly from '../../components/DevOnly.jsx';
+import { useDevMode } from '../../lib/devMode.js';
 import { del, get, post, put, validationMessages } from '../../lib/api.js';
 import { formatPeso, timeAgo } from '../../lib/format.js';
 import { clearConnectedNav, notifyConnectedNav } from '../../lib/navBadges.js';
@@ -273,6 +274,14 @@ const PRODUCT_TABS = [
         emptySub: 'Damaged items deducted via stock adjustments will appear here.',
     },
     {
+        key: 'no_price',
+        label: 'No Price',
+        title: 'Unpriced Products',
+        description: 'Products without a selling price set yet (₱0.00).',
+        emptyTitle: 'No unpriced products',
+        emptySub: 'Products waiting for a selling price will appear here.',
+    },
+    {
         key: 'all_products',
         label: 'All',
         title: 'All Products',
@@ -357,6 +366,7 @@ export default function Products() {
     const [exportModalError, setExportModalError] = useState(null);
 
     // Focused Set Price modal state
+    const devMode = useDevMode();
     const [priceProduct, setPriceProduct] = useState(null);
     const [priceValue, setPriceValue] = useState('');
     const [priceHint, setPriceHint] = useState('');
@@ -583,6 +593,8 @@ export default function Products() {
                 return listedProducts.filter((p) => !p.is_active && p.last_supplier_active !== false);
             case 'inactive_supplier':
                 return listedProducts.filter((p) => !p.is_active && p.last_supplier_active === false);
+            case 'no_price':
+                return listedProducts.filter((p) => Number(p.price ?? 0) <= 0);
             case 'all':
             default:
                 return listedProducts.filter((p) => Boolean(p.is_active));
@@ -1473,10 +1485,15 @@ export default function Products() {
         event.preventDefault();
         if (!priceProduct) return;
 
-        const effectivePrice = String(priceValue).trim() !== '' ? priceValue : priceHint;
+        const rawInput = String(priceValue).trim();
+        const effectivePrice = rawInput !== '' ? rawInput : (devMode ? '0' : priceHint);
         const numericPrice = Number(String(effectivePrice).replace(/[^0-9.]/g, ''));
-        if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
-            setPriceError('Please enter a valid price greater than ₱0.00.');
+        if (!Number.isFinite(numericPrice) || (devMode ? numericPrice < 0 : numericPrice <= 0)) {
+            setPriceError(
+                devMode
+                    ? 'Please enter a valid price of ₱0.00 or higher.'
+                    : 'Please enter a valid price greater than ₱0.00.',
+            );
             return;
         }
 
@@ -1539,6 +1556,8 @@ export default function Products() {
                 return listedProducts.filter((p) => !p.is_active && p.last_supplier_active !== false);
             case 'inactive_supplier':
                 return listedProducts.filter((p) => !p.is_active && p.last_supplier_active === false);
+            case 'no_price':
+                return listedProducts.filter((p) => Number(p.price ?? 0) <= 0);
             case 'all':
             default:
                 return listedProducts.filter((p) => Boolean(p.is_active));
@@ -2842,7 +2861,7 @@ export default function Products() {
                                 <input
                                     type="text"
                                     inputMode="decimal"
-                                    required={!priceHint}
+                                    required={!priceHint && !devMode}
                                     autoFocus
                                     className="input"
                                     placeholder={priceHint || '0.00'}
