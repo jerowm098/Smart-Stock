@@ -9,8 +9,50 @@ import InfoTip from '../../components/InfoTip.jsx';
 import Tooltip from '../../components/Tooltip.jsx';
 import Alert, { FieldError, Toast } from '../../components/Feedback.jsx';
 import { del, get, post, put, validationMessages } from '../../lib/api.js';
+import { loadSavedPlaceholder, savePlaceholder } from '../../lib/placeholderStore.js';
 import { formatDate } from '../../lib/format.js';
 import { notifyConnectedNav } from '../../lib/navBadges.js';
+
+const CATEGORY_PLACEHOLDER_POOL = [
+    { name: 'e.g. Fasteners', description: 'e.g. Nails, screws, bolts, anchors, and washers' },
+    { name: 'e.g. Hand Tools', description: 'e.g. Hammers, screwdrivers, pliers, and measuring tapes' },
+    { name: 'e.g. Power Tools', description: 'e.g. Cordless drills, angle grinders, and circular saws' },
+    { name: 'e.g. Plumbing', description: 'e.g. PVC pipes, elbows, valves, and thread sealants' },
+    { name: 'e.g. Electrical', description: 'e.g. THHN wires, breakers, switches, and outlets' },
+    { name: 'e.g. Paints & Coatings', description: 'e.g. Latex paints, primers, rollers, and paint brushes' },
+    { name: 'e.g. Building Materials', description: 'e.g. Cement, plywood, lumber, and steel bars' },
+];
+
+function normalizeCatPlaceholder(value) {
+    return String(value ?? '')
+        .replace(/^e\.g\.\s*/i, '')
+        .replace(/[^a-z0-9\s]/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+}
+
+function isCatPlaceholderTaken(sampleName, existingNames = []) {
+    const clean = normalizeCatPlaceholder(sampleName);
+    if (!clean) return false;
+    return existingNames.some((n) => {
+        const existing = normalizeCatPlaceholder(n);
+        if (!existing) return false;
+        return existing === clean
+            || (existing.length >= 3 && clean.includes(existing))
+            || (clean.length >= 3 && existing.includes(clean));
+    });
+}
+
+function pickRandomCategoryPlaceholder(excludeName = '', existingNames = []) {
+    const lower = normalizeCatPlaceholder(excludeName);
+    const candidates = CATEGORY_PLACEHOLDER_POOL.filter((item) => {
+        const clean = normalizeCatPlaceholder(item.name);
+        return clean !== lower && !isCatPlaceholderTaken(item.name, existingNames);
+    });
+    const list = candidates.length > 0 ? candidates : CATEGORY_PLACEHOLDER_POOL;
+    return list[Math.floor(Math.random() * list.length)];
+}
 
 const EMPTY = { name: '', description: '' };
 const PER_PAGE = 6;
@@ -240,6 +282,35 @@ export default function Categories() {
         setActivityPage(1);
     }, [activity.length]);
 
+    const [catPlaceholder, setCatPlaceholder] = useState(() =>
+        loadSavedPlaceholder('smartstock.placeholder.category', CATEGORY_PLACEHOLDER_POOL[0]),
+    );
+
+    const rotateCatPlaceholder = useCallback((excludeName, extraExisting = []) => {
+        const existingNames = [...categories.map((c) => c.name), ...extraExisting];
+        const fallback = pickRandomCategoryPlaceholder(excludeName, existingNames);
+        setCatPlaceholder(fallback);
+        savePlaceholder('smartstock.placeholder.category', fallback);
+        get('/api/inventory/placeholder-sample', { type: 'category', ...(excludeName ? { exclude: excludeName } : {}) })
+            .then((res) => {
+                if (res?.sample?.name && !isCatPlaceholderTaken(res.sample.name, existingNames)) {
+                    setCatPlaceholder(res.sample);
+                    savePlaceholder('smartstock.placeholder.category', res.sample);
+                }
+            })
+            .catch(() => {});
+    }, [categories]);
+
+    useEffect(() => {
+        if (categories.length === 0) return;
+        const existingNames = categories.map((c) => c.name);
+        if (isCatPlaceholderTaken(catPlaceholder.name, existingNames)) {
+            const next = pickRandomCategoryPlaceholder(catPlaceholder.name, existingNames);
+            setCatPlaceholder(next);
+            savePlaceholder('smartstock.placeholder.category', next);
+        }
+    }, [categories, catPlaceholder.name]);
+
     function closeAddModal() {
         if (saving) return;
         setShowAdd(false);
@@ -260,9 +331,11 @@ export default function Categories() {
                 name: form.name,
                 description: form.description || null,
             });
+            const createdName = form.name;
             setToast(response?.message ?? 'Category added successfully.');
             setForm(EMPTY);
             setShowAdd(false);
+            rotateCatPlaceholder(catPlaceholder.name, [createdName]);
             notifyConnectedNav('categoryAdded', 1);
             await refresh();
         } catch (err) {
@@ -797,7 +870,7 @@ export default function Categories() {
                                 type="text"
                                 required
                                 maxLength={100}
-                                placeholder="e.g. Power Tools"
+                                placeholder={catPlaceholder.name}
                                 value={form.name}
                                 onChange={(e) => setForm((c) => ({ ...c, name: e.target.value }))}
                                 autoFocus
@@ -811,7 +884,7 @@ export default function Categories() {
                             <input
                                 type="text"
                                 maxLength={255}
-                                placeholder="e.g. Drills, grinders, and corded equipment"
+                                placeholder={catPlaceholder.description}
                                 value={form.description}
                                 onChange={(e) => setForm((c) => ({ ...c, description: e.target.value }))}
                             />

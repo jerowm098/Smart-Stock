@@ -59,6 +59,13 @@ class CategoryController extends Controller
             'description' => ['nullable', 'string', 'max:255'],
         ]);
 
+        if (Category::whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {
+            return response()->json([
+                'message' => 'A category with this name already exists.',
+                'errors' => ['name' => ['A category with this name already exists.']],
+            ], 422);
+        }
+
         $category = Category::create([
             'name' => trim($validated['name']),
             'description' => isset($validated['description']) && trim($validated['description']) !== ''
@@ -97,6 +104,13 @@ class CategoryController extends Controller
             'name' => ['required', 'string', 'max:100', Rule::unique('categories', 'name')->ignore($category->id)],
             'description' => ['nullable', 'string', 'max:255'],
         ]);
+
+        if (Category::where('id', '!=', $category->id)->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {
+            return response()->json([
+                'message' => 'A category with this name already exists.',
+                'errors' => ['name' => ['A category with this name already exists.']],
+            ], 422);
+        }
 
         $before = $category->only(['name', 'description']);
         $newName = trim($validated['name']);
