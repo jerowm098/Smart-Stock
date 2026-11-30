@@ -53,7 +53,7 @@ class SkuGenerator
             ? ($prefix !== '' ? $prefix . '-' . $specToken : $specToken)
             : ($prefix !== '' ? $prefix : 'ITM');
 
-        return self::uniquify($code);
+        return $code;
     }
 
     /**
@@ -95,22 +95,5 @@ class SkuGenerator
         }
 
         return $clean;
-    }
-
-    /**
-     * Ensure the generated code is unique; if already taken, append -2, -3, ...
-     */
-    private static function uniquify(string $code): string
-    {
-        if (! Product::where('sku', $code)->exists()) {
-            return $code;
-        }
-
-        $suffix = 2;
-        while (Product::where('sku', $code . '-' . $suffix)->exists()) {
-            $suffix++;
-        }
-
-        return $code . '-' . $suffix;
     }
 }

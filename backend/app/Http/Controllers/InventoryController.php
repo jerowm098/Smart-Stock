@@ -171,9 +171,24 @@ class InventoryController extends Controller
                 // Products page afterwards. The chosen Receiving Unit becomes
                 // the new product's configured receiving unit.
                 $catName = trim((string) ($validated['custom_category'] ?? '')) ?: 'Uncategorized';
+                $dupErrors = [];
+                $dupName = Product::where('is_defect', false)
+                    ->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($newProductName))])
+                    ->exists();
+                if ($dupName) {
+                    $dupErrors['new_product_name'] = 'A product with this name already exists.';
+                }
+                $resolvedSku = $customSku !== '' ? strtoupper(trim($customSku)) : $this->generateSku($newProductName);
+                if (Product::whereRaw('LOWER(TRIM(sku)) = ?', [strtolower($resolvedSku)])->exists()) {
+                    $dupErrors['custom_sku'] = "SKU \"{$resolvedSku}\" is already in use.";
+                }
+                if (! empty($dupErrors)) {
+                    throw ValidationException::withMessages($dupErrors);
+                }
+
                 $product = Product::create([
                     'name' => $newProductName,
-                    'sku' => $customSku !== '' ? $customSku : $this->generateSku($newProductName),
+                    'sku' => $resolvedSku,
                     'category' => $catName,
                     'category_id' => $this->resolveCategoryId($catName),
                     'price' => 0,
@@ -297,6 +312,17 @@ class InventoryController extends Controller
             ? strtoupper(trim($validated['sku']))
             : $this->generateSku($validated['name']);
 
+        $dupErrors = [];
+        if (Product::where('is_defect', false)->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {
+            $dupErrors['name'] = 'A product with this name already exists.';
+        }
+        if (Product::whereRaw('LOWER(TRIM(sku)) = ?', [strtolower(trim($validated['sku']))])->exists()) {
+            $dupErrors['sku'] = 'A product with this SKU already exists.';
+        }
+        if (! empty($dupErrors)) {
+            throw ValidationException::withMessages($dupErrors);
+        }
+
         // user_id is kept purely as a "created by" audit trail; the catalogue
         // itself is shared store-wide across every account.
         $validated['user_id'] = $user->id;
@@ -363,6 +389,17 @@ class InventoryController extends Controller
 
         if (! $product) {
             return response()->json(['message' => 'Product not found.'], 404);
+        }
+
+        $dupErrors = [];
+        if (! $product->is_defect && Product::where('id', '!=', $product->id)->where('is_defect', false)->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {
+            $dupErrors['name'] = 'A product with this name already exists.';
+        }
+        if (Product::where('id', '!=', $product->id)->whereRaw('LOWER(TRIM(sku)) = ?', [strtolower(trim($validated['sku']))])->exists()) {
+            $dupErrors['sku'] = 'A product with this SKU already exists.';
+        }
+        if (! empty($dupErrors)) {
+            throw ValidationException::withMessages($dupErrors);
         }
 
         $wasUnlisted = ! $product->is_listed;

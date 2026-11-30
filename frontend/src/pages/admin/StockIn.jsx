@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import { FieldError, Toast } from '../../components/Feedback.jsx';
 import { get, post, put, del, validationMessages } from '../../lib/api.js';
+import { loadSavedPlaceholder, savePlaceholder } from '../../lib/placeholderStore.js';
 import { timeAgo } from '../../lib/format.js';
 import { clearConnectedNav, notifyConnectedNav } from '../../lib/navBadges.js';
 import { prefetchPriceHint } from '../../lib/priceHints.js';
@@ -260,12 +261,102 @@ function matchCategorySuggestion(productName, availableCategories = []) {
     const exact = availableCategories.find(
         (cat) => String(cat).trim().toLowerCase() === rule.category.toLowerCase(),
     );
-    return exact ?? rule.category;
+    return exact ?? null;
+}
+
+const RECEIVE_PLACEHOLDER_POOL = [
+    { name: 'e.g. Paint Brush', size: 'e.g. 2', quantity: 'e.g. 20', reorder: 'e.g. 10', sku: 'e.g. PAI-BRU-2in', note: 'e.g. Received — DR #1041' },
+    { name: 'e.g. Claw Hammer', size: 'e.g. 16', quantity: 'e.g. 24', reorder: 'e.g. 12', sku: 'e.g. CLA-HAM-16oz', note: 'e.g. Supplier delivery — verified' },
+    { name: 'e.g. PVC Pipe', size: 'e.g. 3', quantity: 'e.g. 30', reorder: 'e.g. 15', sku: 'e.g. PVC-PIP-3m', note: 'e.g. Batch checked — DR #1088' },
+    { name: 'e.g. Common Wire Nails', size: 'e.g. 2', quantity: 'e.g. 50', reorder: 'e.g. 25', sku: 'e.g. COM-WIR-2in', note: 'e.g. Restock delivery' },
+    { name: 'e.g. Latex Paint White', size: 'e.g. 4', quantity: 'e.g. 12', reorder: 'e.g. 6', sku: 'e.g. LAT-PAI-4L', note: 'e.g. Sealed cans — DR #1102' },
+    { name: 'e.g. THHN Wire', size: 'e.g. 12', quantity: 'e.g. 100', reorder: 'e.g. 40', sku: 'e.g. THH-WIR-12AWG', note: 'e.g. Electrical supplier drop-off' },
+    { name: 'e.g. Cordless Drill', size: 'e.g. 18', quantity: 'e.g. 8', reorder: 'e.g. 4', sku: 'e.g. COR-DRI-18V', note: 'e.g. Warranty sealed' },
+    { name: 'e.g. Portland Cement', size: 'e.g. 40', quantity: 'e.g. 45', reorder: 'e.g. 20', sku: 'e.g. POR-CEM-40kg', note: 'e.g. Warehouse delivery' },
+    { name: 'e.g. Teflon Tape', size: 'e.g. 1', quantity: 'e.g. 60', reorder: 'e.g. 20', sku: 'e.g. TEF-TAP-1in', note: 'e.g. Plumbing restock' },
+    { name: 'e.g. Hacksaw Blade', size: 'e.g. 12', quantity: 'e.g. 40', reorder: 'e.g. 15', sku: 'e.g. HAC-BLA-12in', note: 'e.g. Box of blades — verified' },
+];
+
+function normalizePlaceholderName(value) {
+    return String(value ?? '')
+        .replace(/^e\.g\.\s*/i, '')
+        .replace(/[^a-z0-9\s]/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+}
+
+function isPlaceholderTaken(sampleName, existingNames = []) {
+    const clean = normalizePlaceholderName(sampleName);
+    if (!clean) return false;
+    return existingNames.some((raw) => {
+        const existing = normalizePlaceholderName(raw);
+        if (!existing) return false;
+        return existing === clean
+            || (existing.length >= 3 && clean.includes(existing))
+            || (clean.length >= 3 && existing.includes(clean));
+    });
+}
+
+function pickRandomPlaceholder(excludeName = '', existingNames = []) {
+    const lower = normalizePlaceholderName(excludeName);
+    const candidates = RECEIVE_PLACEHOLDER_POOL.filter((item) => {
+        const clean = normalizePlaceholderName(item.name);
+        return clean !== lower && !isPlaceholderTaken(item.name, existingNames);
+    });
+    const list = candidates.length > 0 ? candidates : RECEIVE_PLACEHOLDER_POOL;
+    return list[Math.floor(Math.random() * list.length)];
+}
+
+function splitProductNameSize(fullName = '', receivingUnit = '') {
+    const rawName = String(fullName ?? '').trim();
+    const rawUnit = String(receivingUnit ?? '').trim();
+    const matchedOpt = RECEIVING_UNIT_OPTIONS.find(
+        (opt) => opt.value.toLowerCase() === rawUnit.toLowerCase()
+            || opt.suffix.toLowerCase() === rawUnit.toLowerCase(),
+    );
+
+    const unitChoice = matchedOpt ? matchedOpt.value : (rawUnit ? 'other' : 'piece');
+    const unitOther = matchedOpt ? '' : rawUnit;
+    const primarySuffix = matchedOpt ? matchedOpt.suffix : rawUnit;
+
+    const trySuffix = (suffix) => {
+        if (!suffix) return null;
+        const escaped = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(`^(.*?)\\s+(\\d+)\\s*${escaped}$`, 'i');
+        const match = rawName.match(re);
+        if (match && match[1].trim() !== '') {
+            return { baseName: match[1].trim(), specValue: match[2] };
+        }
+        return null;
+    };
+
+    const primary = trySuffix(primarySuffix);
+    if (primary) {
+        return { ...primary, unitChoice, unitOther };
+    }
+
+    for (const opt of RECEIVING_UNIT_OPTIONS) {
+        const hit = trySuffix(opt.suffix);
+        if (hit) {
+            return { ...hit, unitChoice: opt.value, unitOther: '' };
+        }
+    }
+
+    return {
+        baseName: rawName,
+        specValue: '',
+        unitChoice,
+        unitOther,
+    };
 }
 
 const EMPTY_RECEIVE_FORM = {
     product_id: '',
     product_name: '',
+    spec_value: '',
+    unit_choice: 'piece',
+    unit_other: '',
     sku: '',
     category: '',
     price: 0,
@@ -347,14 +438,6 @@ const STOCK_TABS = [
         emptySub: 'Deactivated items will appear here and can be reactivated anytime.',
     },
     {
-        key: 'no_supplier',
-        label: 'No Supplier',
-        title: 'Items Without Supplier',
-        description: 'Stock items not currently linked to any supplier.',
-        emptyTitle: 'No items without a supplier',
-        emptySub: 'Items with no assigned supplier will appear here.',
-    },
-    {
         key: 'inactive_supplier',
         label: 'Inactive Supplier',
         title: 'Inactive Supplier Items',
@@ -369,6 +452,14 @@ const STOCK_TABS = [
         description: 'Damaged items deducted via stock adjustments.',
         emptyTitle: 'No defect items yet',
         emptySub: 'Damaged items deducted via stock adjustments will appear here.',
+    },
+    {
+        key: 'no_supplier',
+        label: 'No Supplier',
+        title: 'Items Without Supplier',
+        description: 'Stock items not currently linked to any supplier.',
+        emptyTitle: 'No items without a supplier',
+        emptySub: 'Items with no assigned supplier will appear here.',
     },
     {
         key: 'all',
@@ -447,7 +538,7 @@ export default function StockIn() {
     const [receiveForm, setReceiveForm] = useState(EMPTY_RECEIVE_FORM);
     const [receiveSubmitting, setReceiveSubmitting] = useState(false);
     const [receiveError, setReceiveError] = useState(null);
-    const [receiveFieldErrors, setReceiveFieldErrors] = useState([]);
+    const [receiveFieldErrors, setReceiveFieldErrors] = useState({});
 
     // Compact Add Stock modal state (quantity + note only)
     const [addStockOpen, setAddStockOpen] = useState(false);
@@ -464,7 +555,7 @@ export default function StockIn() {
     const [addSubmitting, setAddSubmitting] = useState(false);
     const [addAttempted, setAddAttempted] = useState(false);
     const [addError, setAddError] = useState(null);
-    const [addFieldErrors, setAddFieldErrors] = useState([]);
+    const [addFieldErrors, setAddFieldErrors] = useState({});
     const [suggestions, setSuggestions] = useState({});
     const [suggesting, setSuggesting] = useState(false);
     const suggestTimer = useRef(null);
@@ -475,6 +566,34 @@ export default function StockIn() {
     const categoryTouchedRef = useRef(false);
     const [showAllUnits, setShowAllUnits] = useState(false);
     const [showAllCategories, setShowAllCategories] = useState(false);
+    const [placeholderSample, setPlaceholderSample] = useState(() =>
+        loadSavedPlaceholder('smartstock.placeholder.product', RECEIVE_PLACEHOLDER_POOL[0]),
+    );
+
+    const rotatePlaceholderSample = useCallback((excludeName, extraExisting = []) => {
+        const existingNames = [...products.map((p) => p.name), ...extraExisting];
+        const fallback = pickRandomPlaceholder(excludeName, existingNames);
+        setPlaceholderSample(fallback);
+        savePlaceholder('smartstock.placeholder.product', fallback);
+        get('/api/inventory/placeholder-sample', excludeName ? { type: 'product', exclude: excludeName } : { type: 'product' })
+            .then((res) => {
+                if (res?.sample?.name && !isPlaceholderTaken(res.sample.name, existingNames)) {
+                    setPlaceholderSample(res.sample);
+                    savePlaceholder('smartstock.placeholder.product', res.sample);
+                }
+            })
+            .catch(() => {});
+    }, [products]);
+
+    useEffect(() => {
+        if (products.length === 0) return;
+        const existingNames = products.map((p) => p.name);
+        if (isPlaceholderTaken(placeholderSample.name, existingNames)) {
+            const next = pickRandomPlaceholder(placeholderSample.name, existingNames);
+            setPlaceholderSample(next);
+            savePlaceholder('smartstock.placeholder.product', next);
+        }
+    }, [products, placeholderSample.name]);
 
     // Search & filter over the receiving table.
     const [search, setSearch] = useState('');
@@ -822,10 +941,14 @@ export default function StockIn() {
     }
 
     function openReceive(product) {
+        const parsed = splitProductNameSize(product.name || '', product.receiving_unit || '');
         setReceiveForm({
             ...EMPTY_RECEIVE_FORM,
             product_id: String(product.id),
-            product_name: product.name || '',
+            product_name: parsed.baseName,
+            spec_value: parsed.specValue,
+            unit_choice: parsed.unitChoice,
+            unit_other: parsed.unitOther,
             sku: product.sku || '',
             category: product.category && product.category !== 'Uncategorized' ? product.category : '',
             price: Number(product.price ?? 0),
@@ -837,14 +960,14 @@ export default function StockIn() {
             unit_of_measure: product.receiving_unit || '',
         });
         setReceiveError(null);
-        setReceiveFieldErrors([]);
+        setReceiveFieldErrors({});
         setReceiveOpen(true);
     }
 
     function resetReceive() {
         setReceiveOpen(false);
         setReceiveError(null);
-        setReceiveFieldErrors([]);
+        setReceiveFieldErrors({});
     }
 
     function openAddStock(product) {
@@ -882,7 +1005,7 @@ export default function StockIn() {
         setShowAllCategories(false);
         setAddAttempted(false);
         setAddError(null);
-        setAddFieldErrors([]);
+        setAddFieldErrors({});
         try { sessionStorage.removeItem(RECEIVE_DRAFT_KEY); } catch {}
         setAddOpen(true);
     }
@@ -902,7 +1025,7 @@ export default function StockIn() {
         setShowAllCategories(false);
         setAddAttempted(false);
         setAddError(null);
-        setAddFieldErrors([]);
+        setAddFieldErrors({});
         try { sessionStorage.removeItem(RECEIVE_DRAFT_KEY); } catch {}
     }
 
@@ -949,7 +1072,7 @@ export default function StockIn() {
 
         setAddAttempted(false);
         setAddError(null);
-        setAddFieldErrors([]);
+        setAddFieldErrors({});
         setAddOpen(true);
         navigate('/stock-in', { replace: true, state: null });
     }, [location.state?.reopenReceiveModal, navigate]);
@@ -977,10 +1100,20 @@ export default function StockIn() {
         };
     }
 
+    function resolveListedCategory(candidate) {
+        const raw = String(candidate ?? '').trim();
+        if (!raw || categoriesList.length === 0) {
+            return '';
+        }
+        return dropdownCategories.find((c) => c.toLowerCase() === raw.toLowerCase()) ?? '';
+    }
+
     // Fill ONE field from its hint (Tab inside that field). Never overwrites
     // something the admin already typed.
     function acceptSuggestion(field) {
-        const value = suggestions[field];
+        const value = field === 'category'
+            ? resolveListedCategory(suggestions[field])
+            : suggestions[field];
         if (value == null || value === '') {
             return;
         }
@@ -995,10 +1128,11 @@ export default function StockIn() {
 
     // Tab on the product-name field commits both hints at once.
     function acceptAllSuggestions() {
+        const listedCategory = resolveListedCategory(suggestions.category);
         setAddForm((current) => ({
             ...current,
             sku: current.sku || suggestions.sku || '',
-            category: current.category || suggestions.category || '',
+            category: current.category || listedCategory || '',
         }));
     }
 
@@ -1106,18 +1240,36 @@ export default function StockIn() {
         event.preventDefault();
         setReceiveSubmitting(true);
         setReceiveError(null);
-        setReceiveFieldErrors([]);
+        setReceiveFieldErrors({});
 
         try {
+            const baseName = String(receiveForm.product_name ?? '').trim();
+            const specDigits = String(receiveForm.spec_value ?? '').replace(/[^0-9]/g, '');
+            const unitMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === receiveForm.unit_choice);
+            const resolvedUnit = receiveForm.unit_choice === 'other'
+                ? (String(receiveForm.unit_other ?? '').trim() || null)
+                : (receiveForm.unit_choice || null);
+            const unitSuffix = receiveForm.unit_choice === 'other'
+                ? String(receiveForm.unit_other ?? '').trim()
+                : (unitMeta?.suffix ?? '');
+            const specSuffix = specDigits
+                ? (unitSuffix === 'AWG'
+                    ? `${specDigits} ${unitSuffix}`
+                    : `${specDigits}${unitSuffix}`)
+                : '';
+            const fullProductName = specSuffix && !baseName.toLowerCase().endsWith(specSuffix.toLowerCase())
+                ? `${baseName} ${specSuffix}`
+                : baseName;
+
             const response = await put('/api/inventory/update', {
                 id: Number(receiveForm.product_id),
-                name: receiveForm.product_name.trim(),
+                name: fullProductName,
                 sku: receiveForm.sku.trim(),
                 category: receiveForm.category || null,
                 price: Number(receiveForm.price ?? 0),
                 current_stock: Number(receiveForm.current_stock ?? 0),
                 reorder_threshold: Number(receiveForm.reorder_threshold ?? 0),
-                receiving_unit: receiveForm.unit_of_measure || null,
+                receiving_unit: resolvedUnit,
                 supplier_id: receiveForm.supplier_id ? Number(receiveForm.supplier_id) : null,
             });
 
@@ -1125,8 +1277,17 @@ export default function StockIn() {
             setReceiveOpen(false);
             await refresh();
         } catch (err) {
-            setReceiveError(err.message);
-            setReceiveFieldErrors(validationMessages(err));
+            const fieldMap = {};
+            const rawErrors = err.payload?.errors ?? {};
+            Object.entries(rawErrors).forEach(([k, v]) => {
+                const msg = Array.isArray(v) ? v[0] : v;
+                if (msg) fieldMap[k] = String(msg);
+            });
+            if (!fieldMap.sku && /sku/i.test(err.message ?? '')) {
+                fieldMap.sku = err.message;
+            }
+            setReceiveFieldErrors(fieldMap);
+            setReceiveError(Object.keys(fieldMap).length === 0 ? (validationMessages(err)[0] ?? err.message) : null);
         } finally {
             setReceiveSubmitting(false);
         }
@@ -1235,7 +1396,7 @@ export default function StockIn() {
         event.preventDefault();
         setAddSubmitting(true);
         setAddError(null);
-        setAddFieldErrors([]);
+        setAddFieldErrors({});
 
         try {
             const merged = mergeSuggestions();
@@ -1273,6 +1434,7 @@ export default function StockIn() {
             clearTimeout(suggestTimer.current);
             setToast(stockInToast(response));
             setAddOpen(false);
+            rotatePlaceholderSample(placeholderSample.name, [fullProductName]);
             setAddForm(EMPTY_ADD_FORM);
             setSuggestions({});
             setSuggesting(false);
@@ -1289,8 +1451,20 @@ export default function StockIn() {
             }
             await refresh();
         } catch (err) {
-            setAddError(err.message);
-            setAddFieldErrors(validationMessages(err));
+            const fieldMap = {};
+            const rawErrors = err.payload?.errors ?? {};
+            Object.entries(rawErrors).forEach(([k, v]) => {
+                const msg = Array.isArray(v) ? v[0] : v;
+                if (msg) fieldMap[k] = String(msg);
+            });
+            if (!fieldMap.custom_sku && /sku/i.test(err.message ?? '')) {
+                fieldMap.custom_sku = err.message;
+            }
+            if (!fieldMap.new_product_name && /product with this name/i.test(err.message ?? '')) {
+                fieldMap.new_product_name = err.message;
+            }
+            setAddFieldErrors(fieldMap);
+            setAddError(Object.keys(fieldMap).length === 0 ? (validationMessages(err)[0] ?? err.message) : null);
         } finally {
             setAddSubmitting(false);
         }
@@ -2172,9 +2346,75 @@ export default function StockIn() {
                                             required
                                             maxLength={255}
                                             value={receiveForm.product_name}
-                                            onChange={(event) => setReceiveField('product_name', event.target.value)}
+                                            onChange={(event) => {
+                                                setReceiveField('product_name', event.target.value);
+                                                setReceiveFieldErrors((prev) => ({ ...prev, name: undefined }));
+                                            }}
+                                        />
+                                        {receiveFieldErrors.name && (
+                                            <span className="field-note field-error-inline" role="alert">
+                                                {receiveFieldErrors.name}
+                                            </span>
+                                        )}
+                                    </label>
+                                    <span aria-hidden="true" />
+                                </div>
+
+                                <div className="field-row">
+                                    <label className="field">
+                                        <span>Product size</span>
+                                        <input
+                                            type="text"
+                                            inputMode="numeric"
+                                            className="input"
+                                            maxLength={10}
+                                            placeholder="e.g. 2"
+                                            value={receiveForm.spec_value ?? ''}
+                                            onChange={(event) => setReceiveField('spec_value', event.target.value.replace(/[^0-9]/g, ''))}
                                         />
                                     </label>
+                                    <label className="field">
+                                        <span>Receiving unit</span>
+                                        {receiveForm.unit_choice === 'other' ? (
+                                            <div className="unit-other-wrap">
+                                                <input
+                                                    type="text"
+                                                    className="input"
+                                                    maxLength={20}
+                                                    placeholder="Specify unit…"
+                                                    value={receiveForm.unit_other ?? ''}
+                                                    onChange={(event) => setReceiveField('unit_other', event.target.value)}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    className="unit-other-back"
+                                                    title="Choose from unit list"
+                                                    aria-label="Choose from unit list"
+                                                    onClick={() => setReceiveForm((c) => ({ ...c, unit_choice: 'piece', unit_other: '' }))}
+                                                >
+                                                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                        <path d="m6 9 6 6 6-6" />
+                                                    </svg>
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <select
+                                                className="input"
+                                                value={receiveForm.unit_choice ?? 'piece'}
+                                                onChange={(event) => setReceiveField('unit_choice', event.target.value)}
+                                            >
+                                                {RECEIVING_UNIT_OPTIONS.map((opt) => (
+                                                    <option key={opt.value} value={opt.value}>
+                                                        {opt.label}
+                                                    </option>
+                                                ))}
+                                                <option value="other">Other…</option>
+                                            </select>
+                                        )}
+                                    </label>
+                                </div>
+
+                                <div className="field-row">
                                     <label className="field">
                                         <span>SKU code</span>
                                         <input
@@ -2183,22 +2423,25 @@ export default function StockIn() {
                                             required
                                             maxLength={50}
                                             value={receiveForm.sku}
-                                            onChange={(event) => setReceiveField('sku', event.target.value)}
+                                            onChange={(event) => {
+                                                setReceiveField('sku', event.target.value);
+                                                setReceiveFieldErrors((prev) => ({ ...prev, sku: undefined }));
+                                            }}
                                         />
+                                        {receiveFieldErrors.sku && (
+                                            <span className="field-note field-error-inline" role="alert">
+                                                {receiveFieldErrors.sku}
+                                            </span>
+                                        )}
                                     </label>
+                                    <span aria-hidden="true" />
                                 </div>
 
                                 <div className="field-row">
-                                    <label className="field">
-                                        <span>Receiving unit</span>
-                                        <input
-                                            type="text"
-                                            className="input"
-                                            maxLength={20}
-                                            placeholder="e.g. piece"
-                                            {...receiveInput('unit_of_measure')}
-                                        />
-                                    </label>
+                                    <div className="field">
+                                        <span>Current stock</span>
+                                        <div className="readonly-field">{receiveForm.current_stock}</div>
+                                    </div>
                                     <label className="field">
                                         <span>Reorder threshold</span>
                                         <input
@@ -2211,14 +2454,6 @@ export default function StockIn() {
                                             onChange={(event) => setReceiveField('reorder_threshold', event.target.value)}
                                         />
                                     </label>
-                                </div>
-
-                                <div className="field-row">
-                                    <div className="field">
-                                        <span>Current stock</span>
-                                        <div className="readonly-field">{receiveForm.current_stock}</div>
-                                    </div>
-                                    <span aria-hidden="true" />
                                 </div>
                             </div>
 
@@ -2254,10 +2489,9 @@ export default function StockIn() {
                         </div>
 
                         {receiveError && (
-                            <div className="alert alert-error" role="alert">
-                                <span>{receiveError}</span>
-                                <FieldError messages={receiveFieldErrors} />
-                            </div>
+                            <span className="field-note field-error-inline field-error-center" role="alert">
+                                {receiveError}
+                            </span>
                         )}
 
                         <div className="modal-actions modal-actions-center">
@@ -2413,7 +2647,7 @@ export default function StockIn() {
                                             type="text"
                                             required
                                             maxLength={255}
-                                            placeholder="e.g. Paint Brush"
+                                            placeholder={placeholderSample.name}
                                             autoFocus
                                             value={addForm.name}
                                             onChange={(event) => {
@@ -2432,9 +2666,17 @@ export default function StockIn() {
                                                     }
                                                     return next;
                                                 });
+                                                if (addFieldErrors.new_product_name) {
+                                                    setAddFieldErrors((prev) => ({ ...prev, new_product_name: undefined }));
+                                                }
                                             }}
                                             onKeyDown={handleNameTab}
                                         />
+                                        {addFieldErrors.new_product_name && (
+                                            <span className="field-note field-error-inline" role="alert">
+                                                {addFieldErrors.new_product_name}
+                                            </span>
+                                        )}
                                     </label>
                                     <span aria-hidden="true" />
                                 </div>
@@ -2546,7 +2788,7 @@ export default function StockIn() {
                                             min="1"
                                             step="1"
                                             required
-                                            placeholder="e.g. 10"
+                                            placeholder={placeholderSample.quantity}
                                             value={addForm.quantity_received}
                                             onChange={(event) => {
                                                 const raw = event.target.value;
@@ -2569,7 +2811,7 @@ export default function StockIn() {
                                             type="number"
                                             min="0"
                                             step="1"
-                                            placeholder="e.g. 5"
+                                            placeholder={placeholderSample.reorder}
                                             value={addForm.reorder_threshold}
                                             onChange={(event) => {
                                                 const val = event.target.value;
@@ -2586,12 +2828,20 @@ export default function StockIn() {
                                             type="text"
                                             className="mono"
                                             maxLength={50}
-                                            placeholder={suggestions.sku || 'e.g. PAI-BRU-1in'}
+                                            placeholder={suggestions.sku || placeholderSample.sku}
                                             value={addForm.sku}
-                                            onChange={(event) => setAddForm((current) => ({ ...current, sku: event.target.value }))}
+                                            onChange={(event) => {
+                                                setAddForm((current) => ({ ...current, sku: event.target.value }));
+                                                setAddFieldErrors((prev) => ({ ...prev, custom_sku: undefined }));
+                                            }}
                                             onKeyDown={handleSuggestionTab('sku')}
                                             disabled={suggesting}
                                         />
+                                        {addFieldErrors.custom_sku && (
+                                            <span className="field-note field-error-inline" role="alert">
+                                                {addFieldErrors.custom_sku}
+                                            </span>
+                                        )}
                                     </label>
                                     <span aria-hidden="true" />
                                 </div>
@@ -2623,7 +2873,7 @@ export default function StockIn() {
                                                 type="text"
                                                 className="input choice-item-input"
                                                 maxLength={255}
-                                                placeholder="Delivery receipt #, remarks…"
+                                                placeholder={placeholderSample.note}
                                                 value={addForm.note}
                                                 onChange={(event) => setAddForm((current) => ({ ...current, note: event.target.value }))}
                                                 disabled={addForm.note_type !== 'others'}
@@ -2672,18 +2922,11 @@ export default function StockIn() {
                                 {(() => {
                                     const hasCategories = categoriesList.length > 0;
                                     const localCat = hasCategories ? matchCategorySuggestion(addForm.name, dropdownCategories) : '';
-                                    const aiCatRaw = hasCategories && suggestions.category ? String(suggestions.category).trim() : '';
-                                    const aiCat = aiCatRaw
-                                        ? (dropdownCategories.find((c) => c.toLowerCase() === aiCatRaw.toLowerCase()) ?? aiCatRaw)
-                                        : '';
+                                    const aiCat = hasCategories ? resolveListedCategory(suggestions.category) : '';
                                     const matchedCat = localCat || aiCat;
-                                    const allCats = hasCategories
-                                        ? (matchedCat && !dropdownCategories.includes(matchedCat)
-                                            ? [matchedCat, ...dropdownCategories]
-                                            : dropdownCategories)
-                                        : [];
+                                    const allCats = hasCategories ? dropdownCategories : [];
                                     const categoryOptionsToShow = matchedCat && !showAllCategories
-                                        ? [...new Set([matchedCat, addForm.category].filter(Boolean))]
+                                        ? [...new Set([matchedCat, addForm.category].filter((c) => c && dropdownCategories.includes(c)))]
                                         : allCats;
 
                                     return (
@@ -2745,10 +2988,9 @@ export default function StockIn() {
                         </div>
 
                         {addError && (
-                            <div className="alert alert-error" role="alert">
-                                <span>{addError}</span>
-                                <FieldError messages={addFieldErrors} />
-                            </div>
+                            <span className="field-note field-error-inline field-error-center" role="alert">
+                                {addError}
+                            </span>
                         )}
 
                         <div className="modal-actions modal-actions-center">
