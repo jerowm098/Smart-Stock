@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import { usePageLoadbar } from './PageLoadbar.jsx';
 import { useNavigate } from 'react-router-dom';
 import Modal from './Modal.jsx';
@@ -8,8 +9,9 @@ import Alert, { Toast } from './Feedback.jsx';
 import { get, post, validationMessages } from '../lib/api.js';
 import { formatPeso } from '../lib/format.js';
 import { notifyConnectedNav } from '../lib/navBadges.js';
+import { useDevMode } from '../lib/devMode.js';
 
-const QUICK_CASH = [20, 50, 100, 200];
+const QUICK_CASH = [20, 50, 100];
 const PER_PAGE = 12;
 
 function receiptNo(saleId) {
@@ -33,6 +35,7 @@ function receiptNo(saleId) {
  */
 export default function PosTerminal({ channel = 'cashier' }) {
     const isAdmin = channel === 'admin';
+    const devMode = useDevMode();
     const navigate = useNavigate();
 
     const [items, setItems] = useState([]);
@@ -50,11 +53,15 @@ export default function PosTerminal({ channel = 'cashier' }) {
     const [page, setPage] = useState(1);
 
     const [cart, setCart] = useState([]); // [{ product, quantity }]
+    const [paymentMode, setPaymentMode] = useState('cash'); // 'cash' | 'gcash'
     const [payment, setPayment] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [checkoutError, setCheckoutError] = useState(null);
     const [receipt, setReceipt] = useState(null);
-    const [gcashNotice, setGcashNotice] = useState(false);
+    const [gcashLoading, setGcashLoading] = useState(false);
+    const [gcashSession, setGcashSession] = useState(null);
+    const [gcashError, setGcashError] = useState(null);
+    const [posNotice, setPosNotice] = useState(null);
     const [toast, setToast] = useState(null);
 
     // Transient "+N"/"-N" badges keyed by product id (same idea as the Products
@@ -68,6 +75,34 @@ export default function PosTerminal({ channel = 'cashier' }) {
     const [cartDeltas, setCartDeltas] = useState({});
     const cartDeltaSeq = useRef(0);
     const deltaTimers = useRef(new Map());
+    const cartListRef = useRef(null);
+    const [cartScroll, setCartScroll] = useState({ up: false, down: false });
+
+    function syncCartScroll() {
+        const el = cartListRef.current;
+        if (!el) {
+            setCartScroll({ up: false, down: false });
+            return;
+        }
+        const up = el.scrollTop > 4;
+        const down = el.scrollTop + el.clientHeight < el.scrollHeight - 4;
+        setCartScroll((prev) => (prev.up === up && prev.down === down ? prev : { up, down }));
+    }
+
+    function scrollCartBy(step) {
+        const el = cartListRef.current;
+        if (!el) return;
+        const rowHeight = 46;
+        const currentIndex = Math.round(el.scrollTop / rowHeight);
+        const nextTop = Math.max(0, (currentIndex + step) * rowHeight);
+        el.scrollTop = nextTop;
+        syncCartScroll();
+    }
+
+    useEffect(() => {
+        const frame = window.requestAnimationFrame(syncCartScroll);
+        return () => window.cancelAnimationFrame(frame);
+    }, [cart.length]);
 
     function showCartDelta(productId, delta) {
         if (!delta) {
@@ -118,7 +153,7 @@ export default function PosTerminal({ channel = 'cashier' }) {
     useEffect(() => {
         let active = true;
 
-        get('/api/pos/products')
+        get('/api/pos/products', isAdmin && devMode ? { dev_mode: 1 } : undefined)
             .then((rows) => {
                 if (active) {
                     setItems(Array.isArray(rows) ? rows : []);
@@ -146,7 +181,7 @@ export default function PosTerminal({ channel = 'cashier' }) {
         return () => {
             active = false;
         };
-    }, [navigate]);
+    }, [navigate, isAdmin, devMode]);
 
     const categories = useMemo(() => {
         const set = new Set(items.map((item) => item.category).filter(Boolean));
@@ -341,12 +376,15 @@ export default function PosTerminal({ channel = 'cashier' }) {
                     quantity: line.quantity,
                 })),
                 payment_amount: paymentValue,
+                dev_mode: isAdmin && devMode,
             });
 
             setConfirmCheckoutOpen(false);
             setReceipt({
                 saleId: response.sale_id,
                 channel: response.channel ?? channel,
+                paymentMethod: response.payment_method ?? 'cash',
+                paymentReference: response.payment_reference ?? null,
                 items: cart.map((line) => ({
                     name: line.product.name,
                     sku: line.product.sku,
@@ -395,6 +433,156 @@ export default function PosTerminal({ channel = 'cashier' }) {
             setSubmitting(false);
         }
     }
+
+    function handleOpenCheckout() {
+        setCheckoutError(null);
+        if (cart.length === 0) {
+            setPosNotice({
+                tone: 'info',
+                title: 'Cart is empty',
+                description: 'Add at least one product to the cart before proceeding to payment.',
+            });
+            return;
+        }
+        if (paymentValue < total) {
+            setPosNotice({
+                tone: 'warning',
+                title: 'Insufficient payment',
+                description: `Enter a cash amount of at least ${formatPeso(total)} (still short by ${formatPeso(Math.max(0, total - paymentValue))}) before checking out.`,
+            });
+            return;
+        }
+        setConfirmCheckoutOpen(true);
+    }
+
+    async function handleStartGcash() {
+        if (submitting || gcashLoading) {
+            return;
+        }
+        if (cart.length === 0) {
+            setPosNotice({
+                tone: 'info',
+                title: 'Cart is empty',
+                description: 'Add at least one product to the cart before generating a GCash QR code.',
+            });
+            return;
+        }
+
+        setGcashLoading(true);
+        setCheckoutError(null);
+        setGcashError(null);
+
+        const itemsSnapshot = cart.map((line) => ({
+            name: line.product.name,
+            sku: line.product.sku,
+            quantity: line.quantity,
+            unit: line.product.sell_unit,
+            unitPrice: Number(line.product.price),
+            lineTotal: Math.round(Number(line.product.price) * line.quantity * 100) / 100,
+        }));
+
+        try {
+            const response = await post('/api/pos/gcash/initiate', {
+                cart_items: cart.map((line) => ({
+                    product_id: line.product.id,
+                    quantity: line.quantity,
+                })),
+                dev_mode: isAdmin && devMode,
+            });
+
+            const qrDataUrl = await QRCode.toDataURL(response.invoice_url, {
+                width: 220,
+                margin: 2,
+                color: { dark: '#0f172a', light: '#ffffff' },
+            });
+
+            setGcashSession({
+                invoiceId: response.invoice_id,
+                externalId: response.external_id,
+                invoiceUrl: response.invoice_url,
+                qrDataUrl,
+                totalAmount: response.total_amount,
+                sandbox: Boolean(response.sandbox),
+                status: response.status ?? 'PENDING',
+                itemsSnapshot,
+            });
+        } catch (err) {
+            if (err.status === 401) {
+                navigate('/login', { replace: true });
+                return;
+            }
+            if (err.status === 409) {
+                const productId = err.payload?.product_id;
+                if (productId !== undefined) {
+                    setQuantity(productId, err.payload?.available_stock ?? 0);
+                }
+            }
+            setCheckoutError(validationMessages(err)[0] ?? err.message ?? 'Could not start GCash payment.');
+        } finally {
+            setGcashLoading(false);
+        }
+    }
+
+    useEffect(() => {
+        if (!gcashSession || gcashSession.status !== 'PENDING') {
+            return undefined;
+        }
+
+        let cancelled = false;
+        let inFlight = false;
+
+        async function pollStatus() {
+            if (cancelled || inFlight) return;
+            inFlight = true;
+            try {
+                const res = await get(`/api/pos/gcash/${encodeURIComponent(gcashSession.invoiceId)}/status`);
+                if (cancelled) return;
+
+                if (res.completed && res.status === 'PAID') {
+                    const snapshot = gcashSession.itemsSnapshot;
+                    setGcashSession(null);
+                    setGcashError(null);
+                    setReceipt({
+                        saleId: res.sale_id,
+                        channel: res.channel ?? channel,
+                        paymentMethod: 'gcash',
+                        paymentReference: res.payment_reference ?? gcashSession.invoiceId,
+                        items: snapshot,
+                        total: res.total_amount,
+                        payment: res.payment_amount,
+                        change: 0,
+                        stockUpdates: res.products ?? [],
+                    });
+                    notifyConnectedNav('saleCompleted', 1);
+                    setSalesVersion((value) => value + 1);
+                    return;
+                }
+
+                if (res.status === 'EXPIRED' || res.status === 'FAILED') {
+                    setGcashSession((prev) => (prev ? { ...prev, status: res.status } : null));
+                    setGcashError(
+                        res.status === 'EXPIRED'
+                            ? 'This GCash QR session has expired. Close and generate a new one.'
+                            : (res.message ?? 'GCash payment could not be completed.'),
+                    );
+                }
+            } catch (err) {
+                if (cancelled) return;
+                if (err.status === 404 || err.status === 409) {
+                    setGcashSession((prev) => (prev ? { ...prev, status: 'FAILED' } : null));
+                    setGcashError(err.message ?? 'GCash payment session could not be verified.');
+                }
+            } finally {
+                inFlight = false;
+            }
+        }
+
+        const timer = window.setInterval(pollStatus, 2500);
+        return () => {
+            cancelled = true;
+            window.clearInterval(timer);
+        };
+    }, [gcashSession, channel]);
 
     function finalizeSaleUi() {
         const updates = receipt?.stockUpdates ?? [];
@@ -770,49 +958,85 @@ export default function PosTerminal({ channel = 'cashier' }) {
                                 {cart.length === 0 && <p className="muted cart-empty">Click items on the left to start a sale.</p>}
 
                                 {cart.length > 0 && (
-                                    <ul className="cart-lines">
-                                        {cart.map((line) => (
-                                            <li key={line.product.id} className="cart-line">
-                                                <div className="cart-line-info">
-                                                    <strong>{line.product.name}</strong>
-                                                    <small className="muted">
-                                                        {formatPeso(line.product.price)} / {line.product.sell_unit}
-                                                    </small>
-                                                </div>
-                                                <div className="stepper">
-                                                    <button type="button" onClick={() => setQuantity(line.product.id, line.quantity - 1)} aria-label="Decrease">
-                                                        −
-                                                    </button>
-                                                    <input
-                                                        type="number"
-                                                        min="1"
-                                                        max={stockOf(line.product.id)}
-                                                        value={line.quantity}
-                                                        onChange={(event) => setQuantity(line.product.id, event.target.value)}
-                                                    />
+                                    <div className="cart-scroll-area">
+                                        <div className="cart-scroll-slot">
+                                            <button
+                                                type="button"
+                                                className={`cart-arrow-btn${cartScroll.up ? ' is-visible' : ''}`}
+                                                onClick={() => scrollCartBy(-1)}
+                                                tabIndex={cartScroll.up ? 0 : -1}
+                                                aria-hidden={!cartScroll.up}
+                                                aria-label="Scroll up cart items"
+                                                title="Scroll up"
+                                            >
+                                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                    <path d="m18 15-6-6-6 6" />
+                                                </svg>
+                                            </button>
+                                        </div>
+
+                                        <ul
+                                            ref={cartListRef}
+                                            className="cart-lines"
+                                            onScroll={syncCartScroll}
+                                        >
+                                            {cart.map((line) => (
+                                                <li key={line.product.id} className="cart-line">
                                                     <button
                                                         type="button"
-                                                        onClick={() => addToCart(line.product)}
-                                                        disabled={line.quantity >= stockOf(line.product.id)}
-                                                        aria-label="Increase"
+                                                        className="cart-remove"
+                                                        onClick={() => removeLine(line.product.id)}
+                                                        aria-label={`Remove ${line.product.name}`}
+                                                        title={`Remove ${line.product.name}`}
                                                     >
-                                                        +
+                                                        ✕
                                                     </button>
-                                                </div>
-                                                <div className="cart-line-total">
-                                                    {formatPeso(Number(line.product.price) * line.quantity)}
-                                                </div>
-                                                <button
-                                                    type="button"
-                                                    className="cart-remove"
-                                                    onClick={() => removeLine(line.product.id)}
-                                                    aria-label={`Remove ${line.product.name}`}
-                                                >
-                                                    ✕
-                                                </button>
-                                            </li>
-                                        ))}
-                                    </ul>
+                                                    <div className="cart-line-info" title={line.product.name}>
+                                                        <strong>{line.product.name}</strong>
+                                                        <small className="cart-line-subprice">
+                                                            {formatPeso(Number(line.product.price) * line.quantity)}
+                                                        </small>
+                                                    </div>
+                                                    <div className="stepper">
+                                                        <button type="button" onClick={() => setQuantity(line.product.id, line.quantity - 1)} aria-label="Decrease">
+                                                            −
+                                                        </button>
+                                                        <input
+                                                            type="number"
+                                                            min="1"
+                                                            max={stockOf(line.product.id)}
+                                                            value={line.quantity}
+                                                            onChange={(event) => setQuantity(line.product.id, event.target.value)}
+                                                        />
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => addToCart(line.product)}
+                                                            disabled={line.quantity >= stockOf(line.product.id)}
+                                                            aria-label="Increase"
+                                                        >
+                                                            +
+                                                        </button>
+                                                    </div>
+                                                </li>
+                                            ))}
+                                        </ul>
+
+                                        <div className="cart-scroll-slot">
+                                            <button
+                                                type="button"
+                                                className={`cart-arrow-btn${cartScroll.down ? ' is-visible' : ''}`}
+                                                onClick={() => scrollCartBy(1)}
+                                                tabIndex={cartScroll.down ? 0 : -1}
+                                                aria-hidden={!cartScroll.down}
+                                                aria-label="Scroll down cart items"
+                                                title="Scroll down"
+                                            >
+                                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                    <path d="m6 9 6 6 6-6" />
+                                                </svg>
+                                            </button>
+                                        </div>
+                                    </div>
                                 )}
 
                             </section>
@@ -823,70 +1047,145 @@ export default function PosTerminal({ channel = 'cashier' }) {
                                 </div>
 
                                 <div className="cart-summary">
+                                    <div className="payment-mode-tabs" role="tablist" aria-label="Payment method">
+                                        <button
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={paymentMode === 'cash'}
+                                            className={`payment-mode-tab${paymentMode === 'cash' ? ' is-active' : ''}`}
+                                            onClick={() => {
+                                                setPaymentMode('cash');
+                                                setCheckoutError(null);
+                                            }}
+                                        >
+                                            Cash
+                                        </button>
+                                        <button
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={paymentMode === 'gcash'}
+                                            className={`payment-mode-tab${paymentMode === 'gcash' ? ' is-active is-gcash' : ''}`}
+                                            onClick={() => {
+                                                setPaymentMode('gcash');
+                                                setCheckoutError(null);
+                                            }}
+                                        >
+                                            GCash
+                                        </button>
+                                    </div>
+
                                     <div className="cart-row">
                                         <span>Subtotal</span>
                                         <strong>{formatPeso(total)}</strong>
                                     </div>
 
-                                    <label className="field">
-                                        <span>Payment received</span>
-                                        <input
-                                            type="number"
-                                            min="0"
-                                            step="0.01"
-                                            placeholder="0.00"
-                                            value={payment}
-                                            onChange={(event) => setPayment(event.target.value)}
-                                        />
-                                    </label>
-
-                                    <div className="quick-cash">
-                                        <button
-                                            type="button"
-                                            className="btn btn-ghost btn-sm"
-                                            onClick={() => setPayment('')}
-                                            disabled={!payment}
+                                    <div className="payment-mode-stack">
+                                        <div
+                                            className={`payment-mode-body${paymentMode === 'cash' ? ' is-active' : ''}`}
+                                            aria-hidden={paymentMode !== 'cash'}
                                         >
-                                            Clear
-                                        </button>
-                                        {QUICK_CASH.map((amount) => (
+                                            <div className="payment-mode-fields">
+                                                <label className="field">
+                                                    <span>Payment received</span>
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        step="0.01"
+                                                        placeholder="0.00"
+                                                        value={payment}
+                                                        tabIndex={paymentMode === 'cash' ? 0 : -1}
+                                                        onChange={(event) => setPayment(event.target.value)}
+                                                    />
+                                                </label>
+
+                                                <div className="quick-cash">
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-ghost btn-sm"
+                                                        tabIndex={paymentMode === 'cash' ? 0 : -1}
+                                                        onClick={() => setPayment(total > 0 ? total.toFixed(2) : '0.00')}
+                                                        disabled={cart.length === 0}
+                                                    >
+                                                        Exact
+                                                    </button>
+                                                    {QUICK_CASH.map((amount) => (
+                                                        <button
+                                                            key={amount}
+                                                            type="button"
+                                                            className="btn btn-ghost btn-sm"
+                                                            tabIndex={paymentMode === 'cash' ? 0 : -1}
+                                                            onClick={() => addCash(amount)}
+                                                        >
+                                                            ₱{amount}
+                                                        </button>
+                                                    ))}
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-danger btn-sm"
+                                                        tabIndex={paymentMode === 'cash' ? 0 : -1}
+                                                        onClick={() => setPayment('')}
+                                                        disabled={!payment}
+                                                    >
+                                                        Clear
+                                                    </button>
+                                                </div>
+
+                                                <div className={`cart-row change-row ${change < 0 ? 'is-short' : ''}`}>
+                                                    <span>{change < 0 ? 'Still needed' : 'Change'}</span>
+                                                    <strong>{formatPeso(Math.abs(change))}</strong>
+                                                </div>
+
+                                                {paymentMode === 'cash' && checkoutError && (
+                                                    <Alert tone="error">{checkoutError}</Alert>
+                                                )}
+                                            </div>
+
                                             <button
-                                                key={amount}
                                                 type="button"
-                                                className="btn btn-ghost btn-sm"
-                                                onClick={() => addCash(amount)}
+                                                className="btn btn-primary btn-lg btn-block"
+                                                tabIndex={paymentMode === 'cash' ? 0 : -1}
+                                                disabled={submitting || gcashLoading}
+                                                onClick={handleOpenCheckout}
                                             >
-                                                ₱{amount}
+                                                {submitting ? 'Processing…' : `Checkout · ${formatPeso(total)}`}
                                             </button>
-                                        ))}
+                                        </div>
+
+                                        <div
+                                            className={`payment-mode-body${paymentMode === 'gcash' ? ' is-active' : ''}`}
+                                            aria-hidden={paymentMode !== 'gcash'}
+                                        >
+                                            <div className="payment-mode-fields">
+                                                <div className="gcash-info-card">
+                                                    <div className="gcash-info-head">
+                                                        <strong>GCash QR Payment</strong>
+                                                        <span className="gcash-info-badge">Online</span>
+                                                    </div>
+                                                    <p className="muted payment-mode-note">
+                                                        Generates a scannable QR code for the exact cart total. No change calculation needed.
+                                                    </p>
+                                                    <div className="gcash-info-meta">
+                                                        <span>Method</span>
+                                                        <strong>Xendit GCash Sandbox</strong>
+                                                    </div>
+                                                </div>
+
+                                                {paymentMode === 'gcash' && checkoutError && (
+                                                    <Alert tone="error">{checkoutError}</Alert>
+                                                )}
+                                            </div>
+
+                                            <button
+                                                type="button"
+                                                className="btn btn-gcash btn-lg btn-block"
+                                                tabIndex={paymentMode === 'gcash' ? 0 : -1}
+                                                disabled={submitting || gcashLoading}
+                                                onClick={handleStartGcash}
+                                            >
+                                                {gcashLoading ? 'Generating GCash QR…' : `Process to G-Cash · ${formatPeso(total)}`}
+                                            </button>
+                                        </div>
                                     </div>
-
-                                    <div className={`cart-row change-row ${change < 0 ? 'is-short' : ''}`}>
-                                        <span>{change < 0 ? 'Still needed' : 'Change'}</span>
-                                        <strong>{formatPeso(Math.abs(change))}</strong>
-                                    </div>
-
-                                    {checkoutError && <Alert tone="error">{checkoutError}</Alert>}
-
-                                    <button
-                                        type="button"
-                                        className="btn btn-primary btn-lg btn-block"
-                                        disabled={cart.length === 0 || submitting || paymentValue < total}
-                                        onClick={() => {
-                                            setCheckoutError(null);
-                                            setConfirmCheckoutOpen(true);
-                                        }}
-                                    >
-                                        {submitting ? 'Processing…' : `Checkout · ${formatPeso(total)}`}
-                                    </button>
-
-                                    <button
-                                        type="button"
-                                        className="btn btn-ghost btn-lg btn-block"
-                                        onClick={() => setGcashNotice(true)}
-                                    >
-                                        Process to G-Cash
-                                    </button>
                                 </div>
                             </section>
                         </aside>
@@ -928,7 +1227,7 @@ export default function PosTerminal({ channel = 'cashier' }) {
 
             {confirmCheckoutOpen && !receipt && (
                 <Modal
-                    title="Confirm Checkout"
+                    title="Confirm checkout"
                     titleIcon={
                         <span className="modal-title-icon" aria-hidden="true">
                             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -946,38 +1245,52 @@ export default function PosTerminal({ channel = 'cashier' }) {
                     }}
                 >
                     <div className="receipt">
-                        <p className="muted receipt-id">
-                            Review items and payment before completing this sale.
-                        </p>
-
-                        <ul className="receipt-items">
-                            {cart.map((line) => (
-                                <li key={line.product.id} className="receipt-item">
-                                    <span className="receipt-item-name">
-                                        {line.product.name}
-                                        <small className="muted"> ×{line.quantity} {line.quantity === 1 ? 'item' : 'items'}</small>
-                                    </span>
-                                    <span className="receipt-item-amount">
-                                        {formatPeso(Math.round(Number(line.product.price) * line.quantity * 100) / 100)}
-                                    </span>
-                                </li>
-                            ))}
-                        </ul>
+                        <dl className="receipt-dl">
+                            <div className="receipt-dl-row">
+                                <dt>Payment method</dt>
+                                <dd><strong>Cash</strong></dd>
+                            </div>
+                        </dl>
 
                         <div className="receipt-divider" role="separator" aria-hidden="true" />
 
-                        <div className="cart-row">
-                            <span>Total</span>
-                            <strong>{formatPeso(total)}</strong>
-                        </div>
-                        <div className="cart-row">
-                            <span>Payment</span>
-                            <strong>{formatPeso(paymentValue)}</strong>
-                        </div>
-                        <div className="cart-row change-row">
-                            <span>Change</span>
-                            <strong>{formatPeso(Math.max(0, change))}</strong>
-                        </div>
+                        <dl className="receipt-dl">
+                            <div className="receipt-dl-row receipt-dl-items">
+                                <dt>Items</dt>
+                                <dd>
+                                    <ul className="receipt-dl-list">
+                                        {cart.map((line) => (
+                                            <li key={line.product.id}>
+                                                <span className="receipt-dl-item-name">
+                                                    {line.product.name}
+                                                    <small className="muted"> ×{line.quantity}</small>
+                                                </span>
+                                                <span className="receipt-dl-item-price">
+                                                    {formatPeso(Math.round(Number(line.product.price) * line.quantity * 100) / 100)}
+                                                </span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </dd>
+                            </div>
+                        </dl>
+
+                        <div className="receipt-divider" role="separator" aria-hidden="true" />
+
+                        <dl className="receipt-dl">
+                            <div className="receipt-dl-row">
+                                <dt>Total</dt>
+                                <dd><strong>{formatPeso(total)}</strong></dd>
+                            </div>
+                            <div className="receipt-dl-row">
+                                <dt>Payment</dt>
+                                <dd><strong>{formatPeso(paymentValue)}</strong></dd>
+                            </div>
+                            <div className="receipt-dl-row receipt-dl-emphasis">
+                                <dt>Change</dt>
+                                <dd><strong>{formatPeso(Math.max(0, change))}</strong></dd>
+                            </div>
+                        </dl>
 
                         <div className="modal-actions modal-actions-center">
                             <button
@@ -1003,7 +1316,7 @@ export default function PosTerminal({ channel = 'cashier' }) {
 
             {receipt && (
                 <Modal
-                    title={`Receipt ${receiptNo(receipt.saleId)}`}
+                    title="Receipt details"
                     titleIcon={
                         <span className="modal-title-icon" aria-hidden="true">
                             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -1016,52 +1329,166 @@ export default function PosTerminal({ channel = 'cashier' }) {
                     onClose={finalizeSaleUi}
                 >
                     <div className="receipt">
-                        <p className="receipt-store">Smart-Stock Hardware</p>
-                        <p className="muted receipt-id">
-                            Sale #{receipt.saleId} · {receipt.channel === 'admin' ? 'Admin POS' : 'Cashier POS'}
-                        </p>
-
-                        <ul className="receipt-items">
-                            {receipt.items.map((item, index) => (
-                                <li key={index} className="receipt-item">
-                                    <span className="receipt-item-name">
-                                        {item.name}
-                                        <small className="muted"> ×{item.quantity} {item.quantity === 1 ? 'item' : 'items'}</small>
-                                    </span>
-                                    <span className="receipt-item-amount">{formatPeso(item.lineTotal)}</span>
-                                </li>
-                            ))}
-                        </ul>
+                        <dl className="receipt-dl">
+                            <div className="receipt-dl-row">
+                                <dt>Payment method</dt>
+                                <dd><strong>{receipt.paymentMethod === 'gcash' ? 'GCash (Online)' : 'Cash'}</strong></dd>
+                            </div>
+                            <div className="receipt-dl-row">
+                                <dt>Receipt</dt>
+                                <dd><strong className="mono">{receiptNo(receipt.saleId)}</strong></dd>
+                            </div>
+                            {receipt.paymentMethod === 'gcash' && receipt.paymentReference && (
+                                <div className="receipt-dl-row">
+                                    <dt>Reference</dt>
+                                    <dd><span className="mono receipt-ref">{receipt.paymentReference}</span></dd>
+                                </div>
+                            )}
+                        </dl>
 
                         <div className="receipt-divider" role="separator" aria-hidden="true" />
 
-                        <div className="cart-row">
-                            <span>Total</span>
-                            <strong>{formatPeso(receipt.total)}</strong>
-                        </div>
-                        <div className="cart-row">
-                            <span>Payment</span>
-                            <strong>{formatPeso(receipt.payment)}</strong>
-                        </div>
-                        <div className="cart-row change-row">
-                            <span>Change</span>
-                            <strong>{formatPeso(receipt.change)}</strong>
-                        </div>
+                        <dl className="receipt-dl">
+                            <div className="receipt-dl-row receipt-dl-items">
+                                <dt>Items</dt>
+                                <dd>
+                                    <ul className="receipt-dl-list">
+                                        {receipt.items.map((item, index) => (
+                                            <li key={index}>
+                                                <span className="receipt-dl-item-name">
+                                                    {item.name}
+                                                    <small className="muted"> ×{item.quantity}</small>
+                                                </span>
+                                                <span className="receipt-dl-item-price">
+                                                    {formatPeso(item.lineTotal)}
+                                                </span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </dd>
+                            </div>
+                        </dl>
 
-                        <button type="button" className="btn btn-primary" onClick={dismissReceipt}>
-                            New sale
-                        </button>
+                        <div className="receipt-divider" role="separator" aria-hidden="true" />
+
+                        <dl className="receipt-dl">
+                            <div className="receipt-dl-row">
+                                <dt>Total</dt>
+                                <dd><strong>{formatPeso(receipt.total)}</strong></dd>
+                            </div>
+                            {receipt.paymentMethod === 'gcash' ? (
+                                <div className="receipt-dl-row receipt-dl-emphasis">
+                                    <dt>Amount paid</dt>
+                                    <dd><strong>{formatPeso(receipt.payment)}</strong></dd>
+                                </div>
+                            ) : (
+                                <>
+                                    <div className="receipt-dl-row">
+                                        <dt>Payment</dt>
+                                        <dd><strong>{formatPeso(receipt.payment)}</strong></dd>
+                                    </div>
+                                    <div className="receipt-dl-row receipt-dl-emphasis">
+                                        <dt>Change</dt>
+                                        <dd><strong>{formatPeso(receipt.change)}</strong></dd>
+                                    </div>
+                                </>
+                            )}
+                        </dl>
+
+                        <div className="modal-actions modal-actions-center">
+                            <button type="button" className="btn btn-primary" onClick={dismissReceipt}>
+                                New sale
+                            </button>
+                        </div>
                     </div>
                 </Modal>
             )}
 
-            {gcashNotice && (
+            {gcashSession && (
+                <Modal
+                    title="GCash QR Payment"
+                    titleIcon={
+                        <span className="modal-title-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <rect x="3" y="3" width="7" height="7" rx="1" />
+                                <rect x="14" y="3" width="7" height="7" rx="1" />
+                                <rect x="3" y="14" width="7" height="7" rx="1" />
+                                <path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2M20 14v2" />
+                            </svg>
+                        </span>
+                    }
+                    className="modal-receipt"
+                    onClose={() => {
+                        setGcashSession(null);
+                        setGcashError(null);
+                    }}
+                >
+                    <div className="gcash-modal">
+                        {gcashSession.sandbox && (
+                            <div className="gcash-sandbox-pill">
+                                SANDBOX TEST MODE · No real money will be deducted
+                            </div>
+                        )}
+
+                        <div className="gcash-amount-box">
+                            <span className="muted">Amount to pay</span>
+                            <strong>{formatPeso(gcashSession.totalAmount)}</strong>
+                            <small className="mono muted">{gcashSession.externalId}</small>
+                        </div>
+
+                        <div className="gcash-qr-box">
+                            <img
+                                src={gcashSession.qrDataUrl}
+                                alt="Scan QR code to pay with GCash Sandbox"
+                                width={220}
+                                height={220}
+                            />
+                        </div>
+
+                        <p className="muted gcash-hint">
+                            Scan this QR code with your phone camera or QR scanner to open the Xendit GCash Test Payment page.
+                        </p>
+
+                        {gcashSession.status === 'PENDING' && (
+                            <div className="gcash-status-row" role="status">
+                                <span className="gcash-pulse" aria-hidden="true" />
+                                <span>Waiting for GCash payment confirmation…</span>
+                            </div>
+                        )}
+
+                        {gcashError && <Alert tone="error">{gcashError}</Alert>}
+
+                        <div className="modal-actions modal-actions-center">
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                onClick={() => {
+                                    setGcashSession(null);
+                                    setGcashError(null);
+                                }}
+                            >
+                                Cancel
+                            </button>
+                            <a
+                                href={gcashSession.invoiceUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="btn btn-primary"
+                            >
+                                Open Test Payment
+                            </a>
+                        </div>
+                    </div>
+                </Modal>
+            )}
+
+            {posNotice && (
                 <MessageDialog
-                    tone="info"
-                    title="Process to G-Cash"
-                    description="This function is under development. G-Cash payments are not available yet. Please continue with cash payment for now."
+                    tone={posNotice.tone}
+                    title={posNotice.title}
+                    description={posNotice.description}
                     closeLabel="Got it"
-                    onClose={() => setGcashNotice(false)}
+                    onClose={() => setPosNotice(null)}
                 />
             )}
 

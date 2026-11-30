@@ -6,10 +6,13 @@ use App\Models\Product;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Services\ActivityLogger;
+use App\Services\XenditGcashService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class PosCheckoutController extends Controller
@@ -79,12 +82,15 @@ class PosCheckoutController extends Controller
             return response()->json(['message' => 'Authentication required.'], 401);
         }
 
+        $user = $this->currentUser();
+        $devMode = $user && $user->isAdmin() && $request->boolean('dev_mode');
         $search = trim((string) $request->query('search', ''));
 
         $query = Product::query()
-            ->where(function ($q) {
-                $q->where(function ($listed) {
-                    $listed->where('is_listed', true)->where('price', '>', 0);
+            ->where(function ($q) use ($devMode) {
+                $q->where(function ($listed) use ($devMode) {
+                    $listed->where('is_listed', true)
+                        ->where('price', $devMode ? '>=' : '>', 0);
                 })->orWhere('is_defect', true);
             })
             // reorder_threshold is included because the POS stock badge needs it to
@@ -210,7 +216,19 @@ class PosCheckoutController extends Controller
             ], 422);
         }
 
-        return DB::transaction(function () use ($user, $validated) {
+        $devMode = $user->isAdmin() && $request->boolean('dev_mode');
+        $normalizedForDedup = $this->normalizeCartItems($validated['cart_items']);
+        $dedupKey = 'pos_checkout_dedup:' . $user->id . ':' . md5(json_encode([
+            $normalizedForDedup,
+            round((float) $validated['payment_amount'], 2),
+        ]));
+        if (! Cache::add($dedupKey, true, now()->addSeconds(5))) {
+            return response()->json([
+                'message' => 'Duplicate checkout detected. Please wait a moment before submitting the same sale again.',
+            ], 409);
+        }
+
+        return DB::transaction(function () use ($user, $validated, $devMode) {
             $cartItems = $this->normalizeCartItems($validated['cart_items']);
             $paymentAmount = (float) $validated['payment_amount'];
 
@@ -222,7 +240,8 @@ class PosCheckoutController extends Controller
 
                 // BRD (Inventory): discontinued items are deactivated, so they must
                 // not be sellable even if a stale cart still references them.
-                if (! $product->is_active || ! $product->is_listed || $product->is_defect || (float) $product->price <= 0) {
+                $invalidPrice = $devMode ? (float) $product->price < 0 : (float) $product->price <= 0;
+                if (! $product->is_active || ! $product->is_listed || $product->is_defect || $invalidPrice) {
                     return response()->json([
                         'message' => 'This item is no longer available.',
                         'product_id' => $product->id,
@@ -275,6 +294,7 @@ class PosCheckoutController extends Controller
                 // both terminals, so the channel is stamped from the signed-in
                 // user's role and stays fixed for the life of the record.
                 'channel' => $user->isAdmin() ? 'admin' : 'cashier',
+                'payment_method' => 'cash',
             ]);
 
             foreach ($saleItemsData as $itemData) {
@@ -306,6 +326,8 @@ class PosCheckoutController extends Controller
                 'sale_id' => $sale->id,
                 'receipt_no' => 'SS-' . str_pad((string) $sale->id, 6, '0', STR_PAD_LEFT),
                 'channel' => $sale->channel,
+                'payment_method' => $sale->payment_method ?? 'cash',
+                'payment_reference' => $sale->payment_reference,
                 'subtotal_amount' => $subtotal,
                 'total_amount' => $totalAmount,
                 'payment_amount' => $paymentAmount,
@@ -321,6 +343,309 @@ class PosCheckoutController extends Controller
                     ->all(),
             ], 200);
         });
+    }
+
+    /**
+     * Initiate a Xendit GCash (Test Mode / Sandbox) checkout session for the current cart.
+     *
+     * Validates stock & availability first, creates a GCash-only Xendit invoice,
+     * and caches the validated cart snapshot until the customer completes payment.
+     */
+    public function initiateGcash(Request $request): JsonResponse
+    {
+        $user = $this->currentUser();
+        if (! $user) {
+            return response()->json(['message' => 'Authentication required.'], 401);
+        }
+
+        if (! XenditGcashService::isConfigured()) {
+            return response()->json([
+                'message' => 'GCash sandbox is not configured yet. Please set XENDIT_SECRET_KEY.',
+            ], 503);
+        }
+
+        try {
+            $validated = $request->validate([
+                'cart_items' => 'required|array|min:1',
+                'cart_items.*.product_id' => 'required|integer|exists:products,id',
+                'cart_items.*.quantity' => 'required|integer|min:1',
+            ]);
+        } catch (ValidationException $exception) {
+            return response()->json([
+                'message' => 'Validation failed.',
+                'errors' => $exception->errors(),
+            ], 422);
+        }
+
+        $devMode = $user->isAdmin() && $request->boolean('dev_mode');
+        $cartItems = $this->normalizeCartItems($validated['cart_items']);
+        $subtotal = 0.0;
+        $invoiceItems = [];
+
+        foreach ($cartItems as $cartItem) {
+            $product = Product::findOrFail($cartItem['product_id']);
+
+            $invalidPrice = $devMode ? (float) $product->price < 0 : (float) $product->price <= 0;
+            if (! $product->is_active || ! $product->is_listed || $product->is_defect || $invalidPrice) {
+                return response()->json([
+                    'message' => 'This item is no longer available.',
+                    'product_id' => $product->id,
+                    'product_name' => $product->name,
+                ], 409);
+            }
+
+            if ($product->current_stock < $cartItem['quantity']) {
+                return response()->json([
+                    'message' => 'Insufficient stock.',
+                    'product_id' => $product->id,
+                    'product_name' => $product->name,
+                    'available_stock' => $product->current_stock,
+                    'requested_quantity' => $cartItem['quantity'],
+                ], 409);
+            }
+
+            $unitPrice = (float) $product->price;
+            $lineTotal = round($unitPrice * $cartItem['quantity'], 2);
+            $subtotal = round($subtotal + $lineTotal, 2);
+
+            $invoiceItems[] = [
+                'name' => $product->name,
+                'quantity' => $cartItem['quantity'],
+                'price' => $unitPrice,
+            ];
+        }
+
+        if ($subtotal <= 0 && ! $devMode) {
+            return response()->json([
+                'message' => 'GCash requires a total greater than ₱0.00.',
+            ], 422);
+        }
+
+        $externalId = 'SS-GC-' . now()->format('YmdHis') . '-' . Str::upper(Str::random(4));
+        $itemCount = array_sum(array_column($cartItems, 'quantity'));
+        $description = "Smart-Stock POS ({$itemCount} " . ($itemCount === 1 ? 'item' : 'items') . ')';
+
+        // Xendit requires a positive invoice amount (>= ₱1.00). In Dev Mode with a
+        // ₱0.00 cart, create a nominal ₱1.00 sandbox invoice so the QR flow still
+        // works end-to-end while Smart-Stock records the true ₱0.00 sale total.
+        $xenditAmount = $subtotal > 0 ? $subtotal : 1.00;
+        $xenditItems = $subtotal > 0
+            ? $invoiceItems
+            : [['name' => $description . ' (Dev Mode ₱0.00)', 'quantity' => 1, 'price' => 1.00]];
+
+        try {
+            $invoice = XenditGcashService::createInvoice(
+                $externalId,
+                $xenditAmount,
+                $xenditItems,
+                $description
+            );
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => $e->getMessage() ?: 'Unable to start GCash payment session.',
+            ], 502);
+        }
+
+        $invoiceId = $invoice['id'];
+        Cache::put($this->gcashCacheKey($invoiceId), [
+            'invoice_id' => $invoiceId,
+            'external_id' => $invoice['external_id'],
+            'user_id' => $user->id,
+            'channel' => $user->isAdmin() ? 'admin' : 'cashier',
+            'cart_items' => $cartItems,
+            'total_amount' => $subtotal,
+            'dev_mode' => $devMode,
+            'completed_payload' => null,
+        ], now()->addMinutes(20));
+
+        return response()->json([
+            'invoice_id' => $invoiceId,
+            'external_id' => $invoice['external_id'],
+            'invoice_url' => $invoice['invoice_url'],
+            'status' => $invoice['status'],
+            'expiry_date' => $invoice['expiry_date'],
+            'total_amount' => $subtotal,
+            'sandbox' => XenditGcashService::isSandbox(),
+        ]);
+    }
+
+    /**
+     * Poll Xendit for GCash invoice payment status; atomically finalize the sale once PAID.
+     */
+    public function gcashStatus(Request $request, string $invoiceId): JsonResponse
+    {
+        $user = $this->currentUser();
+        if (! $user) {
+            return response()->json(['message' => 'Authentication required.'], 401);
+        }
+
+        $cacheKey = $this->gcashCacheKey($invoiceId);
+        $pending = Cache::get($cacheKey);
+
+        if (! is_array($pending)) {
+            return response()->json([
+                'message' => 'GCash payment session not found or has expired.',
+                'status' => 'EXPIRED',
+                'completed' => false,
+            ], 404);
+        }
+
+        if ((int) $pending['user_id'] !== (int) $user->id && ! $user->isAdmin()) {
+            return response()->json(['message' => 'Forbidden.'], 403);
+        }
+
+        if (is_array($pending['completed_payload'] ?? null)) {
+            return response()->json(array_merge([
+                'status' => 'PAID',
+                'completed' => true,
+            ], $pending['completed_payload']));
+        }
+
+        try {
+            $invoice = XenditGcashService::getInvoice($invoiceId);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => $e->getMessage() ?: 'Unable to check GCash status.',
+                'status' => 'PENDING',
+                'completed' => false,
+            ], 502);
+        }
+
+        $status = $invoice['status'];
+
+        if (! in_array($status, ['PAID', 'SETTLED'], true)) {
+            return response()->json([
+                'status' => $status,
+                'completed' => false,
+                'invoice_id' => $invoiceId,
+                'external_id' => $pending['external_id'],
+            ]);
+        }
+
+        // Idempotency guard: if a sale already exists for this Xendit invoice, return it.
+        $existingSale = Sale::where('payment_reference', $invoiceId)->first();
+        if ($existingSale) {
+            $payload = [
+                'message' => 'GCash payment completed successfully.',
+                'sale_id' => $existingSale->id,
+                'receipt_no' => 'SS-' . str_pad((string) $existingSale->id, 6, '0', STR_PAD_LEFT),
+                'channel' => $existingSale->channel,
+                'payment_method' => 'gcash',
+                'payment_reference' => $invoiceId,
+                'subtotal_amount' => (float) $existingSale->total_amount,
+                'total_amount' => (float) $existingSale->total_amount,
+                'payment_amount' => (float) $existingSale->payment_amount,
+                'change_amount' => 0.0,
+                'change' => 0.0,
+                'products' => [],
+            ];
+            $pending['completed_payload'] = $payload;
+            Cache::put($cacheKey, $pending, now()->addMinutes(20));
+
+            return response()->json(array_merge(['status' => 'PAID', 'completed' => true], $payload));
+        }
+
+        return DB::transaction(function () use ($user, $pending, $invoiceId, $cacheKey) {
+            $subtotal = 0.0;
+            $saleItemsData = [];
+
+            $pendingDevMode = (bool) ($pending['dev_mode'] ?? false);
+
+            foreach ($pending['cart_items'] as $cartItem) {
+                $product = Product::findOrFail($cartItem['product_id']);
+
+                $invalidPrice = $pendingDevMode ? (float) $product->price < 0 : (float) $product->price <= 0;
+                if (! $product->is_active || ! $product->is_listed || $product->is_defect || $invalidPrice) {
+                    return response()->json([
+                        'message' => 'An item in this cart is no longer available.',
+                        'status' => 'FAILED',
+                        'completed' => false,
+                    ], 409);
+                }
+
+                if ($product->current_stock < $cartItem['quantity']) {
+                    return response()->json([
+                        'message' => 'Insufficient stock to complete this GCash sale.',
+                        'status' => 'FAILED',
+                        'completed' => false,
+                    ], 409);
+                }
+
+                $unitPrice = (float) $product->price;
+                $lineTotal = round($unitPrice * $cartItem['quantity'], 2);
+                $subtotal = round($subtotal + $lineTotal, 2);
+
+                $saleItemsData[] = [
+                    'product_id' => $product->id,
+                    'name' => $product->name,
+                    'quantity' => $cartItem['quantity'],
+                    'unit_price' => $unitPrice,
+                    'line_total' => $lineTotal,
+                ];
+            }
+
+            $sale = Sale::create([
+                'user_id' => $user->id,
+                'total_amount' => $subtotal,
+                'payment_amount' => $subtotal,
+                'change_amount' => 0.0,
+                'channel' => $pending['channel'],
+                'payment_method' => 'gcash',
+                'payment_reference' => $invoiceId,
+            ]);
+
+            foreach ($saleItemsData as $itemData) {
+                SaleItem::create([
+                    'sale_id' => $sale->id,
+                    'product_id' => $itemData['product_id'],
+                    'quantity' => $itemData['quantity'],
+                    'unit_price' => $itemData['unit_price'],
+                    'line_total' => $itemData['line_total'],
+                ]);
+
+                $stockUpdated = Product::whereKey($itemData['product_id'])
+                    ->where('current_stock', '>=', $itemData['quantity'])
+                    ->decrement('current_stock', $itemData['quantity']);
+
+                if ($stockUpdated < 1) {
+                    throw new \RuntimeException('Stock changed while completing GCash checkout.');
+                }
+            }
+
+            ActivityLogger::safe(fn () => ActivityLogger::saleCompleted($user, $sale, $saleItemsData));
+
+            $payload = [
+                'message' => 'GCash payment completed successfully.',
+                'sale_id' => $sale->id,
+                'receipt_no' => 'SS-' . str_pad((string) $sale->id, 6, '0', STR_PAD_LEFT),
+                'channel' => $sale->channel,
+                'payment_method' => 'gcash',
+                'payment_reference' => $invoiceId,
+                'subtotal_amount' => $subtotal,
+                'total_amount' => $subtotal,
+                'payment_amount' => $subtotal,
+                'change_amount' => 0.0,
+                'change' => 0.0,
+                'products' => Product::query()
+                    ->whereIn('id', array_column($saleItemsData, 'product_id'))
+                    ->get()
+                    ->map(fn (Product $product) => $this->formatCatalogProduct($product))
+                    ->all(),
+            ];
+
+            $pending['completed_payload'] = $payload;
+            Cache::put($cacheKey, $pending, now()->addMinutes(20));
+
+            return response()->json(array_merge([
+                'status' => 'PAID',
+                'completed' => true,
+            ], $payload));
+        });
+    }
+
+    private function gcashCacheKey(string $invoiceId): string
+    {
+        return 'pos_gcash_session:' . $invoiceId;
     }
 
     /**

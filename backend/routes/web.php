@@ -105,6 +105,9 @@ Route::middleware('auth')->group(function () {
     Route::post('/api/inventory/suggest', [ProductSuggestionController::class, 'suggest'])
         ->name('inventory.suggest')
         ->middleware(EnsureUserIsAdmin::class);
+    Route::get('/api/inventory/placeholder-sample', [ProductSuggestionController::class, 'placeholderSample'])
+        ->name('inventory.placeholderSample')
+        ->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/inventory/seed', [InventoryController::class, 'seed'])->name('inventory.seed')->middleware(EnsureUserIsAdmin::class);
     Route::delete('/api/inventory', [InventoryController::class, 'destroyAll'])->name('inventory.destroyAll')->middleware(EnsureUserIsAdmin::class);
     Route::delete('/api/inventory/{product}', [InventoryController::class, 'destroy'])->name('inventory.destroy')->middleware(EnsureUserIsAdmin::class);
@@ -134,6 +137,14 @@ Route::middleware('auth')->group(function () {
     // POS checkout API route (cashier-only; admin retains full access)
     Route::post('/api/pos/checkout', [PosCheckoutController::class, 'checkout'])
         ->name('pos.checkout')
+        ->middleware(EnsureUserIsCashier::class);
+
+    // Xendit GCash Sandbox QR checkout endpoints
+    Route::post('/api/pos/gcash/initiate', [PosCheckoutController::class, 'initiateGcash'])
+        ->name('pos.gcash.initiate')
+        ->middleware(EnsureUserIsCashier::class);
+    Route::get('/api/pos/gcash/{invoiceId}/status', [PosCheckoutController::class, 'gcashStatus'])
+        ->name('pos.gcash.status')
         ->middleware(EnsureUserIsCashier::class);
 
     // Cashier-safe product catalog for the POS screen.

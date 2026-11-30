@@ -37,6 +37,8 @@ class Sale extends Model
         // the seller's current role) so a later role change cannot rewrite
         // historical reporting.
         'channel',
+        'payment_method',
+        'payment_reference',
         // BRD (Demand Forecasting): the 30-day velocity window is derived from
         // historical sales, so the transaction timestamp must be settable when
         // backfilling or testing historical data.
