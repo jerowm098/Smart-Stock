@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Services\ActivityLogger;
+use App\Services\BrevoMailer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -58,9 +59,24 @@ class UserController extends Controller
 
         ActivityLogger::safe(fn () => ActivityLogger::userCreated($request->user(), $user));
 
+        $emailSent = false;
+        if (BrevoMailer::isConfigured()) {
+            $loginUrl = rtrim((string) config('app.frontend_url'), '/') . '/login';
+            $emailSent = BrevoMailer::sendAccountCreated(
+                (string) $user->email,
+                (string) $user->name,
+                (string) $user->username,
+                (string) $user->role,
+                $loginUrl
+            );
+        }
+
         return response()->json([
-            'message' => 'Account created successfully.',
-            'user'    => $this->present($user),
+            'message'    => $emailSent
+                ? 'Account created and welcome email sent.'
+                : 'Account created successfully.',
+            'email_sent' => $emailSent,
+            'user'       => $this->present($user),
         ], 201);
     }
 
@@ -85,6 +101,8 @@ class UserController extends Controller
             'name.regex' => 'Full name may only contain letters and spaces.',
             'username.regex' => 'Username may only contain letters and numbers, no special characters.',
         ]);
+
+        $this->assertNoDuplicateUser($data, $user->id);
 
         // Guard against an Admin demoting themselves out of the admin tier and
         // locking the store out of user management.
@@ -269,7 +287,7 @@ class UserController extends Controller
      */
     private function validateCreate(Request $request): array
     {
-        return $request->validate([
+        $data = $request->validate([
             'name'     => ['required', 'string', 'max:100', 'regex:/^[A-Za-zÑñ]+(?: [A-Za-zÑñ]+)*$/'],
             'username' => ['required', 'string', 'min:3', 'max:255', 'regex:/^[A-Za-z0-9]+$/', Rule::unique('users', 'username')],
             'email'    => ['required', 'email', 'max:255', Rule::unique('users', 'email')],
@@ -279,6 +297,56 @@ class UserController extends Controller
             'name.regex' => 'Full name may only contain letters and spaces.',
             'username.regex' => 'Username may only contain letters and numbers, no special characters.',
         ]);
+
+        $this->assertNoDuplicateUser($data);
+
+        return $data;
+    }
+
+    /**
+     * Case-insensitive duplicate guard for full name, username, and email
+     * (PostgreSQL UNIQUE constraints are case-sensitive).
+     */
+    private function assertNoDuplicateUser(array $data, ?int $ignoreId = null): void
+    {
+        $errors = [];
+
+        if (isset($data['name'])) {
+            $name = strtolower(trim((string) $data['name']));
+            $query = User::whereRaw('LOWER(TRIM(name)) = ?', [$name]);
+            if ($ignoreId !== null) {
+                $query->where('id', '!=', $ignoreId);
+            }
+            if ($query->exists()) {
+                $errors['name'] = 'An account with this full name already exists.';
+            }
+        }
+
+        if (isset($data['username'])) {
+            $username = strtolower(trim((string) $data['username']));
+            $query = User::whereRaw('LOWER(TRIM(username)) = ?', [$username]);
+            if ($ignoreId !== null) {
+                $query->where('id', '!=', $ignoreId);
+            }
+            if ($query->exists()) {
+                $errors['username'] = 'This username is already taken.';
+            }
+        }
+
+        if (isset($data['email'])) {
+            $email = strtolower(trim((string) $data['email']));
+            $query = User::whereRaw('LOWER(TRIM(email)) = ?', [$email]);
+            if ($ignoreId !== null) {
+                $query->where('id', '!=', $ignoreId);
+            }
+            if ($query->exists()) {
+                $errors['email'] = 'This email address is already registered.';
+            }
+        }
+
+        if (! empty($errors)) {
+            throw ValidationException::withMessages($errors);
+        }
     }
 
     /**

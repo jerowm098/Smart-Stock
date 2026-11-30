@@ -10,6 +10,7 @@ import SampleDataModal from '../../components/SampleDataModal.jsx';
 import DevOnly from '../../components/DevOnly.jsx';
 import { del, get, post, put, validationMessages } from '../../lib/api.js';
 import { notifyConnectedNav } from '../../lib/navBadges.js';
+import { evaluatePassword } from '../../lib/passwordStrength.js';
 
 const EMPTY_CREATE = { name: '', username: '', email: '', role: 'cashier', password: '', password_confirmation: '' };
 const PER_PAGE = 6;
@@ -158,6 +159,7 @@ export default function Users() {
     const [fieldErrors, setFieldErrors] = useState([]);
     const [showCreatePassword, setShowCreatePassword] = useState(false);
     const [showCreateConfirm, setShowCreateConfirm] = useState(false);
+    const [createStrengthConfirm, setCreateStrengthConfirm] = useState(null);
 
     const [editUser, setEditUser] = useState(null);
     const [editForm, setEditForm] = useState(null);
@@ -357,8 +359,27 @@ export default function Users() {
         setActivityPage(1);
     }, [activity.length]);
 
-    async function handleCreate(event) {
-        event.preventDefault();
+    const {
+        rules: createPasswordRules,
+        score: createStrengthScore,
+        meta: createStrengthMeta,
+        warning: createStrengthWarning,
+    } = evaluatePassword(createForm.password);
+    const createHasConfirm = createForm.password_confirmation.length > 0;
+    const createPasswordsMatch = createHasConfirm && createForm.password === createForm.password_confirmation;
+
+    function closeCreateModal() {
+        setAddOpen(false);
+        setCreateForm(EMPTY_CREATE);
+        setShowCreatePassword(false);
+        setShowCreateConfirm(false);
+        setFormError(null);
+        setFieldErrors([]);
+        setCreateStrengthConfirm(null);
+    }
+
+    async function submitCreateAccount() {
+        setCreateStrengthConfirm(null);
         setCreating(true);
         setFormError(null);
         setFieldErrors([]);
@@ -366,8 +387,7 @@ export default function Users() {
         try {
             const response = await post('/api/users', createForm);
             setMessage(response.message);
-            setCreateForm(EMPTY_CREATE);
-            setAddOpen(false);
+            closeCreateModal();
             notifyConnectedNav('userAdded', 1);
             await refresh();
         } catch (err) {
@@ -376,6 +396,28 @@ export default function Users() {
         } finally {
             setCreating(false);
         }
+    }
+
+    async function handleCreate(event) {
+        event.preventDefault();
+        setFormError(null);
+        setFieldErrors([]);
+
+        if (createForm.password.length < 6) {
+            setFormError('Password must be at least 6 characters.');
+            return;
+        }
+        if (createForm.password !== createForm.password_confirmation) {
+            setFormError('Passwords do not match.');
+            return;
+        }
+
+        if (createStrengthWarning) {
+            setCreateStrengthConfirm(createStrengthWarning);
+            return;
+        }
+
+        await submitCreateAccount();
     }
 
     function openEdit(user) {
@@ -997,10 +1039,10 @@ export default function Users() {
                     className="modal-user-create"
                     noClose
                     onClose={() => {
-                        // Keep the form open while the nested error dialog is up,
+                        // Keep the form open while a nested dialog is up,
                         // otherwise one Escape press would close both dialogs.
-                        if (!createErrorOpen) {
-                            setAddOpen(false);
+                        if (!createErrorOpen && !createStrengthConfirm) {
+                            closeCreateModal();
                         }
                     }}
                 >
@@ -1093,7 +1135,7 @@ export default function Users() {
                         <label className="field field-password-fixed">
                             <span className="field-label">
                                 Password
-                                <InfoTip text="At least 6 characters. The user can change it after signing in." />*
+                                <InfoTip text="Minimum 6 characters, with a number and special character." />*
                             </span>
                             <div className="input-with-action">
                                 <input
@@ -1113,34 +1155,41 @@ export default function Users() {
                                     {showCreatePassword ? 'Hide' : 'Show'}
                                 </button>
                             </div>
-                            {(() => {
-                                const len = createForm.password.length;
-                                const met = len >= 6;
-                                const state = len === 0 ? 'is-idle' : met ? 'is-met' : 'is-short';
-                                const pct = Math.min(100, Math.round((len / 6) * 100));
-                                return (
-                                    <div className={`password-strength ${state}`} aria-live="polite">
-                                        <div className="password-strength-track" aria-hidden="true">
-                                            <div className="password-strength-fill" style={{ width: `${pct}%` }} />
-                                        </div>
-                                        <div className="password-strength-row">
-                                            <span className="password-strength-rule">
-                                                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                                    {met ? (
-                                                        <>
-                                                            <circle cx="12" cy="12" r="9" />
-                                                            <path d="m8.5 12 2.3 2.3 4.7-4.7" />
-                                                        </>
-                                                    ) : (
-                                                        <circle cx="12" cy="12" r="9" />
-                                                    )}
-                                                </svg>
-                                                At least 6 characters
-                                            </span>
-                                        </div>
+                            <div className="pw-strength" aria-live="polite">
+                                <div className="pw-meter-row">
+                                    <div className="pw-meter" aria-hidden="true">
+                                        {[1, 2, 3].map((step) => (
+                                            <span
+                                                key={step}
+                                                className={`pw-meter-seg${
+                                                    createStrengthScore >= step && createStrengthMeta
+                                                        ? ` is-${createStrengthMeta.tone}`
+                                                        : ''
+                                                }`}
+                                            />
+                                        ))}
                                     </div>
-                                );
-                            })()}
+                                    {createForm.password.length > 0 && createStrengthMeta && (
+                                        <span className={`pw-meter-label is-${createStrengthMeta.tone}`}>
+                                            {createStrengthMeta.label}
+                                        </span>
+                                    )}
+                                </div>
+                                <ul className="pw-rules">
+                                    {createPasswordRules.map((rule) => (
+                                        <li key={rule.key} className={`pw-rule${rule.met ? ' is-met' : ''}`}>
+                                            <span className="pw-check-dot" aria-hidden="true">
+                                                {rule.met && (
+                                                    <svg viewBox="0 0 12 12" fill="none">
+                                                        <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
+                                                    </svg>
+                                                )}
+                                            </span>
+                                            <span>{rule.label}</span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </div>
                         </label>
                         <label className="field field-password-fixed">
                             <span className="field-label">
@@ -1165,50 +1214,53 @@ export default function Users() {
                                     {showCreateConfirm ? 'Hide' : 'Show'}
                                 </button>
                             </div>
-                            {(() => {
-                                const confirm = createForm.password_confirmation;
-                                const matched = confirm.length > 0 && confirm === createForm.password;
-                                const state = confirm.length === 0 ? 'is-idle' : matched ? 'is-met' : 'is-short';
-                                const label = confirm.length === 0
-                                    ? 'Passwords must match'
-                                    : matched
-                                        ? 'Passwords match'
-                                        : 'Passwords do not match';
-                                return (
-                                    <div className={`password-strength ${state}`} aria-live="polite">
-                                        <div className="password-strength-row">
-                                            <span className="password-strength-rule">
-                                                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                                    {confirm.length === 0 ? (
-                                                        <circle cx="12" cy="12" r="9" />
-                                                    ) : matched ? (
-                                                        <>
-                                                            <circle cx="12" cy="12" r="9" />
-                                                            <path d="m8.5 12 2.3 2.3 4.7-4.7" />
-                                                        </>
-                                                    ) : (
-                                                        <>
-                                                            <circle cx="12" cy="12" r="9" />
-                                                            <path d="m9.5 9.5 5 5M14.5 9.5l-5 5" />
-                                                        </>
-                                                    )}
-                                                </svg>
-                                                {label}
-                                            </span>
-                                        </div>
-                                    </div>
-                                );
-                            })()}
+                            <div
+                                className={`pw-match${
+                                    createPasswordsMatch ? ' is-met' : createHasConfirm ? ' is-mismatch' : ''
+                                }`}
+                                aria-live="polite"
+                            >
+                                <span className="pw-check-dot" aria-hidden="true">
+                                    {createPasswordsMatch && (
+                                        <svg viewBox="0 0 12 12" fill="none">
+                                            <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
+                                        </svg>
+                                    )}
+                                    {createHasConfirm && !createPasswordsMatch && (
+                                        <svg viewBox="0 0 12 12" fill="none">
+                                            <path d="M3.5 3.5 8.5 8.5M8.5 3.5 3.5 8.5" />
+                                        </svg>
+                                    )}
+                                </span>
+                                <span>
+                                    {createHasConfirm && !createPasswordsMatch
+                                        ? 'Passwords do not match'
+                                        : 'Passwords match'}
+                                </span>
+                            </div>
                         </label>
 
                         <div className="modal-actions modal-actions-center">
-                            <button type="button" className="btn btn-ghost" onClick={() => setAddOpen(false)}>Cancel</button>
+                            <button type="button" className="btn btn-ghost" onClick={closeCreateModal}>Cancel</button>
                             <button type="submit" className="btn btn-primary" disabled={creating}>
                                 {creating ? 'Creating…' : 'Create account'}
                             </button>
                         </div>
                     </form>
                 </Modal>
+            )}
+
+            {addOpen && createStrengthConfirm && (
+                <ConfirmDialog
+                    tone={createStrengthConfirm.tone}
+                    title={createStrengthConfirm.title}
+                    description={createStrengthConfirm.description}
+                    confirmLabel={createStrengthConfirm.confirmLabel}
+                    cancelLabel="Cancel"
+                    loading={creating}
+                    onCancel={() => setCreateStrengthConfirm(null)}
+                    onConfirm={submitCreateAccount}
+                />
             )}
 
             {addOpen && createErrorOpen && (

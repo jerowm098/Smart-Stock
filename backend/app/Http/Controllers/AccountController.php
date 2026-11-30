@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Self-service account settings for the signed-in user.
@@ -43,6 +44,20 @@ class AccountController extends Controller
             'name.regex' => 'Full name may only contain letters and spaces.',
             'username.regex' => 'Username may only contain letters and numbers, no special characters.',
         ]);
+
+        $dupErrors = [];
+        if (isset($data['name']) && User::where('id', '!=', $user->id)->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($data['name']))])->exists()) {
+            $dupErrors['name'] = 'An account with this full name already exists.';
+        }
+        if (isset($data['username']) && User::where('id', '!=', $user->id)->whereRaw('LOWER(TRIM(username)) = ?', [strtolower(trim($data['username']))])->exists()) {
+            $dupErrors['username'] = 'This username is already taken.';
+        }
+        if (isset($data['email']) && User::where('id', '!=', $user->id)->whereRaw('LOWER(TRIM(email)) = ?', [strtolower(trim($data['email']))])->exists()) {
+            $dupErrors['email'] = 'This email address is already registered.';
+        }
+        if (! empty($dupErrors)) {
+            throw ValidationException::withMessages($dupErrors);
+        }
 
         // The role is intentionally NOT accepted here: nobody can promote or
         // demote themselves from the account modal.
