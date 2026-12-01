@@ -727,6 +727,10 @@ export default function PosTerminal({ channel = 'cashier' }) {
                                             <span className="skeleton" style={{ width: 64, height: 16 }} />
                                         </div>
                                         <div className="cart-summary">
+                                            <div className="payment-mode-tabs" aria-hidden="true">
+                                                <span className="skeleton" style={{ flex: 1, height: 32, borderRadius: 7 }} />
+                                                <span className="skeleton" style={{ flex: 1, height: 32, borderRadius: 7 }} />
+                                            </div>
                                             <div className="cart-row">
                                                 <span className="skeleton" style={{ width: 60, height: 12 }} />
                                                 <span className="skeleton" style={{ width: 54, height: 12 }} />
@@ -736,8 +740,8 @@ export default function PosTerminal({ channel = 'cashier' }) {
                                                 <span className="skeleton" style={{ height: 42 }} />
                                             </div>
                                             <div className="quick-cash">
-                                                {[0, 1, 2, 3].map((i) => (
-                                                    <span key={i} className="skeleton" style={{ width: 54, height: 30, borderRadius: 8 }} />
+                                                {[0, 1, 2, 3, 4].map((i) => (
+                                                    <span key={i} className="skeleton" style={{ width: 52, height: 30, borderRadius: 8 }} />
                                                 ))}
                                             </div>
                                             <div className="cart-row">
@@ -1223,7 +1227,7 @@ export default function PosTerminal({ channel = 'cashier' }) {
             </div>
             )}
 
-            {!loading && isAdmin && <PosRecentActivity refreshKey={salesVersion} />}
+            {!loading && <PosRecentActivity refreshKey={salesVersion} channel={channel} />}
 
             {confirmCheckoutOpen && !receipt && (
                 <Modal
@@ -1417,66 +1421,87 @@ export default function PosTerminal({ channel = 'cashier' }) {
                             </svg>
                         </span>
                     }
-                    className="modal-receipt"
+                    className="modal-gcash-wide"
                     onClose={() => {
                         setGcashSession(null);
                         setGcashError(null);
                     }}
                 >
-                    <div className="gcash-modal">
-                        {gcashSession.sandbox && (
-                            <div className="gcash-sandbox-pill">
-                                SANDBOX TEST MODE · No real money will be deducted
+                    <div className="gcash-modal-grid">
+                        {/* Left column: QR code & live confirmation status */}
+                        <div className="gcash-qr-panel">
+                            <div className="gcash-qr-box">
+                                <img
+                                    src={gcashSession.qrDataUrl}
+                                    alt="Scan QR code to pay with GCash Sandbox"
+                                    width={200}
+                                    height={200}
+                                />
                             </div>
-                        )}
-
-                        <div className="gcash-amount-box">
-                            <span className="muted">Amount to pay</span>
-                            <strong>{formatPeso(gcashSession.totalAmount)}</strong>
-                            <small className="mono muted">{gcashSession.externalId}</small>
+                            <p className="muted gcash-qr-caption">
+                                Scan with your phone camera or QR scanner
+                            </p>
+                            {gcashSession.status === 'PENDING' && (
+                                <div className="gcash-status-row" role="status">
+                                    <span className="gcash-pulse" aria-hidden="true" />
+                                    <span>Waiting for confirmation…</span>
+                                </div>
+                            )}
                         </div>
 
-                        <div className="gcash-qr-box">
-                            <img
-                                src={gcashSession.qrDataUrl}
-                                alt="Scan QR code to pay with GCash Sandbox"
-                                width={220}
-                                height={220}
-                            />
-                        </div>
+                        {/* Right column: payment summary, reference & actions */}
+                        <div className="gcash-details-panel">
+                            {gcashSession.sandbox && (
+                                <span className="gcash-sandbox-pill">
+                                    SANDBOX TEST MODE
+                                </span>
+                            )}
 
-                        <p className="muted gcash-hint">
-                            Scan this QR code with your phone camera or QR scanner to open the Xendit GCash Test Payment page.
-                        </p>
-
-                        {gcashSession.status === 'PENDING' && (
-                            <div className="gcash-status-row" role="status">
-                                <span className="gcash-pulse" aria-hidden="true" />
-                                <span>Waiting for GCash payment confirmation…</span>
+                            <div className="gcash-amount-box">
+                                <span className="muted">Amount to pay</span>
+                                <strong>{formatPeso(gcashSession.totalAmount)}</strong>
                             </div>
-                        )}
 
-                        {gcashError && <Alert tone="error">{gcashError}</Alert>}
+                            <dl className="gcash-meta-list">
+                                <div className="gcash-meta-row">
+                                    <dt>Method</dt>
+                                    <dd>GCash (Xendit)</dd>
+                                </div>
+                                <div className="gcash-meta-row">
+                                    <dt>Items</dt>
+                                    <dd>
+                                        {(() => {
+                                            const qty = cart.reduce((sum, line) => sum + line.quantity, 0);
+                                            return `${qty} ${qty === 1 ? 'item' : 'items'}`;
+                                        })()}
+                                    </dd>
+                                </div>
+                                <div className="gcash-meta-row">
+                                    <dt>Reference</dt>
+                                    <dd className="mono">{gcashSession.externalId}</dd>
+                                </div>
+                            </dl>
 
-                        <div className="modal-actions modal-actions-center">
-                            <button
-                                type="button"
-                                className="btn btn-ghost"
-                                onClick={() => {
-                                    setGcashSession(null);
-                                    setGcashError(null);
-                                }}
-                            >
-                                Cancel
-                            </button>
-                            <a
-                                href={gcashSession.invoiceUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="btn btn-primary"
-                            >
-                                Open Test Payment
-                            </a>
+                            <p className="muted gcash-hint">
+                                {gcashSession.sandbox
+                                    ? 'No real money will be deducted. The receipt will appear automatically once payment is confirmed.'
+                                    : 'The receipt will appear automatically once payment is confirmed.'}
+                            </p>
+
+                            {gcashError && <Alert tone="error">{gcashError}</Alert>}
+
+                            <div className="gcash-actions">
+                                <button
+                                    type="button"
+                                    className="btn btn-ghost"
+                                    onClick={() => {
+                                        setGcashSession(null);
+                                        setGcashError(null);
+                                    }}
+                                >
+                                    Cancel
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </Modal>

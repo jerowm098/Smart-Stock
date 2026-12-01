@@ -117,6 +117,7 @@ class PosCheckoutController extends Controller
                         ->from('sale_items')
                         ->join('sales', 'sale_items.sale_id', '=', 'sales.id')
                         ->whereColumn('sale_items.product_id', 'products.id')
+                    ->whereNull('sales.refunded_at')
                         ->orderByDesc('sales.created_at')
                         ->orderByDesc('sale_items.id')
                         ->limit(1);
