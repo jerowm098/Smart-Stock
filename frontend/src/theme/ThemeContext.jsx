@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 /**
  * Global theme state (dark / light).
  *
- * - Dark ang default ("current theme").
+ * - Light ang default ("current theme").
  * - Ang pinili ng user ay naka-save sa localStorage, kaya nababalik ito
  *   sa susunod na visit.
  * - Ang aktwal na paglipat ng kulay ay ginagawa ng CSS: ang provider ay
@@ -29,7 +29,7 @@ function readSavedTheme() {
         // Private mode / storage disabled — fall through to the default.
     }
 
-    return 'dark';
+    return 'light';
 }
 
 export function ThemeProvider({ children }) {
