@@ -52,20 +52,20 @@ return [
     |
     */
 
-    'url' => env('APP_URL', 'http://localhost'),
+    'url' => env('APP_URL') ?: env('RENDER_EXTERNAL_URL', 'http://localhost'),
 
     /*
     |--------------------------------------------------------------------------
     | Frontend URL (for emailed links)
     |--------------------------------------------------------------------------
     |
-    | Production serves the SPA from the same Render service as the API, so
-    | this defaults to APP_URL. Local development runs Vite on :5173 while
-    | the API is on :8000, so FRONTEND_URL must point to Vite for the
-    | password-reset link in the email to open the React page.
+    | Production and Staging serve the SPA from the same Render service as the
+    | API, so this falls back to APP_URL and then Render's automatic
+    | RENDER_EXTERNAL_URL. Local development runs Vite on :5173 while the API
+    | is on :8000, so local .env sets FRONTEND_URL explicitly.
     |
     */
-    'frontend_url' => env('FRONTEND_URL', env('APP_URL', 'http://localhost')),
+    'frontend_url' => env('FRONTEND_URL') ?: (env('APP_URL') ?: env('RENDER_EXTERNAL_URL', 'http://localhost')),
 
     /*
     |--------------------------------------------------------------------------

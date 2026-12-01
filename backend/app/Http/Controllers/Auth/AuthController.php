@@ -187,7 +187,15 @@ class AuthController extends Controller
             // Emailed links must open the SPA, not the API-only backend.
             // Production: FRONTEND_URL = deployed domain (same service).
             // Local: FRONTEND_URL = http://localhost:5173 (Vite).
-            $resetUrl = rtrim((string) config('app.frontend_url'), '/') . $resetPath;
+            $configuredBase = rtrim((string) config('app.frontend_url'), '/');
+            $requestHost = strtolower((string) $request->getHost());
+            $isDeployedRequest = $requestHost !== '' && ! in_array($requestHost, ['localhost', '127.0.0.1'], true);
+            $looksLocalConfig = $configuredBase === '' || str_contains($configuredBase, 'localhost') || str_contains($configuredBase, '127.0.0.1');
+            $frontendBase = ($isDeployedRequest && $looksLocalConfig)
+                ? rtrim($request->getSchemeAndHttpHost(), '/')
+                : $configuredBase;
+
+            $resetUrl = $frontendBase . $resetPath;
 
             $sent = BrevoMailer::sendPasswordReset(
                 (string) $user->email,
