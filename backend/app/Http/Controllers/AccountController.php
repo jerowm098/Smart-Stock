@@ -46,9 +46,6 @@ class AccountController extends Controller
         ]);
 
         $dupErrors = [];
-        if (isset($data['name']) && User::where('id', '!=', $user->id)->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($data['name']))])->exists()) {
-            $dupErrors['name'] = 'An account with this full name already exists.';
-        }
         if (isset($data['username']) && User::where('id', '!=', $user->id)->whereRaw('LOWER(TRIM(username)) = ?', [strtolower(trim($data['username']))])->exists()) {
             $dupErrors['username'] = 'This username is already taken.';
         }
@@ -80,6 +77,116 @@ class AccountController extends Controller
                 ? 'Account and password updated successfully.'
                 : 'Account updated successfully.',
             'user'    => $this->present($user->fresh()),
+        ]);
+    }
+
+    /**
+     * Fetch the protected default Cashier account for Settings -> Account -> Cashier Default (Admin only).
+     */
+    public function defaultCashier(): JsonResponse
+    {
+        $cashier = User::where('role', 'cashier')
+            ->where('is_default', true)
+            ->orderBy('id')
+            ->first();
+
+        return response()->json([
+            'cashier' => $cashier ? $this->present($cashier) : null,
+        ]);
+    }
+
+    /**
+     * Update (or create if missing) the protected default Cashier account (Admin only).
+     */
+    public function updateDefaultCashier(Request $request): JsonResponse
+    {
+        $admin = $request->user();
+        if (! $admin) {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+
+        $cashier = User::where('role', 'cashier')
+            ->where('is_default', true)
+            ->orderBy('id')
+            ->first();
+
+        $ignoreId = $cashier?->id;
+
+        $data = $request->validate([
+            'name'     => ['required', 'string', 'max:100', 'regex:/^[A-Za-zÑñ]+(?: [A-Za-zÑñ]+)*$/'],
+            'username' => ['required', 'string', 'min:3', 'max:255', 'regex:/^[A-Za-z0-9]+$/', Rule::unique('users', 'username')->ignore($ignoreId)],
+            'email'    => ['required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($ignoreId)],
+            'password' => [$cashier ? 'nullable' : 'required', 'string', 'min:6', 'confirmed'],
+        ], [
+            'name.regex' => 'Full name may only contain letters and spaces.',
+            'username.regex' => 'Username may only contain letters and numbers, no special characters.',
+        ]);
+
+        $dupErrors = [];
+        $usernameQ = User::whereRaw('LOWER(TRIM(username)) = ?', [strtolower(trim($data['username']))]);
+        if ($ignoreId !== null) {
+            $usernameQ->where('id', '!=', $ignoreId);
+        }
+        if ($usernameQ->exists()) {
+            $dupErrors['username'] = 'This username is already taken.';
+        }
+
+        $emailQ = User::whereRaw('LOWER(TRIM(email)) = ?', [strtolower(trim($data['email']))]);
+        if ($ignoreId !== null) {
+            $emailQ->where('id', '!=', $ignoreId);
+        }
+        if ($emailQ->exists()) {
+            $dupErrors['email'] = 'This email address is already registered.';
+        }
+
+        if (! empty($dupErrors)) {
+            throw ValidationException::withMessages($dupErrors);
+        }
+
+        $passwordChanged = ! empty($data['password']);
+
+        if (! $cashier) {
+            $cashier = User::create([
+                'name'       => $data['name'],
+                'username'   => $data['username'],
+                'email'      => $data['email'],
+                'password'   => Hash::make((string) $data['password']),
+                'role'       => 'cashier',
+                'is_active'  => true,
+                'is_default' => true,
+            ]);
+
+            ActivityLogger::safe(fn () => ActivityLogger::userCreated($admin, $cashier));
+
+            return response()->json([
+                'message' => 'Default cashier account created successfully.',
+                'cashier' => $this->present($cashier->fresh()),
+            ], 201);
+        }
+
+        $before = $cashier->only(['name', 'username', 'email', 'role']);
+        $cashier->fill([
+            'name'       => $data['name'],
+            'username'   => $data['username'],
+            'email'      => $data['email'],
+            'is_active'  => true,
+            'is_default' => true,
+        ]);
+
+        if ($passwordChanged) {
+            $cashier->password = Hash::make((string) $data['password']);
+            $cashier->default_password_hint = null;
+        }
+
+        $cashier->save();
+
+        ActivityLogger::safe(fn () => ActivityLogger::userUpdated($admin, $cashier->fresh(), $before, $passwordChanged));
+
+        return response()->json([
+            'message' => $passwordChanged
+                ? 'Default cashier account and password updated successfully.'
+                : 'Default cashier account updated successfully.',
+            'cashier' => $this->present($cashier->fresh()),
         ]);
     }
 

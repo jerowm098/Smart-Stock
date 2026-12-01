@@ -23,8 +23,10 @@ class User extends Authenticatable
         'username',
         'email',
         'password',
+        'default_password_hint',
         'role',
         'is_active',
+        'is_default',
     ];
 
     /**
@@ -51,6 +53,7 @@ class User extends Authenticatable
             'password' => 'hashed',
             'role' => 'string',
             'is_active' => 'boolean',
+            'is_default' => 'boolean',
         ];
     }
 

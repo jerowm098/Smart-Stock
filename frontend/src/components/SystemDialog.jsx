@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Modal from './Modal.jsx';
 import InfoTip from './InfoTip.jsx';
 import ConfirmDialog from './ConfirmDialog.jsx';
-import { post, put, validationMessages } from '../lib/api.js';
+import { get, post, put, validationMessages } from '../lib/api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { setDevMode, useDevMode } from '../lib/devMode.js';
 import { evaluatePassword } from '../lib/passwordStrength.js';
@@ -24,8 +24,9 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
     const isAdmin = user?.role === 'admin';
 
     const [activeTab, setActiveTab] = useState('account');
+    const [accountSubTab, setAccountSubTab] = useState('admin'); // 'admin' | 'cashier'
 
-    // Account tab state
+    // Account tab state (Admin Default / signed-in user)
     const [form, setForm] = useState({
         name: user?.name ?? '',
         username: user?.username ?? '',
@@ -33,17 +34,63 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
         password: '',
         password_confirmation: '',
     });
+    // Default Cashier account state (Admin-only inner tab)
+    const [cashierForm, setCashierForm] = useState({
+        name: '',
+        username: '',
+        email: '',
+        password: '',
+        password_confirmation: '',
+    });
+    const [cashierLoaded, setCashierLoaded] = useState(!isAdmin);
+    const [cashierExists, setCashierExists] = useState(false);
+
     const [saving, setSaving] = useState(false);
     const [accountError, setAccountError] = useState(null);
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirm, setShowConfirm] = useState(false);
     const [strengthConfirm, setStrengthConfirm] = useState(null);
 
+    useEffect(() => {
+        if (!isAdmin) return undefined;
+        let cancelled = false;
+        get('/api/account/default-cashier')
+            .then((res) => {
+                if (cancelled) return;
+                const c = res?.cashier ?? null;
+                setCashierExists(Boolean(c));
+                if (c) {
+                    setCashierForm({
+                        name: c.name ?? '',
+                        username: c.username ?? '',
+                        email: c.email ?? '',
+                        password: '',
+                        password_confirmation: '',
+                    });
+                }
+            })
+            .catch(() => {})
+            .finally(() => {
+                if (!cancelled) setCashierLoaded(true);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [isAdmin]);
+
     // Clear All Data tab state
     const [clearPassword, setClearPassword] = useState('');
     const [showClearPassword, setShowClearPassword] = useState(false);
     const [clearing, setClearing] = useState(false);
     const [clearError, setClearError] = useState(null);
+
+    // Restore Backup tab state
+    const [restoreFile, setRestoreFile] = useState(null);
+    const [restorePassword, setRestorePassword] = useState('');
+    const [showRestorePassword, setShowRestorePassword] = useState(false);
+    const [restoring, setRestoring] = useState(false);
+    const [restoreError, setRestoreError] = useState(null);
+    const [restoreConfirm, setRestoreConfirm] = useState(false);
 
     // Dev Mode tab state
     const devMode = useDevMode();
@@ -53,7 +100,34 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
     const [devVerifying, setDevVerifying] = useState(false);
     const [devError, setDevError] = useState(null);
 
-    const busy = saving || clearing || devVerifying;
+    const busy = saving || clearing || devVerifying || restoring;
+
+    async function handleRestoreSubmit(event) {
+        event.preventDefault();
+        setRestoreError(null);
+
+        if (!restoreFile) {
+            setRestoreError('Please choose a backup file (.json) to restore.');
+            return;
+        }
+        if (!restorePassword.trim()) {
+            setRestoreError('Please enter your current password to confirm.');
+            return;
+        }
+
+        setRestoring(true);
+        try {
+            const body = new FormData();
+            body.append('backup', restoreFile);
+            body.append('password', restorePassword);
+            const response = await post('/api/system/restore-backup', body);
+            onCleared?.(response?.message ?? 'Backup restored successfully.');
+        } catch (err) {
+            setRestoreError(validationMessages(err)[0] ?? err.message ?? 'Could not restore the backup.');
+        } finally {
+            setRestoring(false);
+        }
+    }
 
     function handleDevToggle() {
         setDevError(null);
@@ -92,39 +166,62 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
         }
     }
 
+    const isCashierSubTab = isAdmin && accountSubTab === 'cashier';
+    const currentForm = isCashierSubTab ? cashierForm : form;
+
     const setField = (key) => (event) => {
         const value = key === 'name' ? sanitizeName(event.target.value) : event.target.value;
-        setForm((current) => ({ ...current, [key]: value }));
+        if (isCashierSubTab) {
+            setCashierForm((current) => ({ ...current, [key]: value }));
+        } else {
+            setForm((current) => ({ ...current, [key]: value }));
+        }
         setAccountError(null);
     };
 
-    const passwordTouched = form.password.length > 0 || form.password_confirmation.length > 0;
+    const passwordTouched = currentForm.password.length > 0 || currentForm.password_confirmation.length > 0;
     const {
         rules: passwordRules,
         score: strengthScore,
         meta: strengthMeta,
         warning: strengthWarning,
-    } = evaluatePassword(form.password);
-    const hasConfirm = form.password_confirmation.length > 0;
-    const passwordsMatch = hasConfirm && form.password === form.password_confirmation;
+    } = evaluatePassword(currentForm.password);
+    const hasConfirm = currentForm.password_confirmation.length > 0;
+    const passwordsMatch = hasConfirm && currentForm.password === currentForm.password_confirmation;
 
     async function submitAccountUpdate() {
         setStrengthConfirm(null);
         setSaving(true);
         try {
             const payload = {
-                name: form.name,
-                username: form.username,
-                email: form.email,
+                name: currentForm.name,
+                username: currentForm.username,
+                email: currentForm.email,
             };
             if (passwordTouched) {
-                payload.password = form.password;
-                payload.password_confirmation = form.password_confirmation;
+                payload.password = currentForm.password;
+                payload.password_confirmation = currentForm.password_confirmation;
             }
 
-            const response = await put('/api/account', payload);
-            await refresh();
-            onSaved?.(response?.message ?? 'Account updated successfully.');
+            if (isCashierSubTab) {
+                const response = await put('/api/account/default-cashier', payload);
+                const updated = response?.cashier;
+                if (updated) {
+                    setCashierExists(true);
+                    setCashierForm({
+                        name: updated.name ?? '',
+                        username: updated.username ?? '',
+                        email: updated.email ?? '',
+                        password: '',
+                        password_confirmation: '',
+                    });
+                }
+                onSaved?.(response?.message ?? 'Default cashier account updated successfully.');
+            } else {
+                const response = await put('/api/account', payload);
+                await refresh();
+                onSaved?.(response?.message ?? 'Account updated successfully.');
+            }
         } catch (err) {
             setAccountError(validationMessages(err)[0] ?? err.message ?? 'Could not update the account.');
         } finally {
@@ -136,12 +233,17 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
         event.preventDefault();
         setAccountError(null);
 
+        if (isCashierSubTab && !cashierExists && !passwordTouched) {
+            setAccountError('Please set a password to create the default cashier account.');
+            return;
+        }
+
         if (passwordTouched) {
-            if (form.password.length < 6) {
+            if (currentForm.password.length < 6) {
                 setAccountError('The new password must be at least 6 characters.');
                 return;
             }
-            if (form.password !== form.password_confirmation) {
+            if (currentForm.password !== currentForm.password_confirmation) {
                 setAccountError('The password confirmation does not match.');
                 return;
             }
@@ -236,6 +338,24 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                             <button
                                 type="button"
                                 role="tab"
+                                aria-selected={activeTab === 'restore'}
+                                className={`settings-tab${activeTab === 'restore' ? ' is-active' : ''}`}
+                                disabled={busy}
+                                onClick={() => setActiveTab('restore')}
+                            >
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                    <path d="m17 8-5-5-5 5" />
+                                    <path d="M12 3v12" />
+                                </svg>
+                                <span>Restore Backup</span>
+                            </button>
+                        )}
+
+                        {isAdmin && (
+                            <button
+                                type="button"
+                                role="tab"
                                 aria-selected={activeTab === 'clear-all'}
                                 className={`settings-tab settings-tab-danger${activeTab === 'clear-all' ? ' is-active' : ''}`}
                                 disabled={busy}
@@ -259,8 +379,47 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                         <div className="settings-pane" role="tabpanel" aria-label="Account">
                             <header className="settings-pane-head">
                                 <h4>Account</h4>
-                                <p className="muted">Update the details of the account you are currently using.</p>
+                                <p className="muted">
+                                    {isCashierSubTab
+                                        ? 'Manage the protected default cashier login account.'
+                                        : 'Update the details of the account you are currently using.'}
+                                </p>
                             </header>
+
+                            {isAdmin && (
+                                <div className="payment-mode-tabs" role="tablist" aria-label="Default accounts" style={{ marginBottom: '12px' }}>
+                                    <button
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={accountSubTab === 'admin'}
+                                        className={`payment-mode-tab${accountSubTab === 'admin' ? ' is-active' : ''}`}
+                                        disabled={saving}
+                                        onClick={() => {
+                                            setAccountSubTab('admin');
+                                            setAccountError(null);
+                                            setShowPassword(false);
+                                            setShowConfirm(false);
+                                        }}
+                                    >
+                                        Admin Default
+                                    </button>
+                                    <button
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={accountSubTab === 'cashier'}
+                                        className={`payment-mode-tab${accountSubTab === 'cashier' ? ' is-active' : ''}`}
+                                        disabled={saving}
+                                        onClick={() => {
+                                            setAccountSubTab('cashier');
+                                            setAccountError(null);
+                                            setShowPassword(false);
+                                            setShowConfirm(false);
+                                        }}
+                                    >
+                                        Cashier Default
+                                    </button>
+                                </div>
+                            )}
 
                             <form className="form" onSubmit={handleAccountSubmit}>
                                 <div className="field-row">
@@ -278,9 +437,9 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                 required
                                                 maxLength={100}
                                                 placeholder="e.g. Juan Dela Cruz"
-                                                value={form.name}
+                                                value={currentForm.name}
                                                 onChange={setField('name')}
-                                                disabled={saving}
+                                                disabled={saving || (isCashierSubTab && !cashierLoaded)}
                                             />
                                         </div>
                                     </label>
@@ -300,9 +459,9 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                 maxLength={255}
                                                 pattern="[A-Za-z0-9]+"
                                                 title="Letters and numbers only"
-                                                value={form.username}
+                                                value={currentForm.username}
                                                 onChange={setField('username')}
-                                                disabled={saving}
+                                                disabled={saving || (isCashierSubTab && !cashierLoaded)}
                                             />
                                         </div>
                                     </label>
@@ -323,16 +482,18 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                 required
                                                 maxLength={255}
                                                 placeholder="e.g. jdelacruz123@gmail.com"
-                                                value={form.email}
+                                                value={currentForm.email}
                                                 onChange={setField('email')}
-                                                disabled={saving}
+                                                disabled={saving || (isCashierSubTab && !cashierLoaded)}
                                             />
                                         </div>
                                     </label>
                                     <div className="field">
                                         <span className="field-label">Role</span>
                                         <div className="readonly-field">
-                                            {user?.role === 'admin' ? 'Store Admin' : (user?.role ?? '—')}
+                                            {isCashierSubTab
+                                                ? 'Cashier'
+                                                : (user?.role === 'admin' ? 'Store Admin' : (user?.role ?? '—'))}
                                         </div>
                                     </div>
                                 </div>
@@ -340,7 +501,11 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                 <div className="account-section">
                                     <div className="account-section-title">
                                         <span>Change password</span>
-                                        <small className="muted">Optional. Leave both fields blank to keep the current password.</small>
+                                        <small className="muted">
+                                            {isCashierSubTab && !cashierExists
+                                                ? 'Required when creating the default cashier account.'
+                                                : 'Optional. Leave both fields blank to keep the current password.'}
+                                        </small>
                                     </div>
 
                                     <div className="field-row" style={{ alignItems: 'start' }}>
@@ -355,9 +520,9 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                     minLength={6}
                                                     autoComplete="new-password"
                                                     placeholder="******"
-                                                    value={form.password}
+                                                    value={currentForm.password}
                                                     onChange={setField('password')}
-                                                    disabled={saving}
+                                                    disabled={saving || (isCashierSubTab && !cashierLoaded)}
                                                 />
                                                 <button
                                                     type="button"
@@ -382,7 +547,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                             />
                                                         ))}
                                                     </div>
-                                                    {form.password.length > 0 && strengthMeta && (
+                                                    {currentForm.password.length > 0 && strengthMeta && (
                                                         <span className={`pw-meter-label is-${strengthMeta.tone}`}>
                                                             {strengthMeta.label}
                                                         </span>
@@ -415,9 +580,9 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                     minLength={6}
                                                     autoComplete="new-password"
                                                     placeholder="******"
-                                                    value={form.password_confirmation}
+                                                    value={currentForm.password_confirmation}
                                                     onChange={setField('password_confirmation')}
-                                                    disabled={saving}
+                                                    disabled={saving || (isCashierSubTab && !cashierLoaded)}
                                                 />
                                                 <button
                                                     type="button"
@@ -542,6 +707,97 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                         </div>
                     )}
 
+                    {isAdmin && activeTab === 'restore' && (
+                        <div className="settings-pane" role="tabpanel" aria-label="Restore Backup">
+                            <header className="settings-pane-head">
+                                <h4>Restore Backup</h4>
+                                <p className="muted">Import a backup file downloaded from the Backups page to restore your system data.</p>
+                            </header>
+
+                            <form
+                                className="form"
+                                onSubmit={(event) => {
+                                    event.preventDefault();
+                                    setRestoreError(null);
+                                    if (!restoreFile) {
+                                        setRestoreError('Please choose a backup file (.json) to restore.');
+                                        return;
+                                    }
+                                    if (!restorePassword.trim()) {
+                                        setRestoreError('Please enter your current password to confirm.');
+                                        return;
+                                    }
+                                    setRestoreConfirm(true);
+                                }}
+                            >
+                                <div className="settings-danger-box">
+                                    <span className="settings-danger-icon" aria-hidden="true">
+                                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z M12 9v4 M12 17h.01" />
+                                        </svg>
+                                    </span>
+                                    <p>
+                                        Restoring replaces the current products, suppliers, stock records, sales and other users with the contents of the backup file. Your signed-in admin account (<strong>@{user?.username}</strong>) will stay intact. This action cannot be undone.
+                                    </p>
+                                </div>
+
+                                <label className="field">
+                                    <span className="field-label">
+                                        Backup file (.json) <span className="text-danger">*</span>
+                                    </span>
+                                    <input
+                                        type="file"
+                                        accept=".json,application/json"
+                                        onChange={(event) => {
+                                            setRestoreFile(event.target.files?.[0] ?? null);
+                                            setRestoreError(null);
+                                        }}
+                                        disabled={restoring}
+                                    />
+                                </label>
+
+                                <label className="field">
+                                    <span className="field-label">
+                                        Enter your password to confirm <span className="text-danger">*</span>
+                                    </span>
+                                    <div className="input-with-action">
+                                        <input
+                                            type={showRestorePassword ? 'text' : 'password'}
+                                            required
+                                            autoComplete="current-password"
+                                            placeholder="******"
+                                            value={restorePassword}
+                                            onChange={(event) => {
+                                                setRestorePassword(event.target.value);
+                                                setRestoreError(null);
+                                            }}
+                                            disabled={restoring}
+                                        />
+                                        <button
+                                            type="button"
+                                            className="input-action"
+                                            onClick={() => setShowRestorePassword((visible) => !visible)}
+                                            disabled={restoring}
+                                        >
+                                            {showRestorePassword ? 'Hide' : 'Show'}
+                                        </button>
+                                    </div>
+                                </label>
+
+                                {restoreError && <div className="alert alert-error" role="alert"><span>{restoreError}</span></div>}
+
+                                <div className="modal-actions modal-actions-end">
+                                    <button type="button" className="btn btn-ghost" onClick={onClose} disabled={restoring}>
+                                        Cancel
+                                    </button>
+                                    <button type="submit" className="btn btn-primary" disabled={restoring || !restoreFile || !restorePassword}>
+                                        {restoring ? 'Restoring…' : 'Restore Backup'}
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    )}
+
                     {isAdmin && activeTab === 'clear-all' && (
                         <div className="settings-pane" role="tabpanel" aria-label="Clear All Data">
                             <header className="settings-pane-head">
@@ -605,6 +861,21 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                 </div>
             </div>
         </Modal>
+            {restoreConfirm && (
+                <ConfirmDialog
+                    tone="warning"
+                    title="Restore this backup?"
+                    description="Current products, suppliers, stock records and sales will be replaced by the backup. This cannot be undone."
+                    confirmLabel="Restore"
+                    cancelLabel="Cancel"
+                    loading={restoring}
+                    onCancel={() => setRestoreConfirm(false)}
+                    onConfirm={async () => {
+                        await handleRestoreSubmit({ preventDefault() {} });
+                        setRestoreConfirm(false);
+                    }}
+                />
+            )}
             {strengthConfirm && (
                 <ConfirmDialog
                     tone={strengthConfirm.tone}
