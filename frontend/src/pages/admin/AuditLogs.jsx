@@ -17,6 +17,12 @@ const MODULES = [
     { value: 'backup', label: 'Backups' },
 ];
 
+const CASHIER_MODULES = [
+    { value: '', label: 'All modules' },
+    { value: 'transaction', label: 'Transactions' },
+    { value: 'user', label: 'Users' },
+];
+
 const SORT_FIELDS = {
     timestamp: (item) => new Date(item.created_at || 0).getTime(),
     user: (item) => item.user_name ?? '',
@@ -37,7 +43,9 @@ function activityChanges(item) {
     return [];
 }
 
-export default function AuditLogs() {
+export default function AuditLogs({ scope = 'admin' }) {
+    const isCashier = scope === 'cashier';
+    const moduleOptions = isCashier ? CASHIER_MODULES : MODULES;
     const [logs, setLogs] = useState([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
@@ -73,7 +81,8 @@ export default function AuditLogs() {
         setError(null);
 
         try {
-            const res = await get('/api/activity/logs', {
+            const endpoint = isCashier ? '/api/cashier/activity/logs' : '/api/activity/logs';
+            const res = await get(endpoint, {
                 page,
                 per_page: PER_PAGE,
                 search: search || undefined,
@@ -94,7 +103,7 @@ export default function AuditLogs() {
                 setLoading(false);
             }
         }
-    }, [page, search, moduleFilter, dateFrom, dateTo]);
+    }, [isCashier, page, search, moduleFilter, dateFrom, dateTo]);
 
     useEffect(() => {
         load(hasLoadedRef.current);
@@ -149,7 +158,11 @@ export default function AuditLogs() {
                 <header className="page-head">
                     <div>
                         <h2>Audit Logs</h2>
-                        <p style={{ maxWidth: 'none' }}>Chronological system audit trail across stock inventory, products, categories, suppliers, transactions, suggestions, users, and backups.</p>
+                        <p style={{ maxWidth: 'none' }}>
+                            {isCashier
+                                ? 'Track your Cashier POS sales and transaction activities.'
+                                : 'Track all system activities and changes across Smart-Stock.'}
+                        </p>
                     </div>
                 </header>
             </section>
@@ -172,18 +185,38 @@ export default function AuditLogs() {
                         </div>
                     </section>
                     <section className="card padded">
+                        <div className="filter-head">
+                            <div>
+                                <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
+                                <span className="skeleton skeleton-line skeleton-sm" />
+                            </div>
+                        </div>
                         <div className="table-shell">
-                            <table className="table">
+                            <table className="table" aria-hidden="true">
+                                <thead>
+                                    <tr>
+                                        {[0, 1, 2, 3, 4].map((i) => (
+                                            <th key={i}>
+                                                <span className="skeleton skeleton-line skeleton-sm" style={{ width: '70%' }} />
+                                            </th>
+                                        ))}
+                                    </tr>
+                                </thead>
                                 <tbody>
                                     {[0, 1, 2, 3, 4, 5].map((r) => (
                                         <tr key={r}>
                                             {[0, 1, 2, 3, 4].map((c) => (
-                                                <td key={c}><span className="skeleton skeleton-line" /></td>
+                                                <td key={c}><span className="skeleton skeleton-line" style={{ width: '85%' }} /></td>
                                             ))}
                                         </tr>
                                     ))}
                                 </tbody>
                             </table>
+                        </div>
+                        <div className="pagination" aria-hidden="true">
+                            <span className="skeleton" style={{ width: 34, height: 34 }} />
+                            <span className="skeleton" style={{ width: 20, height: 12 }} />
+                            <span className="skeleton" style={{ width: 34, height: 34 }} />
                         </div>
                     </section>
                 </div>
@@ -220,7 +253,7 @@ export default function AuditLogs() {
                                             setPage(1);
                                         }}
                                     >
-                                        {MODULES.map((m) => (
+                                        {moduleOptions.map((m) => (
                                             <option key={m.value} value={m.value}>{m.label}</option>
                                         ))}
                                     </select>
