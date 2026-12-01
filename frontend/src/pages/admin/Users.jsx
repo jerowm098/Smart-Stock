@@ -15,6 +15,34 @@ import { evaluatePassword } from '../../lib/passwordStrength.js';
 const EMPTY_CREATE = { name: '', username: '', email: '', role: 'cashier', password: '', password_confirmation: '' };
 const PER_PAGE = 6;
 
+function generateStrongPassword() {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghjkmnpqrstuvwxyz';
+    const digits = '23456789';
+    const all = upper + lower + digits;
+    const pick = (pool) => {
+        const buf = new Uint32Array(1);
+        window.crypto.getRandomValues(buf);
+        return pool[buf[0] % pool.length];
+    };
+    const chars = [pick(upper), pick(lower), pick(digits)];
+    while (chars.length < 12) {
+        chars.push(pick(all));
+    }
+    for (let i = chars.length - 1; i > 0; i -= 1) {
+        const buf = new Uint32Array(1);
+        window.crypto.getRandomValues(buf);
+        const j = buf[0] % (i + 1);
+        [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('');
+}
+
+function maskGeneratedPassword(password) {
+    if (!password) return '';
+    return `${password.slice(0, 4)}${'•'.repeat(Math.max(8, password.length - 4))}`;
+}
+
 // Recent Activity: action → colour tone + short verb, mirroring Products.
 const ACTIVITY_TONE = {
     user_created: 'ok',
@@ -100,11 +128,11 @@ function activityChanges(item) {
             lines.push('Status Active');
             break;
         case 'user_deactivated':
-            lines.push('Status Active → Inactive');
+            lines.push('Status Active to Inactive');
             lines.push('Cannot sign in until reactivated');
             break;
         case 'user_reactivated':
-            lines.push('Status Inactive → Active');
+            lines.push('Status Inactive to Active');
             lines.push('Can sign in again');
             break;
         case 'user_password_reset':
@@ -153,7 +181,9 @@ export default function Users() {
     const ACTIVITY_PER_PAGE = 3;
 
     const [addOpen, setAddOpen] = useState(false);
+    const [viewingUser, setViewingUser] = useState(null);
     const [createForm, setCreateForm] = useState(EMPTY_CREATE);
+    const [genAnimKey, setGenAnimKey] = useState(0);
     const [creating, setCreating] = useState(false);
     const [formError, setFormError] = useState(null);
     const [fieldErrors, setFieldErrors] = useState([]);
@@ -359,18 +389,29 @@ export default function Users() {
         setActivityPage(1);
     }, [activity.length]);
 
-    const {
-        rules: createPasswordRules,
-        score: createStrengthScore,
-        meta: createStrengthMeta,
-        warning: createStrengthWarning,
-    } = evaluatePassword(createForm.password);
-    const createHasConfirm = createForm.password_confirmation.length > 0;
-    const createPasswordsMatch = createHasConfirm && createForm.password === createForm.password_confirmation;
+    function openCreateModal() {
+        setCreateForm(EMPTY_CREATE);
+        setGenAnimKey(0);
+        setFormError(null);
+        setFieldErrors([]);
+        setAddOpen(true);
+    }
+
+    function handleGeneratePassword() {
+        const generated = generateStrongPassword();
+        setCreateForm((current) => ({
+            ...current,
+            password: generated,
+            password_confirmation: generated,
+        }));
+        setGenAnimKey((k) => k + 1);
+        setFormError(null);
+    }
 
     function closeCreateModal() {
         setAddOpen(false);
         setCreateForm(EMPTY_CREATE);
+        setGenAnimKey(0);
         setShowCreatePassword(false);
         setShowCreateConfirm(false);
         setFormError(null);
@@ -403,17 +444,8 @@ export default function Users() {
         setFormError(null);
         setFieldErrors([]);
 
-        if (createForm.password.length < 6) {
-            setFormError('Password must be at least 6 characters.');
-            return;
-        }
-        if (createForm.password !== createForm.password_confirmation) {
-            setFormError('Passwords do not match.');
-            return;
-        }
-
-        if (createStrengthWarning) {
-            setCreateStrengthConfirm(createStrengthWarning);
+        if (!createForm.password) {
+            setFormError('Please click "Generate strong password" before creating the account.');
             return;
         }
 
@@ -626,6 +658,32 @@ export default function Users() {
                             <span className="skeleton" style={{ width: 34, height: 34 }} />
                         </div>
                     </section>
+
+                    {/* Recent Activity skeleton */}
+                    <section className="card padded recent-activity">
+                        <div className="filter-head">
+                            <div>
+                                <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
+                                <span className="skeleton skeleton-line skeleton-sm" />
+                            </div>
+                        </div>
+                        <div className="activity-shell">
+                            <ul className="activity-list">
+                                {[0, 1, 2].map((i) => (
+                                    <li key={i}>
+                                        <div className="activity-row" aria-hidden="true">
+                                            <span className="skeleton" style={{ width: 32, height: 32, borderRadius: 9, flexShrink: 0 }} />
+                                            <div className="activity-body">
+                                                <span className="skeleton skeleton-line" style={{ width: '55%', marginBottom: 8 }} />
+                                                <span className="skeleton skeleton-line skeleton-sm" style={{ width: '35%' }} />
+                                            </div>
+                                            <span className="skeleton skeleton-line" style={{ width: 90, height: 10, flexShrink: 0 }} />
+                                        </div>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    </section>
                 </div>
             ) : (
             <>
@@ -635,7 +693,7 @@ export default function Users() {
                         <h3>Add Account</h3>
                         <p className="muted">Create a new user account with a role and initial password.</p>
                     </div>
-                    <button type="button" className="btn btn-primary" onClick={() => setAddOpen(true)}>
+                    <button type="button" className="btn btn-primary" onClick={openCreateModal}>
                         Add account
                     </button>
                 </header>
@@ -768,7 +826,11 @@ export default function Users() {
                                 <tbody>
                                     {pagedUsers.map((user) => {
                                         return (
-                                            <tr key={user.id} className={user.is_active ? undefined : 'row-inactive'}>
+                                            <tr
+                                                key={user.id}
+                                                className={`row-clickable${user.is_active ? '' : ' row-inactive'}`}
+                                                onClick={() => setViewingUser(user)}
+                                            >
                                                 <td>
                                                     <strong>{user.name}</strong>
                                                 </td>
@@ -785,7 +847,7 @@ export default function Users() {
                                                     </span>
                                                 </td>
                                                 <td className="muted">{user.updated_at}</td>
-                                                <td className="text-right actions-cell">
+                                                <td className="text-right actions-cell" onClick={(e) => e.stopPropagation()}>
                                                     <Tooltip
                                                         label={user.is_active ? 'Edit' : 'Reactivate first'}
                                                         className="btn btn-ghost btn-sm action-icon-btn"
@@ -1033,6 +1095,68 @@ export default function Users() {
             </>
             )}
 
+            {viewingUser && (
+                <Modal
+                    title="User account details"
+                    titleIcon={MODAL_INFO_ICON}
+                    className="modal-detail-wide"
+                    noClose
+                    onClose={() => setViewingUser(null)}
+                >
+                    <dl className="activity-detail-list detail-grid-2">
+                        <div className="activity-detail-item">
+                            <dt>Full name</dt>
+                            <dd><strong>{viewingUser.name}</strong></dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Username</dt>
+                            <dd className="mono">{viewingUser.username}</dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Email</dt>
+                            <dd>{viewingUser.email}</dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Role</dt>
+                            <dd>{viewingUser.role === 'admin' ? 'Store Admin' : 'Cashier'}</dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Status</dt>
+                            <dd>{viewingUser.is_active ? 'Active' : 'Inactive'}</dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Default password</dt>
+                            <dd className="mono">
+                                {viewingUser.default_password_hint || '••••••••••••'}
+                            </dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Created</dt>
+                            <dd>
+                                {viewingUser.created_at_formatted ?? viewingUser.created_at ?? '—'}
+                                {viewingUser.created_at_formatted && viewingUser.created_at && (
+                                    <span className="muted"> ({viewingUser.created_at})</span>
+                                )}
+                            </dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Last updated</dt>
+                            <dd>
+                                {viewingUser.updated_at_formatted ?? viewingUser.updated_at ?? '—'}
+                                {viewingUser.updated_at_formatted && viewingUser.updated_at && (
+                                    <span className="muted"> ({viewingUser.updated_at})</span>
+                                )}
+                            </dd>
+                        </div>
+                    </dl>
+                    <div className="modal-actions modal-actions-center">
+                        <button type="button" className="btn btn-ghost" onClick={() => setViewingUser(null)}>
+                            Close
+                        </button>
+                    </div>
+                </Modal>
+            )}
+
             {addOpen && (
                 <Modal
                     title="Create account"
@@ -1132,113 +1256,46 @@ export default function Users() {
                                 </select>
                             </label>
                         </div>
-                        <label className="field field-password-fixed">
+                        <div className="field field-password-fixed">
                             <span className="field-label">
-                                Password
-                                <InfoTip text="Minimum 6 characters, with a number and special character." />*
+                                Default password
+                                <InfoTip text="Click 'Generate strong password' to create a 12-character password. Only the first 4 characters are shown here; the full password is emailed to the user and can be changed anytime." />
+                                <span className="text-danger">*</span>
                             </span>
-                            <div className="input-with-action">
-                                <input
-                                    type={showCreatePassword ? 'text' : 'password'}
-                                    required
-                                    minLength={6}
-                                    autoComplete="new-password"
-                                    placeholder="******"
-                                    value={createForm.password}
-                                    onChange={createSet('password')}
-                                />
-                                <button
-                                    type="button"
-                                    className="input-action"
-                                    onClick={() => setShowCreatePassword((visible) => !visible)}
-                                >
-                                    {showCreatePassword ? 'Hide' : 'Show'}
-                                </button>
-                            </div>
-                            <div className="pw-strength" aria-live="polite">
-                                <div className="pw-meter-row">
-                                    <div className="pw-meter" aria-hidden="true">
-                                        {[1, 2, 3].map((step) => (
-                                            <span
-                                                key={step}
-                                                className={`pw-meter-seg${
-                                                    createStrengthScore >= step && createStrengthMeta
-                                                        ? ` is-${createStrengthMeta.tone}`
-                                                        : ''
-                                                }`}
-                                            />
-                                        ))}
-                                    </div>
-                                    {createForm.password.length > 0 && createStrengthMeta && (
-                                        <span className={`pw-meter-label is-${createStrengthMeta.tone}`}>
-                                            {createStrengthMeta.label}
-                                        </span>
-                                    )}
-                                </div>
-                                <ul className="pw-rules">
-                                    {createPasswordRules.map((rule) => (
-                                        <li key={rule.key} className={`pw-rule${rule.met ? ' is-met' : ''}`}>
-                                            <span className="pw-check-dot" aria-hidden="true">
-                                                {rule.met && (
-                                                    <svg viewBox="0 0 12 12" fill="none">
-                                                        <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
-                                                    </svg>
-                                                )}
-                                            </span>
-                                            <span>{rule.label}</span>
-                                        </li>
+                            <input
+                                type="text"
+                                readOnly
+                                disabled
+                                className="mono"
+                                placeholder="••••••••••••"
+                                value={maskGeneratedPassword(createForm.password)}
+                            />
+                            <div key={genAnimKey} className="pw-meter-row" aria-live="polite">
+                                <div className="pw-meter" aria-hidden="true">
+                                    {[0, 1, 2].map((idx) => (
+                                        <span
+                                            key={idx}
+                                            className={`pw-meter-seg${createForm.password ? ' is-crawling' : ''}`}
+                                            style={createForm.password ? { '--crawl-delay': `${idx * 200}ms` } : undefined}
+                                        />
                                     ))}
-                                </ul>
+                                </div>
+                                {createForm.password && (
+                                    <span className="pw-meter-label is-strong is-crawling-label">
+                                        Strong
+                                    </span>
+                                )}
                             </div>
-                        </label>
-                        <label className="field field-password-fixed">
-                            <span className="field-label">
-                                Confirm password
-                                <InfoTip text="Must exactly match the password above." />*
-                            </span>
-                            <div className="input-with-action">
-                                <input
-                                    type={showCreateConfirm ? 'text' : 'password'}
-                                    required
-                                    minLength={6}
-                                    autoComplete="new-password"
-                                    placeholder="******"
-                                    value={createForm.password_confirmation}
-                                    onChange={createSet('password_confirmation')}
-                                />
-                                <button
-                                    type="button"
-                                    className="input-action"
-                                    onClick={() => setShowCreateConfirm((visible) => !visible)}
-                                >
-                                    {showCreateConfirm ? 'Hide' : 'Show'}
-                                </button>
-                            </div>
-                            <div
-                                className={`pw-match${
-                                    createPasswordsMatch ? ' is-met' : createHasConfirm ? ' is-mismatch' : ''
-                                }`}
-                                aria-live="polite"
+                            <button
+                                type="button"
+                                className="pw-gen-link"
+                                style={{ alignSelf: 'flex-start' }}
+                                disabled={creating}
+                                onClick={handleGeneratePassword}
                             >
-                                <span className="pw-check-dot" aria-hidden="true">
-                                    {createPasswordsMatch && (
-                                        <svg viewBox="0 0 12 12" fill="none">
-                                            <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
-                                        </svg>
-                                    )}
-                                    {createHasConfirm && !createPasswordsMatch && (
-                                        <svg viewBox="0 0 12 12" fill="none">
-                                            <path d="M3.5 3.5 8.5 8.5M8.5 3.5 3.5 8.5" />
-                                        </svg>
-                                    )}
-                                </span>
-                                <span>
-                                    {createHasConfirm && !createPasswordsMatch
-                                        ? 'Passwords do not match'
-                                        : 'Passwords match'}
-                                </span>
-                            </div>
-                        </label>
+                                Generate strong password
+                            </button>
+                        </div>
 
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={closeCreateModal}>Cancel</button>
@@ -1248,19 +1305,6 @@ export default function Users() {
                         </div>
                     </form>
                 </Modal>
-            )}
-
-            {addOpen && createStrengthConfirm && (
-                <ConfirmDialog
-                    tone={createStrengthConfirm.tone}
-                    title={createStrengthConfirm.title}
-                    description={createStrengthConfirm.description}
-                    confirmLabel={createStrengthConfirm.confirmLabel}
-                    cancelLabel="Cancel"
-                    loading={creating}
-                    onCancel={() => setCreateStrengthConfirm(null)}
-                    onConfirm={submitCreateAccount}
-                />
             )}
 
             {addOpen && createErrorOpen && (

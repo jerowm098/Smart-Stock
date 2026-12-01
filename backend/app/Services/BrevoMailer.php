@@ -91,15 +91,17 @@ class BrevoMailer
     }
 
     /**
-     * Send a welcome email when an administrator creates a new user account.
-     * Raw passwords are never included in the email.
+     * Send a welcome email when an administrator creates a new user account,
+     * including the auto-generated default password so the user can sign in
+     * and change it anytime.
      */
     public static function sendAccountCreated(
         string $toEmail,
         string $toName,
         string $username,
         string $role,
-        string $loginUrl
+        string $loginUrl,
+        ?string $defaultPassword = null
     ): bool {
         if (! self::isConfigured()) {
             return false;
@@ -111,7 +113,8 @@ class BrevoMailer
             $role,
             $loginUrl,
             (string) config('services.brevo.from_email'),
-            (string) config('services.brevo.from_name')
+            (string) config('services.brevo.from_name'),
+            $defaultPassword
         );
 
         return self::deliver(

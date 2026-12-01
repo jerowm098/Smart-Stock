@@ -256,7 +256,7 @@ class PasswordResetEmailTest extends TestCase
         Mail::assertNothingSent();
     }
 
-    public function test_creating_user_sends_welcome_email_via_brevo_without_password(): void
+    public function test_creating_user_sends_welcome_email_via_brevo_with_default_password(): void
     {
         config([
             'services.brevo.key' => 'test-api-key',
@@ -305,8 +305,8 @@ class PasswordResetEmailTest extends TestCase
                 && str_contains($html, 'msantos')
                 && str_contains($html, 'http://localhost:5173/login')
                 && str_contains($text, 'http://localhost:5173/login')
-                && ! str_contains($html, 'Secret99!')
-                && ! str_contains($text, 'Secret99!');
+                && str_contains($html, 'Secret99!')
+                && str_contains($text, 'Secret99!');
         });
         Mail::assertNothingSent();
     }

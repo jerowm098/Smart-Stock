@@ -32,7 +32,8 @@ class AccountCreatedMail extends Mailable
         string $role,
         string $loginUrl,
         string $fromEmail,
-        string $fromName
+        string $fromName,
+        ?string $defaultPassword = null
     ) {
         $this->recipientName = $toName;
         $this->username = $username;
@@ -45,6 +46,13 @@ class AccountCreatedMail extends Mailable
         $safeUsername = e($username);
         $safeRole = e($this->roleLabel);
         $safeUrl = e($loginUrl);
+        $sentAt = now()->format('M d, Y g:i A');
+        $passwordHtmlRow = $defaultPassword !== null && $defaultPassword !== ''
+            ? '<li><strong>Default Password:</strong> <code style="background:#f1f5f9;padding:2px 6px;border-radius:4px;font-family:monospace">' . e($defaultPassword) . '</code></li>'
+            : '';
+        $passwordTextLine = $defaultPassword !== null && $defaultPassword !== ''
+            ? "- Default Password: {$defaultPassword}\n"
+            : '';
 
         $this->htmlBody = '<div style="font-family:Arial,sans-serif;max-width:600px">'
             . '<h2>Welcome to Smart-Stock</h2>'
@@ -52,22 +60,27 @@ class AccountCreatedMail extends Mailable
             . '<p>An administrator has created a Smart-Stock account for you:</p>'
             . '<ul>'
             . "<li><strong>Username:</strong> {$safeUsername}</li>"
+            . $passwordHtmlRow
             . "<li><strong>Role:</strong> {$safeRole}</li>"
             . '</ul>'
-            . '<p>You can sign in using the link below (ask your administrator for your initial password, or use Forgot Password if needed):</p>'
+            . '<p>You can sign in using the link below and change your password anytime from your Account Settings or via Forgot Password:</p>'
             . '<p><a href="' . $safeUrl . '" style="background:#1F3864;color:#fff;padding:10px 16px;'
             . 'text-decoration:none;border-radius:4px;display:inline-block">Sign in to Smart-Stock</a></p>'
             . '<p style="font-size:12px;color:#555;word-break:break-all">Or copy and paste this link into your browser:<br>'
             . $safeUrl . '</p>'
+            . '<p style="font-size:11px;color:#94a3b8;margin-top:16px">Smart-Stock account notice for '
+            . $safeUsername . ' &middot; ' . e($sentAt) . '</p>'
             . '</div>';
 
         $this->textBody = "Welcome to Smart-Stock\n\n"
             . "Hello {$toName},\n\n"
             . "An administrator has created a Smart-Stock account for you:\n"
             . "- Username: {$username}\n"
+            . $passwordTextLine
             . "- Role: {$this->roleLabel}\n\n"
             . "Sign in here: {$loginUrl}\n"
-            . "(Ask your administrator for your initial password, or use Forgot Password if needed.)\n";
+            . "You can change your password anytime from your Account Settings or via Forgot Password.\n\n"
+            . "Smart-Stock account notice for {$username} ({$sentAt})\n";
     }
 
     public function build(): self

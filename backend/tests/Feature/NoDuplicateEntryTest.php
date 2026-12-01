@@ -26,7 +26,7 @@ class NoDuplicateEntryTest extends TestCase
         ]);
     }
 
-    public function test_users_reject_case_insensitive_duplicate_name_username_and_email(): void
+    public function test_users_reject_case_insensitive_duplicate_username_and_email(): void
     {
         $admin = $this->admin();
 
@@ -49,7 +49,7 @@ class NoDuplicateEntryTest extends TestCase
         ]);
 
         $res->assertStatus(422)
-            ->assertJsonValidationErrors(['name', 'username', 'email']);
+            ->assertJsonValidationErrors(['username', 'email']);
     }
 
     public function test_products_reject_case_insensitive_duplicate_name_and_sku(): void

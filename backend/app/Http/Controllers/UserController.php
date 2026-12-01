@@ -44,30 +44,43 @@ class UserController extends Controller
     public function store(Request $request): JsonResponse
     {
         $data = $this->validateCreate($request);
+        $plainPassword = ! empty($data['password'])
+            ? (string) $data['password']
+            : $this->generateStrongPassword();
 
         $user = User::create([
-            'name'     => $data['name'],
-            'username' => $data['username'],
-            'email'    => $data['email'],
+            'name'                  => $data['name'],
+            'username'              => $data['username'],
+            'email'                 => $data['email'],
             // BRD Security: "Passwords shall be stored using hashing, never in
             // plain text or a reversible form." The model casts password to
             // 'hashed', but we hash explicitly for clarity.
-            'password' => Hash::make($data['password']),
-            'role'     => $data['role'],
-            'is_active'=> true,
+            'password'              => Hash::make($plainPassword),
+            'default_password_hint' => $this->maskPasswordHint($plainPassword),
+            'role'                  => $data['role'],
+            'is_active'             => true,
         ]);
 
         ActivityLogger::safe(fn () => ActivityLogger::userCreated($request->user(), $user));
 
         $emailSent = false;
         if (BrevoMailer::isConfigured()) {
-            $loginUrl = rtrim((string) config('app.frontend_url'), '/') . '/login';
+            $configuredBase = rtrim((string) config('app.frontend_url'), '/');
+            $requestHost = strtolower((string) $request->getHost());
+            $isDeployedRequest = $requestHost !== '' && ! in_array($requestHost, ['localhost', '127.0.0.1'], true);
+            $looksLocalConfig = $configuredBase === '' || str_contains($configuredBase, 'localhost') || str_contains($configuredBase, '127.0.0.1');
+            $frontendBase = ($isDeployedRequest && $looksLocalConfig)
+                ? rtrim($request->getSchemeAndHttpHost(), '/')
+                : $configuredBase;
+
+            $loginUrl = $frontendBase . '/login';
             $emailSent = BrevoMailer::sendAccountCreated(
                 (string) $user->email,
                 (string) $user->name,
                 (string) $user->username,
                 (string) $user->role,
-                $loginUrl
+                $loginUrl,
+                $plainPassword
             );
         }
 
@@ -135,6 +148,12 @@ class UserController extends Controller
             ], 422);
         }
 
+        if ($user->is_default) {
+            return response()->json([
+                'message' => 'Default system accounts cannot be deactivated.',
+            ], 422);
+        }
+
         $user->update(['is_active' => false]);
 
         ActivityLogger::safe(fn () => ActivityLogger::userDeactivated($request->user(), $user));
@@ -175,7 +194,10 @@ class UserController extends Controller
             'password' => ['required', 'string', 'min:6', 'confirmed'],
         ]);
 
-        $user->update(['password' => Hash::make($data['password'])]);
+        $user->update([
+            'password'              => Hash::make($data['password']),
+            'default_password_hint' => null,
+        ]);
 
         ActivityLogger::safe(fn () => ActivityLogger::userPasswordReset($request->user(), $user));
 
@@ -251,7 +273,9 @@ class UserController extends Controller
     public function destroyAll(Request $request): JsonResponse
     {
         $me = $request->user();
-        $others = User::where('id', '!=', $me->id)->get();
+        $others = User::where('id', '!=', $me->id)
+            ->where('is_default', false)
+            ->get();
 
         if ($others->isEmpty()) {
             return response()->json(['message' => 'No other users to delete.']);
@@ -292,26 +316,64 @@ class UserController extends Controller
             'username' => ['required', 'string', 'min:3', 'max:255', 'regex:/^[A-Za-z0-9]+$/', Rule::unique('users', 'username')],
             'email'    => ['required', 'email', 'max:255', Rule::unique('users', 'email')],
             'role'     => ['required', Rule::in(self::ROLES)],
-            'password' => ['required', 'string', 'min:6', 'confirmed'],
+            'password' => ['nullable', 'string', 'min:6', 'confirmed'],
         ], [
             'name.regex' => 'Full name may only contain letters and spaces.',
             'username.regex' => 'Username may only contain letters and numbers, no special characters.',
         ]);
 
-        $this->assertNoDuplicateUser($data);
+        $this->assertNoDuplicateUser($data, null, false);
 
         return $data;
     }
 
     /**
-     * Case-insensitive duplicate guard for full name, username, and email
+     * Generate a random 12-character alphanumeric password (uppercase, lowercase,
+     * and digits — no special characters) when none is supplied by the caller.
+     */
+    private function generateStrongPassword(): string
+    {
+        $upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+        $lower = 'abcdefghjkmnpqrstuvwxyz';
+        $digits = '23456789';
+        $all = $upper . $lower . $digits;
+
+        $chars = [
+            $upper[random_int(0, strlen($upper) - 1)],
+            $lower[random_int(0, strlen($lower) - 1)],
+            $digits[random_int(0, strlen($digits) - 1)],
+        ];
+
+        for ($i = count($chars); $i < 12; $i++) {
+            $chars[] = $all[random_int(0, strlen($all) - 1)];
+        }
+
+        for ($i = count($chars) - 1; $i > 0; $i--) {
+            $j = random_int(0, $i);
+            [$chars[$i], $chars[$j]] = [$chars[$j], $chars[$i]];
+        }
+
+        return implode('', $chars);
+    }
+
+    /**
+     * Non-reversible 4-character masked preview (e.g. "Ab7k••••••••") stored
+     * for display in User account details until the password is changed.
+     */
+    private function maskPasswordHint(string $plain): string
+    {
+        return substr($plain, 0, 4) . str_repeat("\u{2022}", max(8, strlen($plain) - 4));
+    }
+
+    /**
+     * Case-insensitive duplicate guard for username, email, and (optionally) full name
      * (PostgreSQL UNIQUE constraints are case-sensitive).
      */
-    private function assertNoDuplicateUser(array $data, ?int $ignoreId = null): void
+    private function assertNoDuplicateUser(array $data, ?int $ignoreId = null, bool $checkName = true): void
     {
         $errors = [];
 
-        if (isset($data['name'])) {
+        if ($checkName && isset($data['name'])) {
             $name = strtolower(trim((string) $data['name']));
             $query = User::whereRaw('LOWER(TRIM(name)) = ?', [$name]);
             if ($ignoreId !== null) {
@@ -357,7 +419,8 @@ class UserController extends Controller
         // Recently added-or-updated accounts float to the top. updated_at is
         // bumped by account creation, role changes, (de)activation and
         // password resets, so the Admin can trace where a change landed.
-        $users = User::orderByDesc('updated_at')
+        $users = User::where('is_default', false)
+            ->orderByDesc('updated_at')
             ->get()
             ->map(fn (User $u) => $this->present($u));
 
@@ -373,17 +436,20 @@ class UserController extends Controller
     private function present(User $user): array
     {
         return [
-            'id'         => $user->id,
-            'name'       => $user->name,
-            'username'   => $user->username,
-            'email'      => $user->email,
-            'role'       => $user->role,
-            'is_active'  => (bool) $user->is_active,
-            'created_at' => optional($user->created_at)->diffForHumans(),
-            'updated_at' => optional($user->updated_at)->diffForHumans(),
+            'id'                    => $user->id,
+            'name'                  => $user->name,
+            'username'              => $user->username,
+            'email'                 => $user->email,
+            'role'                  => $user->role,
+            'is_active'             => (bool) $user->is_active,
+            'default_password_hint' => $user->default_password_hint,
+            'created_at'            => optional($user->created_at)->diffForHumans(),
+            'created_at_formatted'  => optional($user->created_at)->format('M d, Y g:i A'),
+            'updated_at'            => optional($user->updated_at)->diffForHumans(),
+            'updated_at_formatted'  => optional($user->updated_at)->format('M d, Y g:i A'),
             // Machine-readable timestamp so the table can sort by "Updated"
             // (the relative text above is for display only).
-            'updated_at_iso' => optional($user->updated_at)->toIso8601String(),
+            'updated_at_iso'        => optional($user->updated_at)->toIso8601String(),
         ];
     }
 }
