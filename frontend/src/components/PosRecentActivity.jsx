@@ -42,7 +42,8 @@ function channelLabel(item) {
     return item?.meta?.channel === 'admin' ? 'Admin POS' : 'Cashier POS';
 }
 
-export default function PosRecentActivity({ refreshKey = 0 }) {
+export default function PosRecentActivity({ refreshKey = 0, channel = 'admin' }) {
+    const isCashier = channel === 'cashier';
     const [activity, setActivity] = useState([]);
     const [detail, setDetail] = useState(null);
     const [page, setPage] = useState(1);
@@ -58,13 +59,14 @@ export default function PosRecentActivity({ refreshKey = 0 }) {
 
     const load = useCallback(async () => {
         try {
-            const feed = await get('/api/activity/recent', { limit: 12, actions: 'sale_completed' });
+            const endpoint = isCashier ? '/api/cashier/activity/recent' : '/api/activity/recent';
+            const feed = await get(endpoint, { limit: 12, actions: 'sale_completed' });
             setActivity(Array.isArray(feed) ? feed : []);
         } catch {
             // Silent: the terminal already surfaces checkout errors; a failed
             // activity fetch must never block selling.
         }
-    }, []);
+    }, [isCashier]);
 
     useEffect(() => {
         load();
@@ -134,9 +136,12 @@ export default function PosRecentActivity({ refreshKey = 0 }) {
             <div className="filter-head">
                 <div>
                     <h3>Recent Activity List</h3>
-                    <p className="muted">See the sales completed recently.</p>
+                    <p className="muted">
+                        {isCashier ? 'See your recently completed Cashier POS sales.' : 'See the sales completed recently.'}
+                    </p>
                 </div>
-                <div className="activity-options" ref={optionsRef}>
+                {!isCashier && (
+                    <div className="activity-options" ref={optionsRef}>
                     <button
                         type="button"
                         className="icon-btn is-outlined"
@@ -183,7 +188,8 @@ export default function PosRecentActivity({ refreshKey = 0 }) {
                             </button>
                         </div>
                     )}
-                </div>
+                    </div>
+                )}
             </div>
 
             {activity.length === 0 ? (
@@ -316,7 +322,7 @@ export default function PosRecentActivity({ refreshKey = 0 }) {
                                     <ul className="activity-detail-changes">
                                         {itemLines(detail).map((line, index) => (
                                             <li key={`${line.name}-${index}`}>
-                                                {line.quantity}× {line.name} @ {formatPeso(line.unit_price)} = {formatPeso(line.line_total)}
+                                                {line.name} ({formatPeso(line.unit_price)}) × {line.quantity} = {formatPeso(line.line_total)}
                                             </li>
                                         ))}
                                     </ul>
