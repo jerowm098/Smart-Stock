@@ -813,7 +813,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                         </svg>
                                     </span>
                                     <p>
-                                        This permanently clears all data across every page. Your signed-in admin account (<strong>@{user?.username}</strong>) will stay intact. This action cannot be undone.
+                                        This permanently clears all data across every page. Your default admin account (<strong>@{user?.username}</strong>) and default cashier account will stay intact. This action cannot be undone.
                                     </p>
                                 </div>
 
