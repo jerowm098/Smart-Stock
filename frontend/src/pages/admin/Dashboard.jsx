@@ -159,11 +159,11 @@ export default function Dashboard() {
             </section>
 
             {loading && (
-                /* Loading phase: the hero above stays put (its loadbar is the
-                   progress UI) while the body paints skeletons mirroring the
-                   real page — 4 stat cards + the Restock Suggestions table.
-                   No spinners anywhere. */
-                <>
+                /* Loading phase: the hero above stays put while the body paints
+                   skeletons mirroring the full Overview page — 4 stat cards,
+                   Revenue Trend + Top-Selling Products, Restock Suggestions,
+                   and Recent Sales + Recent Stock-Ins. */
+                <div className="page-loading-phase" aria-busy="true" aria-live="polite">
                     <div className="stat-grid">
                         {[0, 1, 2, 3].map((i) => (
                             <article key={i} className="card stat skeleton-card">
@@ -174,12 +174,62 @@ export default function Dashboard() {
                         ))}
                     </div>
 
+                    <div className="dashboard-grid-2">
+                        <section className="card padded">
+                            <div className="filter-head">
+                                <div>
+                                    <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
+                                    <span className="skeleton skeleton-line skeleton-sm" />
+                                </div>
+                            </div>
+                            <div className="revenue-chart-wrap" aria-hidden="true" style={{ minHeight: 216, display: 'flex', alignItems: 'flex-end', gap: 6, padding: '16px 12px' }}>
+                                {[35, 58, 42, 74, 52, 86, 60, 44, 68, 92, 55, 72].map((h, i) => (
+                                    <span key={i} className="skeleton" style={{ flex: 1, height: `${h}%`, borderRadius: 4 }} />
+                                ))}
+                            </div>
+                        </section>
+
+                        <section className="card padded">
+                            <div className="filter-head">
+                                <div>
+                                    <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
+                                    <span className="skeleton skeleton-line skeleton-sm" />
+                                </div>
+                            </div>
+                            <div className="table-shell">
+                                <table className="table" aria-hidden="true">
+                                    <thead>
+                                        <tr>
+                                            {[0, 1, 2].map((i) => (
+                                                <th key={i}>
+                                                    <span className="skeleton skeleton-line skeleton-sm" style={{ width: '70%' }} />
+                                                </th>
+                                            ))}
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {[0, 1, 2, 3, 4].map((r) => (
+                                            <tr key={r}>
+                                                {[0, 1, 2].map((c) => (
+                                                    <td key={c}>
+                                                        <span className="skeleton skeleton-line" style={{ width: c === 0 ? '85%' : '65%' }} />
+                                                    </td>
+                                                ))}
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </section>
+                    </div>
+
                     <section className="card padded">
                         <div className="filter-head">
                             <div>
                                 <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
                                 <span className="skeleton skeleton-line skeleton-sm" />
                             </div>
+                            <span className="skeleton" style={{ width: 34, height: 34, borderRadius: 8 }} />
                         </div>
                         <div className="table-shell">
                             <table className="table" aria-hidden="true">
@@ -211,7 +261,45 @@ export default function Dashboard() {
                             <span className="skeleton" style={{ width: 34, height: 34 }} />
                         </div>
                     </section>
-                </>
+
+                    <div className="dashboard-grid-2">
+                        {[0, 1].map((panel) => (
+                            <section key={panel} className="card padded">
+                                <div className="filter-head">
+                                    <div>
+                                        <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
+                                        <span className="skeleton skeleton-line skeleton-sm" />
+                                    </div>
+                                    <span className="skeleton" style={{ width: 34, height: 34, borderRadius: 8 }} />
+                                </div>
+                                <div className="table-shell">
+                                    <table className="table" aria-hidden="true">
+                                        <thead>
+                                            <tr>
+                                                {[0, 1, 2].map((i) => (
+                                                    <th key={i}>
+                                                        <span className="skeleton skeleton-line skeleton-sm" style={{ width: '70%' }} />
+                                                    </th>
+                                                ))}
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {[0, 1, 2, 3, 4].map((r) => (
+                                                <tr key={r}>
+                                                    {[0, 1, 2].map((c) => (
+                                                        <td key={c}>
+                                                            <span className="skeleton skeleton-line" style={{ width: c === 0 ? '85%' : '65%' }} />
+                                                        </td>
+                                                    ))}
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </section>
+                        ))}
+                    </div>
+                </div>
             )}
 
             {error && (

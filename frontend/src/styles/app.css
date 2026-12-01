@@ -292,7 +292,7 @@ h1, h2, h3, h4 {
 .btn-lg { padding: 12px 22px; font-size: 15px; }
 
 .input,
-.field input,
+.field input:where(:not([type='checkbox']):not([type='radio'])),
 .field select {
     width: 100%;
     padding: 10px 12px;
@@ -307,7 +307,7 @@ h1, h2, h3, h4 {
 }
 
 /* Normalize: walang browser-default pill/box na itsura */
-.field input:not([type='date']),
+.field input:where(:not([type='date']):not([type='checkbox']):not([type='radio'])),
 .input[type='search'] { appearance: none; }
 
 /* Hide the native number spinner arrows on fields (they look broken/unstyled). */
@@ -374,11 +374,11 @@ select.input.is-ghost { color: var(--placeholder); font-style: italic; }
 }
 
 .input:hover,
-.field input:hover,
+.field input:where(:not([type='checkbox']):not([type='radio'])):hover,
 .field select:hover { border-color: var(--primary-soft-border); }
 
 .input:focus,
-.field input:focus,
+.field input:where(:not([type='checkbox']):not([type='radio'])):focus,
 .field select:focus {
     border-color: var(--primary);
     outline: 3px solid var(--focus-ring);
@@ -1047,6 +1047,69 @@ select.input.is-ghost { color: var(--placeholder); font-style: italic; }
 .pw-meter-label.is-good { color: var(--primary); }
 .pw-meter-label.is-strong { color: var(--success); }
 
+.pw-label-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.pw-gen-link {
+    background: none;
+    border: none;
+    padding: 0;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--primary);
+    cursor: pointer;
+    text-decoration: none;
+    transition: color 0.15s ease;
+}
+
+.pw-gen-link:hover {
+    text-decoration: underline;
+}
+
+.pw-gen-link:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+
+.pw-meter-seg.is-crawling {
+    position: relative;
+    overflow: hidden;
+    background: var(--border-soft);
+}
+
+.pw-meter-seg.is-crawling::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: var(--success);
+    transform: scaleX(0);
+    transform-origin: left center;
+    animation: pw-seg-crawl 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    animation-delay: var(--crawl-delay, 0ms);
+}
+
+.pw-meter-label.is-crawling-label {
+    opacity: 0;
+    animation: pw-label-reveal 180ms ease-out 560ms forwards;
+}
+
+@keyframes pw-seg-crawl {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(1); }
+}
+
+@keyframes pw-label-reveal {
+    from { opacity: 0; transform: translateX(-3px); }
+    to { opacity: 1; transform: translateX(0); }
+}
+
 .pw-rules {
     list-style: none;
     margin: 0;
@@ -1285,19 +1348,45 @@ select.input.is-ghost { color: var(--placeholder); font-style: italic; }
     color: #ffffff;
 }
 
-.gcash-modal {
+.gcash-modal-grid {
+    display: grid;
+    grid-template-columns: 248px minmax(0, 1fr);
+    gap: 22px;
+    align-items: stretch;
+}
+
+.gcash-qr-panel {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 14px;
+    justify-content: center;
+    gap: 10px;
+    padding: 16px;
+    border-radius: 12px;
+    background: var(--bg-soft);
+    border: 1px solid var(--border-soft);
     text-align: center;
 }
 
+.gcash-qr-caption {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.gcash-details-panel {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    min-width: 0;
+}
+
 .gcash-sandbox-pill {
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.03em;
-    padding: 5px 10px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 4px 9px;
     border-radius: 999px;
     background: var(--primary-soft-bg);
     color: var(--primary-soft-text);
@@ -1307,18 +1396,74 @@ select.input.is-ghost { color: var(--placeholder); font-style: italic; }
 .gcash-amount-box {
     display: flex;
     flex-direction: column;
-    align-items: center;
+    align-items: flex-start;
     gap: 2px;
 }
 
 .gcash-amount-box strong {
-    font-size: 24px;
-    line-height: 1.2;
+    font-size: 26px;
+    line-height: 1.15;
     color: var(--text);
 }
 
+.gcash-meta-list {
+    width: 100%;
+    margin: 0;
+    padding: 10px 0;
+    border-top: 1px solid var(--border-soft);
+    border-bottom: 1px solid var(--border-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+.gcash-meta-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13px;
+}
+
+.gcash-meta-row dt {
+    color: var(--muted);
+    flex-shrink: 0;
+}
+
+.gcash-meta-row dd {
+    margin: 0;
+    color: var(--text);
+    font-weight: 500;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.gcash-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    margin-top: auto;
+    padding-top: 4px;
+}
+
+.gcash-actions .btn {
+    height: 40px;
+    min-height: 40px;
+    min-width: 120px;
+    justify-content: center;
+    white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+    .gcash-modal-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
 .gcash-qr-box {
-    padding: 12px;
+    padding: 10px;
     border-radius: 12px;
     background: #ffffff;
     border: 1px solid var(--border);
@@ -1335,7 +1480,6 @@ select.input.is-ghost { color: var(--placeholder); font-style: italic; }
 .gcash-hint {
     margin: 0;
     font-size: 12.5px;
-    max-width: 34ch;
     line-height: 1.45;
 }
 
@@ -2387,10 +2531,12 @@ html.landing-page body {
 .modal-wide { width: min(760px, 100%); }
 
 /* Activity details: narrower popup — the label/value list doesn't need 520px. */
-.modal-activity { width: min(420px, 100%); }
-.modal-detail-wide { width: min(560px, 100%); }
+.modal-activity { width: min(540px, 100%); }
+.modal-detail-wide { width: min(680px, 100%); }
+.modal-gcash-wide { width: min(700px, 100%); }
 .modal-system-settings {
-    width: min(760px, 100%);
+    width: min(840px, 100%);
+    max-height: 94vh;
     padding: 0;
     overflow: hidden;
 }
@@ -2398,7 +2544,8 @@ html.landing-page body {
 .settings-modal {
     display: grid;
     grid-template-columns: 210px minmax(0, 1fr);
-    height: min(600px, 84vh);
+    min-height: 600px;
+    max-height: 94vh;
 }
 
 .settings-nav {
@@ -2471,7 +2618,7 @@ html.landing-page body {
 
 .settings-content {
     position: relative;
-    padding: 24px 26px;
+    padding: 20px 26px;
     overflow-y: auto;
     height: 100%;
     display: flex;
@@ -2488,16 +2635,28 @@ html.landing-page body {
     display: flex;
     flex-direction: column;
     flex: 1 1 auto;
+    gap: 12px;
+}
+
+.settings-pane .account-section {
+    gap: 10px;
+    padding-top: 12px;
+    margin-top: 0;
+}
+
+.settings-pane .pw-rules {
+    flex-direction: column;
+    gap: 4px;
 }
 
 .settings-pane .modal-actions {
     margin-top: auto;
-    padding-top: 16px;
+    padding-top: 12px;
 }
 
 .settings-pane-head {
-    margin-bottom: 18px;
-    padding-bottom: 12px;
+    margin-bottom: 14px;
+    padding-bottom: 10px;
     border-bottom: 1px solid var(--border);
 }
 
@@ -3726,6 +3885,14 @@ html.landing-page body {
 .activity-detail-list.detail-grid-2 .activity-detail-item dt {
     flex: none;
     font-size: 12px;
+    white-space: nowrap;
+}
+
+.activity-detail-list.detail-grid-2 .activity-detail-item:not(.detail-grid-full) dd {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
 }
 
 .activity-detail-list.detail-grid-2 .activity-detail-item.detail-grid-full {
@@ -3736,6 +3903,20 @@ html.landing-page body {
     .activity-detail-list.detail-grid-2 {
         grid-template-columns: minmax(0, 1fr);
     }
+}
+
+/* Row-detail & activity-detail modals: keep status/role/type values as plain text
+   with no pill background (pills belong on first-display table rows only). */
+.activity-detail-list .pill {
+    background: transparent;
+    border: none;
+    padding: 0;
+    border-radius: 0;
+    font-size: inherit;
+    font-weight: 500;
+    color: var(--text);
+    min-height: 0;
+    display: inline;
 }
 
 .activity-detail-item {
