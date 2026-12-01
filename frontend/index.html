@@ -1,16 +1,18 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Smart-Stock — Intelligent Inventory System</title>
     <script>
         // Anti-flash: i-set ang theme bago pa ma-render ang kahit ano.
-        // Light ang default; ang saved preference lang ang naka-override.
+        // Light ang default (naka-set na rin sa <html data-theme="light"> para walang dark flash kahit may strict CSP).
         (function () {
             var saved = null;
             try { saved = localStorage.getItem('smart-stock-theme'); } catch (e) {}
-            document.documentElement.dataset.theme = saved === 'dark' ? 'dark' : 'light';
+            if (saved === 'dark') {
+                document.documentElement.dataset.theme = 'dark';
+            }
         })();
     </script>
 </head>
