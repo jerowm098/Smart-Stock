@@ -54,7 +54,162 @@ function pickRandomCategoryPlaceholder(excludeName = '', existingNames = []) {
     return list[Math.floor(Math.random() * list.length)];
 }
 
-const EMPTY = { name: '', description: '' };
+const EMPTY = {
+    category_choice: '',
+    category_other: '',
+    selected_descriptions: [],
+    description_other_checked: false,
+    description_other: '',
+    custom_description_checked: false,
+    custom_description: '',
+};
+
+const CATEGORY_PRESETS = [
+    {
+        name: 'Hand Tools',
+        descriptions: [
+            'Hammers',
+            'Screwdrivers',
+            'Wrenches',
+            'Pliers',
+            'Measuring tapes',
+            'Hand saws',
+            'Chisels',
+        ],
+    },
+    {
+        name: 'Building Materials',
+        descriptions: [
+            'Cement',
+            'Lumber',
+            'Plywood',
+            'Aggregates',
+            'Hollow blocks',
+            'Steel bars',
+            'Roofing sheets',
+        ],
+    },
+    {
+        name: 'Paints & Coatings',
+        descriptions: [
+            'Latex paints',
+            'Enamel paints',
+            'Primers',
+            'Wood stains',
+            'Paint brushes',
+            'Paint rollers',
+            'Thinners',
+        ],
+    },
+    {
+        name: 'Plumbing',
+        descriptions: [
+            'PVC pipes',
+            'Pipe fittings',
+            'Faucets',
+            'Valves',
+            'Solvent cement',
+            'Teflon tape',
+            'Drainage traps',
+        ],
+    },
+    {
+        name: 'Electrical',
+        descriptions: [
+            'THHN wires',
+            'Conduits',
+            'Switches',
+            'Outlets',
+            'Circuit breakers',
+            'Electrical tape',
+            'Extension cords',
+        ],
+    },
+    {
+        name: 'Fasteners',
+        descriptions: [
+            'Nails',
+            'Screws',
+            'Bolts',
+            'Nuts',
+            'Washers',
+            'Wall anchors',
+            'Rivets',
+        ],
+    },
+    {
+        name: 'Power Tools',
+        descriptions: [
+            'Cordless drills',
+            'Angle grinders',
+            'Circular saws',
+            'Jigsaws',
+            'Sanders',
+            'Planers',
+            'Drill bits',
+        ],
+    },
+    {
+        name: 'Adhesives & Sealants',
+        descriptions: [
+            'Silicone sealants',
+            'Wood glue',
+            'Epoxy',
+            'Contact cement',
+            'Waterproofing',
+            'Masking tape',
+            'Duct tape',
+        ],
+    },
+    {
+        name: 'Safety & PPE',
+        descriptions: [
+            'Hard hats',
+            'Work gloves',
+            'Safety goggles',
+            'Dust masks',
+            'Reflective vests',
+            'Safety boots',
+            'Ear protection',
+        ],
+    },
+    {
+        name: 'Lighting & Fixtures',
+        descriptions: [
+            'LED bulbs',
+            'Tube lights',
+            'Ceiling lights',
+            'Floodlights',
+            'Emergency lights',
+            'Lamp holders',
+            'Ballasts',
+        ],
+    },
+    {
+        name: 'Locks & Security',
+        descriptions: [
+            'Padlocks',
+            'Door knobs',
+            'Deadbolts',
+            'Hinges',
+            'Barrel bolts',
+            'Cabinet locks',
+            'Door closers',
+        ],
+    },
+    {
+        name: 'Garden & Outdoor',
+        descriptions: [
+            'Garden hoses',
+            'Shovels',
+            'Rakes',
+            'Pruning shears',
+            'Wheelbarrows',
+            'Watering cans',
+            'Plant pots',
+        ],
+    },
+];
 const PER_PAGE = 6;
 const ACTIVITY_PER_PAGE = 3;
 
@@ -311,6 +466,44 @@ export default function Categories() {
         }
     }, [categories, catPlaceholder.name]);
 
+    const selectAllDescRef = useRef(null);
+
+    const activePreset = useMemo(
+        () => CATEGORY_PRESETS.find((preset) => preset.name === form.category_choice) ?? null,
+        [form.category_choice],
+    );
+
+    const presetDescriptions = activePreset?.descriptions ?? [];
+    const allDescSelected = presetDescriptions.length > 0
+        && form.selected_descriptions.length === presetDescriptions.length;
+    const someDescSelected = form.selected_descriptions.length > 0
+        && form.selected_descriptions.length < presetDescriptions.length;
+
+    useEffect(() => {
+        if (selectAllDescRef.current) {
+            selectAllDescRef.current.indeterminate = someDescSelected;
+        }
+    }, [someDescSelected]);
+
+    function toggleAllDescriptions() {
+        setForm((current) => ({
+            ...current,
+            selected_descriptions: allDescSelected ? [] : [...presetDescriptions],
+        }));
+    }
+
+    function toggleOneDescription(label) {
+        setForm((current) => {
+            const exists = current.selected_descriptions.includes(label);
+            return {
+                ...current,
+                selected_descriptions: exists
+                    ? current.selected_descriptions.filter((item) => item !== label)
+                    : [...current.selected_descriptions, label],
+            };
+        });
+    }
+
     function closeAddModal() {
         if (saving) return;
         setShowAdd(false);
@@ -322,20 +515,48 @@ export default function Categories() {
     async function handleCreate(event) {
         event.preventDefault();
         if (saving) return;
+
+        const resolvedName = form.category_choice === 'other'
+            ? form.category_other.trim()
+            : form.category_choice.trim();
+
+        if (!resolvedName) {
+            setFormError(
+                form.category_choice === 'other'
+                    ? 'Please enter a category name.'
+                    : 'Please select a category name.',
+            );
+            setFieldErrors([]);
+            return;
+        }
+
+        let resolvedDescription = '';
+        if (form.category_choice === 'other') {
+            resolvedDescription = form.custom_description_checked ? form.custom_description.trim() : '';
+        } else {
+            const parts = [...form.selected_descriptions];
+            if (form.description_other_checked && form.description_other.trim()) {
+                parts.push(form.description_other.trim());
+            }
+            resolvedDescription = parts.length > 0 ? `${parts.join(', ')}.` : '';
+        }
+        if (resolvedDescription.length > 255) {
+            resolvedDescription = resolvedDescription.slice(0, 255).trim();
+        }
+
         setSaving(true);
         setFormError(null);
         setFieldErrors([]);
 
         try {
             const response = await post('/api/categories', {
-                name: form.name,
-                description: form.description || null,
+                name: resolvedName,
+                description: resolvedDescription || null,
             });
-            const createdName = form.name;
             setToast(response?.message ?? 'Category added successfully.');
             setForm(EMPTY);
             setShowAdd(false);
-            rotateCatPlaceholder(catPlaceholder.name, [createdName]);
+            rotateCatPlaceholder(catPlaceholder.name, [resolvedName]);
             notifyConnectedNav('categoryAdded', 1);
             await refresh();
         } catch (err) {
@@ -498,6 +719,37 @@ export default function Categories() {
                                     ))}
                                 </tbody>
                             </table>
+                        </div>
+                        <div className="pagination" aria-hidden="true">
+                            <span className="skeleton" style={{ width: 34, height: 34 }} />
+                            <span className="skeleton" style={{ width: 20, height: 12 }} />
+                            <span className="skeleton" style={{ width: 34, height: 34 }} />
+                        </div>
+                    </section>
+
+                    {/* Recent Activity skeleton */}
+                    <section className="card padded recent-activity">
+                        <div className="filter-head">
+                            <div>
+                                <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
+                                <span className="skeleton skeleton-line skeleton-sm" />
+                            </div>
+                        </div>
+                        <div className="activity-shell">
+                            <ul className="activity-list">
+                                {[0, 1, 2].map((i) => (
+                                    <li key={i}>
+                                        <div className="activity-row" aria-hidden="true">
+                                            <span className="skeleton" style={{ width: 32, height: 32, borderRadius: 9, flexShrink: 0 }} />
+                                            <div className="activity-body">
+                                                <span className="skeleton skeleton-line" style={{ width: '55%', marginBottom: 8 }} />
+                                                <span className="skeleton skeleton-line skeleton-sm" style={{ width: '35%' }} />
+                                            </div>
+                                            <span className="skeleton skeleton-line" style={{ width: 90, height: 10, flexShrink: 0 }} />
+                                        </div>
+                                    </li>
+                                ))}
+                            </ul>
                         </div>
                     </section>
                 </div>
@@ -855,40 +1107,272 @@ export default function Categories() {
                 <Modal
                     title="Add category"
                     titleIcon={MODAL_INFO_ICON}
-                    className="modal-user-form"
                     loading={saving}
                     onClose={closeAddModal}
                 >
-                    <form className="form" onSubmit={handleCreate}>
-                        <label className="field">
+                    <form className="form" onSubmit={handleCreate} noValidate>
+                        <div className="field">
                             <span className="field-label">
                                 Category name
-                                <InfoTip text="Unique hardware category name, e.g. Power Tools or Plumbing." />
+                                <InfoTip text="Choose a hardware category from the list, or select 'Other…' to specify a custom category." />
                                 <span className="text-danger">*</span>
                             </span>
-                            <input
-                                type="text"
-                                required
-                                maxLength={100}
-                                placeholder={catPlaceholder.name}
-                                value={form.name}
-                                onChange={(e) => setForm((c) => ({ ...c, name: e.target.value }))}
-                                autoFocus
-                            />
-                        </label>
-                        <label className="field">
+                            {form.category_choice === 'other' ? (
+                                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                    <input
+                                        type="text"
+                                        className="input"
+                                        style={{ paddingRight: 36 }}
+                                        maxLength={100}
+                                        placeholder={catPlaceholder.name || 'Specify category…'}
+                                        autoFocus
+                                        disabled={saving}
+                                        value={form.category_other}
+                                        onChange={(e) => {
+                                            setForm((c) => ({ ...c, category_other: e.target.value }));
+                                            setFormError(null);
+                                        }}
+                                    />
+                                    <button
+                                        type="button"
+                                        disabled={saving}
+                                        onClick={() => {
+                                            setForm((c) => ({
+                                                ...c,
+                                                category_choice: '',
+                                                category_other: '',
+                                                selected_descriptions: [],
+                                                description_other_checked: false,
+                                                description_other: '',
+                                                custom_description_checked: false,
+                                                custom_description: '',
+                                            }));
+                                            setFormError(null);
+                                        }}
+                                        title="Back to category list"
+                                        aria-label="Back to category list"
+                                        style={{
+                                            position: 'absolute',
+                                            right: 4,
+                                            top: '50%',
+                                            transform: 'translateY(-50%)',
+                                            width: 28,
+                                            height: 28,
+                                            border: 'none',
+                                            background: 'transparent',
+                                            color: 'var(--muted)',
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            borderRadius: 6,
+                                        }}
+                                    >
+                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                            <polyline points="6 9 12 15 18 9" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            ) : (
+                                <select
+                                    className="input"
+                                    disabled={saving}
+                                    value={form.category_choice}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        setForm((c) => ({
+                                            ...c,
+                                            category_choice: val,
+                                            category_other: '',
+                                            selected_descriptions: [],
+                                            description_other_checked: false,
+                                            description_other: '',
+                                        }));
+                                        setFormError(null);
+                                    }}
+                                >
+                                    <option value="" disabled hidden>Select category</option>
+                                    {CATEGORY_PRESETS.map((preset) => (
+                                        <option key={preset.name} value={preset.name}>
+                                            {preset.name}
+                                        </option>
+                                    ))}
+                                    <option value="other">Other…</option>
+                                </select>
+                            )}
+                        </div>
+
+                        {(form.category_choice === 'other' || activePreset) && (
+                        <div className="field">
                             <span className="field-label">
                                 Description
                                 <InfoTip text="Optional short note describing the items in this category." />
                             </span>
-                            <input
-                                type="text"
-                                maxLength={255}
-                                placeholder={catPlaceholder.description}
-                                value={form.description}
-                                onChange={(e) => setForm((c) => ({ ...c, description: e.target.value }))}
-                            />
-                        </label>
+
+                            {form.category_choice === 'other' ? (
+                                <div className="table-shell sample-preview-shell">
+                                    <div className="table-wrap">
+                                        <table className="table sample-preview-table">
+                                            <tbody>
+                                                <tr
+                                                    className={`row-clickable${form.custom_description_checked ? ' is-selected' : ''}`}
+                                                    onClick={() => {
+                                                        if (!saving) {
+                                                            setForm((c) => ({
+                                                                ...c,
+                                                                custom_description_checked: !c.custom_description_checked,
+                                                            }));
+                                                        }
+                                                    }}
+                                                >
+                                                    <td
+                                                        className="sample-check-col"
+                                                        onClick={(e) => e.stopPropagation()}
+                                                    >
+                                                        <input
+                                                            type="checkbox"
+                                                            className="sample-checkbox"
+                                                            checked={form.custom_description_checked}
+                                                            disabled={saving}
+                                                            aria-label="Enable custom description"
+                                                            onChange={(e) => setForm((c) => ({
+                                                                ...c,
+                                                                custom_description_checked: e.target.checked,
+                                                            }))}
+                                                        />
+                                                    </td>
+                                                    <td>
+                                                        <input
+                                                            type="text"
+                                                            className="choice-item-input"
+                                                            style={{ width: '100%' }}
+                                                            maxLength={255}
+                                                            disabled={saving || !form.custom_description_checked}
+                                                            placeholder={catPlaceholder.description || 'Describe the items in this category…'}
+                                                            value={form.custom_description}
+                                                            onClick={(e) => {
+                                                                if (form.custom_description_checked) e.stopPropagation();
+                                                            }}
+                                                            onChange={(e) => setForm((c) => ({
+                                                                ...c,
+                                                                custom_description_checked: true,
+                                                                custom_description: e.target.value,
+                                                            }))}
+                                                        />
+                                                    </td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            ) : (
+                                <>
+                                    <div className="sample-select-toolbar">
+                                        <label className="sample-select-all">
+                                            <input
+                                                ref={selectAllDescRef}
+                                                type="checkbox"
+                                                className="sample-checkbox"
+                                                checked={allDescSelected}
+                                                disabled={saving}
+                                                onChange={toggleAllDescriptions}
+                                            />
+                                            <span>Select all ({presetDescriptions.length})</span>
+                                        </label>
+                                        <span className="muted sample-select-count">
+                                            {form.selected_descriptions.length} of {presetDescriptions.length} selected
+                                        </span>
+                                    </div>
+
+                                    <div className="table-shell sample-preview-shell" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                                        <div className="table-wrap">
+                                            <table className="table sample-preview-table">
+                                                <tbody>
+                                                    {presetDescriptions.map((item) => {
+                                                        const checked = form.selected_descriptions.includes(item);
+                                                        return (
+                                                            <tr
+                                                                key={item}
+                                                                className={`row-clickable${checked ? ' is-selected' : ''}`}
+                                                                onClick={() => {
+                                                                    if (!saving) toggleOneDescription(item);
+                                                                }}
+                                                            >
+                                                                <td
+                                                                    className="sample-check-col"
+                                                                    onClick={(e) => e.stopPropagation()}
+                                                                >
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        className="sample-checkbox"
+                                                                        checked={checked}
+                                                                        disabled={saving}
+                                                                        aria-label={`Select ${item}`}
+                                                                        onChange={() => toggleOneDescription(item)}
+                                                                    />
+                                                                </td>
+                                                                <td>{item}</td>
+                                                            </tr>
+                                                        );
+                                                    })}
+                                                    <tr
+                                                        className={`row-clickable${form.description_other_checked ? ' is-selected' : ''}`}
+                                                        onClick={() => {
+                                                            if (!saving) {
+                                                                setForm((c) => ({
+                                                                    ...c,
+                                                                    description_other_checked: !c.description_other_checked,
+                                                                }));
+                                                            }
+                                                        }}
+                                                    >
+                                                        <td
+                                                            className="sample-check-col"
+                                                            onClick={(e) => e.stopPropagation()}
+                                                        >
+                                                            <input
+                                                                type="checkbox"
+                                                                className="sample-checkbox"
+                                                                checked={form.description_other_checked}
+                                                                disabled={saving}
+                                                                aria-label="Other description"
+                                                                onChange={(e) => setForm((c) => ({
+                                                                    ...c,
+                                                                    description_other_checked: e.target.checked,
+                                                                }))}
+                                                            />
+                                                        </td>
+                                                        <td>
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                                                <span>Other:</span>
+                                                                <input
+                                                                    type="text"
+                                                                    className="choice-item-input"
+                                                                    style={{ flex: 1 }}
+                                                                    maxLength={120}
+                                                                    disabled={saving || !form.description_other_checked}
+                                                                    placeholder="Please specify…"
+                                                                    value={form.description_other}
+                                                                    onClick={(e) => {
+                                                                        if (form.description_other_checked) e.stopPropagation();
+                                                                    }}
+                                                                    onChange={(e) => setForm((c) => ({
+                                                                        ...c,
+                                                                        description_other_checked: true,
+                                                                        description_other: e.target.value,
+                                                                    }))}
+                                                                />
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                </>
+                            )}
+                        </div>
+                        )}
 
                         {formError && (
                             <div className="alert alert-error" role="alert">
