@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import NotificationBell from '../components/NotificationBell.jsx';
+import MessageDialog from '../components/MessageDialog.jsx';
 import ThemeToggle from '../components/ThemeToggle.jsx';
 import UserMenu from '../components/UserMenu.jsx';
 import { useAuth } from '../auth/AuthContext.jsx';
+import { homeFor } from '../lib/api.js';
 import { clearNavBadge, readNavBadges, subscribeNavBadges } from '../lib/navBadges.js';
 
 /**
@@ -80,7 +82,19 @@ const CASHIER_NAV = [
     {
         label: 'Management',
         items: [
-            { to: '/pos', label: 'Point of Sale', icon: 'cart' },
+            { to: '/pos', label: 'POS Checkout', icon: 'cart' },
+        ],
+    },
+    {
+        label: 'Records',
+        items: [
+            { to: '/pos/transactions', label: 'Transactions', icon: 'receipt' },
+        ],
+    },
+    {
+        label: 'Reports',
+        items: [
+            { to: '/pos/audit-logs', label: 'Audit Logs', icon: 'report' },
         ],
     },
 ];
@@ -109,7 +123,13 @@ function Icon({ name }) {
 }
 
 export default function AppLayout() {
-    const { user } = useAuth();
+    const {
+        user,
+        signedOutElsewhere,
+        accountSwitchedElsewhere,
+        acknowledgeSignedOutElsewhere,
+        continueSignedInElsewhere,
+    } = useAuth();
     const location = useLocation();
     const navigate = useNavigate();
     const [menuOpen, setMenuOpen] = useState(false);
@@ -134,7 +154,9 @@ export default function AppLayout() {
 
     const nav = user?.role === 'admin' ? ADMIN_NAV : CASHIER_NAV;
     const navItems = nav.flatMap((section) => section.items);
-    const current = navItems.find((item) => location.pathname.startsWith(item.to));
+    const current = [...navItems]
+        .sort((a, b) => b.to.length - a.to.length)
+        .find((item) => location.pathname === item.to || location.pathname.startsWith(`${item.to}/`));
     const title = current?.label ?? 'Smart-Stock';
     const stockInDrilldown =
         user?.role === 'admin' && Boolean(location.state?.fromStockIn)
@@ -171,13 +193,22 @@ export default function AppLayout() {
             {menuOpen && <button type="button" className="sidebar-backdrop" aria-label="Close menu" onClick={() => setMenuOpen(false)} />}
 
             <aside className={`sidebar${menuOpen ? ' is-open' : ''}`}>
-                <div className="brand">
+                <a
+                    href={user?.role === 'admin' ? '/dashboard' : '/pos'}
+                    className="brand"
+                    style={{ cursor: 'pointer', textDecoration: 'none', color: 'inherit' }}
+                    onClick={(event) => {
+                        if (!event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                            event.preventDefault();
+                        }
+                    }}
+                >
                     <span className="brand-mark">SS</span>
                     <span className="brand-text">
                         <strong>Smart-Stock</strong>
                         <small>Intelligent Inventory</small>
                     </span>
-                </div>
+                </a>
 
                 <div className="role-chip">{user?.role === 'admin' ? 'Store Administrator' : 'Cashier'}</div>
 
@@ -218,6 +249,7 @@ export default function AppLayout() {
                                     <NavLink
                                         key={item.to}
                                         to={item.to}
+                                        end={item.to === '/pos'}
                                         className={({ isActive }) => `nav-link${isActive ? ' is-active' : ''}`}
                                     >
                                         <Icon name={item.icon} />
@@ -258,7 +290,7 @@ export default function AppLayout() {
                     <nav className="topbar-breadcrumb" aria-label="Breadcrumb">
                         <ol className="topbar-breadcrumb-list">
                             <li className="topbar-breadcrumb-item">
-                                <Link to="/dashboard">Dashboard</Link>
+                                <Link to={user?.role === 'admin' ? '/dashboard' : '/pos'}>Dashboard</Link>
                             </li>
                             <li className="topbar-breadcrumb-item">
                                 <span className="topbar-breadcrumb-separator">/</span>
@@ -285,6 +317,32 @@ export default function AppLayout() {
                     </main>
                 </div>
             </div>
+
+            {signedOutElsewhere && (
+                <MessageDialog
+                    tone="warning"
+                    title="You've been signed out"
+                    description="Your account was signed out in another tab or session. Please sign in again to continue."
+                    closeLabel="Sign in again"
+                    onClose={() => {
+                        acknowledgeSignedOutElsewhere();
+                        navigate('/login', { replace: true });
+                    }}
+                />
+            )}
+
+            {accountSwitchedElsewhere && !signedOutElsewhere && (
+                <MessageDialog
+                    tone="info"
+                    title="Session changed in another tab"
+                    description={`You are now signed in as ${accountSwitchedElsewhere.name || accountSwitchedElsewhere.username} (${accountSwitchedElsewhere.role === 'admin' ? 'Admin' : 'Cashier'}) in another tab. Continue to switch this tab to the active session.`}
+                    closeLabel={accountSwitchedElsewhere.role === 'admin' ? 'Continue to dashboard' : 'Continue to POS Checkout'}
+                    onClose={() => {
+                        const activeUser = continueSignedInElsewhere();
+                        navigate(homeFor(activeUser), { replace: true });
+                    }}
+                />
+            )}
         </div>
     );
 }

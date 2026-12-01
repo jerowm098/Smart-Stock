@@ -47,6 +47,8 @@ export default function App() {
 
                         <Route element={<RequireRole role="cashier" />}>
                             <Route path="/pos" element={<Pos />} />
+                            <Route path="/pos/transactions" element={<Transactions scope="cashier" />} />
+                            <Route path="/pos/audit-logs" element={<AuditLogs scope="cashier" />} />
                         </Route>
                     </Route>
                 </Route>
