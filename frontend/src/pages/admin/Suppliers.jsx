@@ -52,7 +52,26 @@ function pickRandomSupplierPlaceholder(excludeName = '', existingNames = []) {
     return list[Math.floor(Math.random() * list.length)];
 }
 
-const EMPTY = { name: '', contact_person: '', phone: '', email: '' };
+const EMPTY = {
+    supplier_choice: '',
+    supplier_other: '',
+    email: '',
+    contact_person: '',
+    phone: '',
+};
+
+const SUPPLIER_PRESETS = [
+    { name: 'Metro Hardware Trading', email: 'sales@metrohardware.ph', contact_person: 'Ramon Reyes', phone: '0917-555-0101' },
+    { name: 'BuildRight Supply Corp.', email: 'orders@buildright.ph', contact_person: 'Elena Cruz', phone: '0918-555-0102' },
+    { name: 'PrimeCoat & Electrical Co.', email: 'dispatch@primecoat.ph', contact_person: 'Marco Santos', phone: '0919-555-0103' },
+    { name: 'FlowLine Plumbing Depot', email: 'supply@flowline.ph', contact_person: 'Liza Mendoza', phone: '0920-555-0104' },
+    { name: 'VoltEdge Electrical Supplies', email: 'sales@voltedge.ph', contact_person: 'Carlos Villanueva', phone: '0921-555-0105' },
+    { name: 'SteelGrip Fasteners Inc.', email: 'orders@steelgrip.ph', contact_person: 'Grace Bautista', phone: '0922-555-0106' },
+    { name: 'Apex Power Tools Distribution', email: 'support@apexpowertools.ph', contact_person: 'Dennis Aquino', phone: '0923-555-0107' },
+    { name: 'Pacific Paint & Coatings Co.', email: 'orders@pacificpaint.ph', contact_person: 'Maria Santos', phone: '0918-445-8821' },
+    { name: 'Luzon Electrical Distributors', email: 'inquiry@luzonelectric.ph', contact_person: 'Carlo Mendoza', phone: '0919-772-3104' },
+    { name: 'SolidBuild Lumber & Steel', email: 'sales@solidbuild.ph', contact_person: 'Paolo Navarro', phone: '0917-820-4412' },
+];
 const PER_PAGE = 6;
 
 // Column → row-field accessors for the client-side table sort.
@@ -132,7 +151,7 @@ function activityChanges(item) {
             lines.push('Status Active');
             break;
         case 'supplier_removed':
-            lines.push('Status Active → Removed');
+            lines.push('Status Active to Removed');
             lines.push('Hidden from the Supplier List and Stock-In');
             break;
         default:
@@ -359,23 +378,37 @@ export default function Suppliers() {
     async function handleSave(event) {
         event.preventDefault();
         if (saving) return;
+
+        const resolvedName = form.supplier_choice === 'other'
+            ? form.supplier_other.trim()
+            : form.supplier_choice.trim();
+
+        if (!resolvedName) {
+            setFormError(
+                form.supplier_choice === 'other'
+                    ? 'Please enter a supplier name.'
+                    : 'Please select a supplier name.',
+            );
+            setFieldErrors([]);
+            return;
+        }
+
         setSaving(true);
         setFormError(null);
         setFieldErrors([]);
 
         try {
             const response = await post('/api/suppliers', {
-                ...form,
-                contact_person: form.contact_person || null,
-                phone: form.phone || null,
-                email: form.email || null,
+                name: resolvedName,
+                contact_person: form.contact_person.trim() || null,
+                phone: form.phone.trim() || null,
+                email: form.email.trim() || null,
             });
 
-            const createdName = form.name;
             setToast(response.message ?? 'Supplier added successfully.');
             setForm(EMPTY);
             setShowAdd(false);
-            rotateSupPlaceholder(supPlaceholder.name, [createdName]);
+            rotateSupPlaceholder(supPlaceholder.name, [resolvedName]);
             notifyConnectedNav('supplierAdded', 1);
             await refresh();
         } catch (err) {
@@ -568,6 +601,32 @@ export default function Suppliers() {
                             <span className="skeleton" style={{ width: 34, height: 34 }} />
                             <span className="skeleton" style={{ width: 20, height: 12 }} />
                             <span className="skeleton" style={{ width: 34, height: 34 }} />
+                        </div>
+                    </section>
+
+                    {/* Recent Activity skeleton */}
+                    <section className="card padded recent-activity">
+                        <div className="filter-head">
+                            <div>
+                                <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
+                                <span className="skeleton skeleton-line skeleton-sm" />
+                            </div>
+                        </div>
+                        <div className="activity-shell">
+                            <ul className="activity-list">
+                                {[0, 1, 2].map((i) => (
+                                    <li key={i}>
+                                        <div className="activity-row" aria-hidden="true">
+                                            <span className="skeleton" style={{ width: 32, height: 32, borderRadius: 9, flexShrink: 0 }} />
+                                            <div className="activity-body">
+                                                <span className="skeleton skeleton-line" style={{ width: '55%', marginBottom: 8 }} />
+                                                <span className="skeleton skeleton-line skeleton-sm" style={{ width: '35%' }} />
+                                            </div>
+                                            <span className="skeleton skeleton-line" style={{ width: 90, height: 10, flexShrink: 0 }} />
+                                        </div>
+                                    </li>
+                                ))}
+                            </ul>
                         </div>
                     </section>
                 </div>
@@ -944,100 +1003,161 @@ export default function Suppliers() {
                 <Modal
                     title="Add supplier"
                     titleIcon={MODAL_INFO_ICON}
-                    className="modal-supplier-create"
                     noClose
                     loading={saving}
                     onClose={closeAddModal}
                 >
-                    <form className="form" onSubmit={handleSave}>
-                        <label className="field field-supplier-wide">
+                    <form className="form" onSubmit={handleSave} noValidate>
+                        <div className="field">
                             <span className="field-label">
                                 Supplier name
-                                <InfoTip text="Official business or distributor name shown in Stock-In." />
+                                <InfoTip text="Choose a hardware supplier from the list, or select 'Other…' to specify a custom supplier." />
                                 <span className="text-danger">*</span>
                             </span>
-                            <div className="input-prefix-wrap has-icon">
-                                <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <path d="M3 21h18" />
-                                        <path d="M5 21V7l8-4v18" />
-                                        <path d="M19 21V11l-6-4" />
-                                        <path d="M9 9v.01M9 12v.01M9 15v.01M9 18v.01" />
-                                    </svg>
+                            {form.supplier_choice === 'other' ? (
+                                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                    <input
+                                        type="text"
+                                        className="input"
+                                        style={{ paddingRight: 36 }}
+                                        maxLength={255}
+                                        placeholder={supPlaceholder.name || 'Specify supplier…'}
+                                        autoFocus
+                                        disabled={saving}
+                                        value={form.supplier_other}
+                                        onChange={(e) => {
+                                            setForm((c) => ({ ...c, supplier_other: e.target.value }));
+                                            setFormError(null);
+                                        }}
+                                    />
+                                    <button
+                                        type="button"
+                                        disabled={saving}
+                                        onClick={() => {
+                                            setForm(EMPTY);
+                                            setFormError(null);
+                                        }}
+                                        title="Back to supplier list"
+                                        aria-label="Back to supplier list"
+                                        style={{
+                                            position: 'absolute',
+                                            right: 4,
+                                            top: '50%',
+                                            transform: 'translateY(-50%)',
+                                            width: 28,
+                                            height: 28,
+                                            border: 'none',
+                                            background: 'transparent',
+                                            color: 'var(--muted)',
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            borderRadius: 6,
+                                        }}
+                                    >
+                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                            <polyline points="6 9 12 15 18 9" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            ) : (
+                                <select
+                                    className="input"
+                                    disabled={saving}
+                                    value={form.supplier_choice}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        const preset = SUPPLIER_PRESETS.find((item) => item.name === val);
+                                        setForm({
+                                            supplier_choice: val,
+                                            supplier_other: '',
+                                            email: preset?.email ?? '',
+                                            contact_person: preset?.contact_person ?? '',
+                                            phone: preset?.phone ?? '',
+                                        });
+                                        setFormError(null);
+                                    }}
+                                >
+                                    <option value="" disabled hidden>Select supplier</option>
+                                    {SUPPLIER_PRESETS.map((preset) => (
+                                        <option key={preset.name} value={preset.name}>
+                                            {preset.name}
+                                        </option>
+                                    ))}
+                                    <option value="other">Other…</option>
+                                </select>
+                            )}
+                        </div>
+
+                        {form.supplier_choice !== '' && (
+                            <div className="field">
+                                <span className="field-label">
+                                    Contact details
+                                    <InfoTip text="Auto-filled for directory suppliers and editable anytime. Enter custom details when adding a new supplier." />
                                 </span>
-                                <input
-                                    type="text"
-                                    required
-                                    maxLength={255}
-                                    placeholder={supPlaceholder.name}
-                                    value={form.name}
-                                    onChange={setField('name')}
-                                    autoFocus
-                                />
+
+                                <div className="table-shell sample-preview-shell">
+                                    <div className="table-wrap">
+                                        <table className="table sample-preview-table">
+                                            <tbody>
+                                                <tr>
+                                                    <td>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                                            <span className="muted" style={{ minWidth: 104, fontSize: 12.5, flexShrink: 0 }}>Email</span>
+                                                            <input
+                                                                type="email"
+                                                                className="choice-item-input"
+                                                                style={{ flex: 1 }}
+                                                                maxLength={255}
+                                                                disabled={saving}
+                                                                placeholder={supPlaceholder.email}
+                                                                value={form.email}
+                                                                onChange={setField('email')}
+                                                            />
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                                <tr>
+                                                    <td>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                                            <span className="muted" style={{ minWidth: 104, fontSize: 12.5, flexShrink: 0 }}>Contact person</span>
+                                                            <input
+                                                                type="text"
+                                                                className="choice-item-input"
+                                                                style={{ flex: 1 }}
+                                                                maxLength={255}
+                                                                disabled={saving}
+                                                                placeholder={supPlaceholder.contact_person}
+                                                                value={form.contact_person}
+                                                                onChange={setField('contact_person')}
+                                                            />
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                                <tr>
+                                                    <td>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                                            <span className="muted" style={{ minWidth: 104, fontSize: 12.5, flexShrink: 0 }}>Phone</span>
+                                                            <input
+                                                                type="text"
+                                                                className="choice-item-input"
+                                                                style={{ flex: 1 }}
+                                                                maxLength={50}
+                                                                disabled={saving}
+                                                                placeholder={supPlaceholder.phone}
+                                                                value={form.phone}
+                                                                onChange={setField('phone')}
+                                                            />
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
                             </div>
-                        </label>
-                        <label className="field field-supplier-wide">
-                            <span className="field-label">
-                                Email
-                                <InfoTip text="Optional email address for purchase orders or receipts." />
-                            </span>
-                            <div className="input-prefix-wrap has-icon">
-                                <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <rect x="2" y="4" width="20" height="16" rx="2" />
-                                        <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                                    </svg>
-                                </span>
-                                <input
-                                    type="email"
-                                    maxLength={255}
-                                    placeholder={supPlaceholder.email}
-                                    value={form.email}
-                                    onChange={setField('email')}
-                                />
-                            </div>
-                        </label>
-                        <label className="field field-supplier-narrow">
-                            <span className="field-label">
-                                Contact person
-                                <InfoTip text="Primary sales representative or delivery coordinator." />
-                            </span>
-                            <div className="input-prefix-wrap has-icon">
-                                <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <circle cx="12" cy="8" r="4" />
-                                        <path d="M4 21a8 8 0 0 1 16 0" />
-                                    </svg>
-                                </span>
-                                <input
-                                    type="text"
-                                    maxLength={255}
-                                    placeholder={supPlaceholder.contact_person}
-                                    value={form.contact_person}
-                                    onChange={setField('contact_person')}
-                                />
-                            </div>
-                        </label>
-                        <label className="field field-supplier-narrow">
-                            <span className="field-label">
-                                Phone
-                                <InfoTip text="Mobile or landline number for order follow-ups." />
-                            </span>
-                            <div className="input-prefix-wrap has-icon">
-                                <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
-                                    </svg>
-                                </span>
-                                <input
-                                    type="text"
-                                    maxLength={50}
-                                    placeholder={supPlaceholder.phone}
-                                    value={form.phone}
-                                    onChange={setField('phone')}
-                                />
-                            </div>
-                        </label>
+                        )}
 
                         {formError && (
                             <div className="alert alert-error" role="alert">
