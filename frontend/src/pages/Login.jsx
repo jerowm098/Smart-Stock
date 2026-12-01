@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
+import MessageDialog from '../components/MessageDialog.jsx';
 import ThemeToggle from '../components/ThemeToggle.jsx';
 import { homeFor } from '../lib/api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 
 export default function Login() {
-    const { user, login } = useAuth();
+    const { user, login, signedInElsewhere, continueSignedInElsewhere } = useAuth();
     const navigate = useNavigate();
 
     const [username, setUsername] = useState('');
@@ -141,6 +142,19 @@ export default function Login() {
                     </p>
                 </main>
             </div>
+
+            {signedInElsewhere && (
+                <MessageDialog
+                    tone="info"
+                    title="Already signed in"
+                    description={`You are already signed in as ${signedInElsewhere.name || signedInElsewhere.username} (${signedInElsewhere.role === 'admin' ? 'Admin' : 'Cashier'}) in another tab. Continue to your workspace instead of signing in again.`}
+                    closeLabel={signedInElsewhere.role === 'admin' ? 'Continue to dashboard' : 'Continue to POS Checkout'}
+                    onClose={() => {
+                        const activeUser = continueSignedInElsewhere();
+                        navigate(homeFor(activeUser), { replace: true });
+                    }}
+                />
+            )}
         </div>
     );
 }
