@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\OrderSuggestion;
 use App\Models\Product;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -65,6 +66,7 @@ class ForecastingService
         $soldMap = DB::table('sale_items')
             ->join('sales', 'sale_items.sale_id', '=', 'sales.id')
             ->where('sales.created_at', '>=', $windowStart)
+            ->whereNull('sales.refunded_at')
             ->groupBy('sale_items.product_id')
             ->select('sale_items.product_id', DB::raw('SUM(sale_items.quantity) as total_qty'))
             ->pluck('total_qty', 'product_id');
@@ -74,10 +76,20 @@ class ForecastingService
         $historyDaysMap = DB::table('sale_items')
             ->join('sales', 'sale_items.sale_id', '=', 'sales.id')
             ->where('sales.created_at', '>=', $windowStart)
+            ->whereNull('sales.refunded_at')
             ->where('sales.created_at', '>=', $now->copy()->subDays(self::MIN_HISTORY_DAYS - 1)->startOfDay())
             ->groupBy('sale_items.product_id')
             ->select('sale_items.product_id', DB::raw('COUNT(DISTINCT DATE(sales.created_at)) as days'))
             ->pluck('days', 'product_id');
+
+        // Latest positive stock-in per product, used to detect a new restock cycle
+        // after an Admin marked a previous suggestion as ordered or dismissed.
+        $latestStockInMap = DB::table('stock_ins')
+            ->where('quantity_received', '>', 0)
+            ->whereNotNull('product_id')
+            ->groupBy('product_id')
+            ->select('product_id', DB::raw('MAX(created_at) as latest_at'))
+            ->pluck('latest_at', 'product_id');
 
         $products = Product::where('is_active', true)->orderBy('name')->get();
         $stats['active_products'] = $products->count();
@@ -107,12 +119,37 @@ class ForecastingService
             // BRD: "If Current Stock <= Reorder Point -> Add to Suggestions List."
             $isFlagged = $current <= $reorderPoint;
 
-            $existing = OrderSuggestion::where('product_id', $product->id)->first();
+            $existing = OrderSuggestion::where('product_id', $product->id)
+                ->latest('id')
+                ->first();
 
-            // Preserve an Admin decision; only refresh still-active rows.
-            if ($existing && $existing->status !== 'active') {
-                $stats['preserved']++;
-                continue;
+            // Preserve Admin decisions during the same cycle, but allow a brand-new
+            // active row on the next cycle (ordered after a new Stock In; dismissed
+            // after a new Stock In OR when stock drops further under Rule B).
+            if ($existing && $existing->status !== OrderSuggestion::STATUS_ACTIVE) {
+                $cutoff = $existing->actioned_at ?? $existing->updated_at ?? $existing->created_at;
+                $latestStockInRaw = $latestStockInMap[$product->id] ?? null;
+                $hasNewStockIn = $latestStockInRaw !== null
+                    && ($cutoff === null || Carbon::parse($latestStockInRaw)->gt($cutoff));
+
+                $shouldStartNewCycle = false;
+
+                if ($isFlagged) {
+                    if ($existing->status === OrderSuggestion::STATUS_ORDERED) {
+                        $shouldStartNewCycle = $hasNewStockIn;
+                    } elseif ($existing->status === OrderSuggestion::STATUS_DISMISSED) {
+                        $stockWorsened = $current < (int) $existing->current_stock;
+                        $shouldStartNewCycle = $hasNewStockIn || $stockWorsened;
+                    }
+                }
+
+                if (! $shouldStartNewCycle) {
+                    $stats['preserved']++;
+                    continue;
+                }
+
+                // Keep the previous ordered/dismissed row intact in history and insert a new active row.
+                $existing = null;
             }
 
             if (! $isFlagged) {

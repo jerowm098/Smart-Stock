@@ -5,7 +5,6 @@ import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
 import DevOnly from '../../components/DevOnly.jsx';
-import Tooltip from '../../components/Tooltip.jsx';
 import Alert, { Toast } from '../../components/Feedback.jsx';
 import { exportFile, del, get, post, validationMessages } from '../../lib/api.js';
 import { formatPeso } from '../../lib/format.js';
@@ -148,6 +147,7 @@ export default function OrderSuggestions() {
     const [sortDir, setSortDir] = useState(null);
     const [page, setPage] = useState(1);
     const [viewingSuggestion, setViewingSuggestion] = useState(null);
+    const [actionConfirm, setActionConfirm] = useState(null);
 
     // Recent Activity
     const [activity, setActivity] = useState([]);
@@ -398,11 +398,15 @@ export default function OrderSuggestions() {
             const response = await post(`/api/dashboard/order-suggestions/${suggestion.id}/${action}`);
             setMessage(response.message);
             notifyConnectedNav('suggestionAdded', -1);
+            if (action === 'ordered') {
+                notifyConnectedNav('suggestionOrdered', 1);
+            }
             await refresh();
         } catch (err) {
             setError(validationMessages(err)[0] ?? err.message);
         } finally {
             setBusyId(null);
+            setActionConfirm(null);
         }
     }
 
@@ -940,28 +944,22 @@ export default function OrderSuggestions() {
                                                         className="actions-cell"
                                                         onClick={(e) => e.stopPropagation()}
                                                     >
-                                                        <Tooltip
-                                                            label="Ordered"
-                                                            className="btn btn-ghost btn-sm btn-success-text action-icon-btn"
+                                                        <button
+                                                            type="button"
+                                                            className="btn btn-primary btn-sm"
                                                             disabled={busyId === suggestion.id}
-                                                            onClick={() => act(suggestion, 'ordered')}
+                                                            onClick={() => setActionConfirm({ suggestion, action: 'ordered' })}
                                                         >
-                                                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                                <circle cx="12" cy="12" r="9" />
-                                                                <path d="m8.5 12 2.5 2.5 4.5-5" />
-                                                            </svg>
-                                                        </Tooltip>
-                                                        <Tooltip
-                                                            label="Dismiss"
-                                                            className="btn btn-ghost btn-sm btn-danger-text action-icon-btn"
+                                                            Ordered
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            className="btn btn-danger btn-sm"
                                                             disabled={busyId === suggestion.id}
-                                                            onClick={() => act(suggestion, 'dismiss')}
+                                                            onClick={() => setActionConfirm({ suggestion, action: 'dismiss' })}
                                                         >
-                                                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                                <circle cx="12" cy="12" r="9" />
-                                                                <path d="m15 9-6 6M9 9l6 6" />
-                                                            </svg>
-                                                        </Tooltip>
+                                                            Dismiss
+                                                        </button>
                                                     </td>
                                                 )}
                                             </tr>
@@ -1474,6 +1472,23 @@ export default function OrderSuggestions() {
                 title={emptyNotice.title}
                 description={emptyNotice.description}
                 onClose={() => setEmptyNotice(null)}
+            />
+        )}
+
+        {actionConfirm && (
+            <ConfirmDialog
+                tone={actionConfirm.action === 'dismiss' ? 'danger' : 'info'}
+                title={actionConfirm.action === 'dismiss' ? 'Dismiss this suggestion?' : 'Mark as ordered?'}
+                description={actionConfirm.action === 'dismiss'
+                    ? `Dismiss the restock suggestion for ${actionConfirm.suggestion.product_name ?? actionConfirm.suggestion.name ?? 'this product'}? It will move to the Dismissed tab.`
+                    : `Confirm that you already ordered stock for ${actionConfirm.suggestion.product_name ?? actionConfirm.suggestion.name ?? 'this product'}? It will move to the Ordered tab.`}
+                confirmLabel={actionConfirm.action === 'dismiss' ? 'Dismiss' : 'Ordered'}
+                loadingLabel="Saving…"
+                loading={busyId === actionConfirm.suggestion.id}
+                onConfirm={() => act(actionConfirm.suggestion, actionConfirm.action)}
+                onCancel={() => {
+                    if (busyId === null) setActionConfirm(null);
+                }}
             />
         )}
 

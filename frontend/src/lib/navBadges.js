@@ -26,8 +26,12 @@ export const NAV_CONNECTIONS = {
     productReactivated: ['/stock-in', '/products', '/checkout'],
     // Completing a POS sale creates a new receipt row in Transactions table
     saleCompleted: ['/transactions'],
+    // Refunding a sale returns its items to stock: they come back in Stock Inventory, Products and POS Checkout
+    saleRefunded: ['/stock-in', '/products', '/checkout'],
     // Active restock suggestions stay synced between Overview's Restock Suggestions table and Order Suggestions
     suggestionAdded: ['/dashboard', '/order-suggestions'],
+    // Marking a restock suggestion as ordered signals an incoming delivery to receive in Stock Inventory
+    suggestionOrdered: ['/stock-in'],
 
     // Removing a supplier deactivates linked products across Stock Inventory, Products, and POS Checkout
     supplierRemoved: ['/stock-in', '/products', '/checkout'],
