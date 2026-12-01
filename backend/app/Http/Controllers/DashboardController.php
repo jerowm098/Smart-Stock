@@ -29,7 +29,7 @@ class DashboardController extends Controller
         $totalProducts = Product::where('is_defect', false)->count();
 
         // Total revenue from all sales
-        $totalRevenue = (float) Sale::sum('total_amount');
+        $totalRevenue = (float) Sale::whereNull('refunded_at')->sum('total_amount');
 
         // Low stock count: active products above 0 and at or below reorder threshold
         $lowStockCount = Product::where('is_active', true)
@@ -41,7 +41,7 @@ class DashboardController extends Controller
         $criticalStockCount = Product::where('is_active', true)
             ->where('current_stock', '<=', 0)
             ->count();
-        $totalSales = Sale::count();
+        $totalSales = Sale::whereNull('refunded_at')->count();
 
         // Active suppliers (for admin overview)
         $supplierCount = Supplier::active()->count();
@@ -84,6 +84,7 @@ class DashboardController extends Controller
                 DB::raw("SUM(total_amount) as total")
             )
             ->where('created_at', '>=', now()->subDays($days - 1)->startOfDay())
+            ->whereNull('refunded_at')
             ->groupBy(DB::raw("DATE(created_at)"))
             ->orderBy('date')
             ->get()
@@ -113,6 +114,8 @@ class DashboardController extends Controller
         }
 
         $products = DB::table('sale_items')
+            ->join('sales', 'sale_items.sale_id', '=', 'sales.id')
+            ->whereNull('sales.refunded_at')
             ->join('products', 'sale_items.product_id', '=', 'products.id')
             ->select(
                 'products.id',
@@ -169,6 +172,8 @@ class DashboardController extends Controller
     public function publicStats(): JsonResponse
     {
         $topProduct = DB::table('sale_items')
+            ->join('sales', 'sale_items.sale_id', '=', 'sales.id')
+            ->whereNull('sales.refunded_at')
             ->join('products', 'sale_items.product_id', '=', 'products.id')
             ->select('products.name', DB::raw('SUM(sale_items.quantity) as total_qty'))
             ->groupBy('products.id', 'products.name')
@@ -178,7 +183,7 @@ class DashboardController extends Controller
         return response()->json([
             'product_count'        => Product::count(),
             'supplier_count'       => Supplier::active()->count(),
-            'sale_count'           => Sale::count(),
+            'sale_count'           => Sale::whereNull('refunded_at')->count(),
             'stock_received_units' => (int) StockIn::sum('quantity_received'),
             'top_product'          => $topProduct
                 ? ['name' => $topProduct->name, 'total_qty' => (int) $topProduct->total_qty]
@@ -224,6 +229,7 @@ class DashboardController extends Controller
         $soldMap = DB::table('sale_items')
             ->join('sales', 'sale_items.sale_id', '=', 'sales.id')
             ->where('sales.created_at', '>=', now()->subDays($windowDays - 1)->startOfDay())
+            ->whereNull('sales.refunded_at')
             ->groupBy('sale_items.product_id')
             ->select('sale_items.product_id', DB::raw('SUM(sale_items.quantity) as total_qty'))
             ->pluck('total_qty', 'product_id');
@@ -355,7 +361,7 @@ class DashboardController extends Controller
      *           &sort_by= &sort_dir=
      * Returns each sale with receipt no, date, cashier, items, totals.
      */
-    public function transactionHistory(Request $request): JsonResponse
+    public function transactionHistory(Request $request, bool $cashierOnly = false): JsonResponse
     {
         $user = Auth::user();
         if (! $user) {
@@ -365,25 +371,35 @@ class DashboardController extends Controller
         $validated = $request->validate([
             'page'       => 'sometimes|integer|min:1',
             'per_page'   => 'sometimes|integer|min:1|max:100',
+            'all'        => 'sometimes|boolean',
             'search'     => 'sometimes|nullable|string|max:100',
             'cashier_id' => 'sometimes|nullable|integer',
             'channel'    => 'sometimes|nullable|in:admin,cashier',
+            'status'     => 'sometimes|nullable|in:completed,refunded,all',
             'date_from'  => 'sometimes|nullable|date',
             'date_to'    => 'sometimes|nullable|date',
             'sort_by'    => 'sometimes|nullable|string|in:receipt,channel,cashier,items,total,date',
             'sort_dir'   => 'sometimes|nullable|in:asc,desc',
         ]);
 
+        $fetchAll = filter_var($validated['all'] ?? false, FILTER_VALIDATE_BOOLEAN);
         $perPage = (int) ($validated['per_page'] ?? 15);
         $search = trim((string) ($validated['search'] ?? ''));
-        $cashierId = $validated['cashier_id'] ?? null;
-        $channel = $validated['channel'] ?? null;
+        $cashierId = $cashierOnly ? $user->id : ($validated['cashier_id'] ?? null);
+        $channel = $cashierOnly ? 'cashier' : ($validated['channel'] ?? null);
+        $status = $validated['status'] ?? 'all';
         $dateFrom = $validated['date_from'] ?? null;
         $dateTo = $validated['date_to'] ?? null;
         $sortBy = $validated['sort_by'] ?? null;
         $sortDir = ($validated['sort_dir'] ?? 'asc') === 'desc' ? 'desc' : 'asc';
 
         $query = Sale::with(['cashier:id,name,email', 'items.product:id,name,sku']);
+
+        if ($status === 'completed') {
+            $query->whereNull('refunded_at');
+        } elseif ($status === 'refunded') {
+            $query->whereNotNull('refunded_at');
+        }
 
         if ($cashierId) {
             $query->where('user_id', (int) $cashierId);
@@ -405,9 +421,10 @@ class DashboardController extends Controller
         $this->applyTransactionSearch($query, $search);
         $this->applyTransactionSort($query, $sortBy, $sortDir);
 
-        $paginator = $query->paginate($perPage);
+        $paginator = $fetchAll ? null : $query->paginate($perPage);
+        $collection = $fetchAll ? $query->get() : $paginator->getCollection();
 
-        $data = $paginator->getCollection()->map(function ($sale) {
+        $data = $collection->map(function ($sale) {
             $items = $sale->items->map(function ($it) {
                 return [
                     'product_name' => $it->product?->name ?? '—',
@@ -435,22 +452,45 @@ class DashboardController extends Controller
                 'total_amount'   => (float) $sale->total_amount,
                 'payment_amount' => (float) $sale->payment_amount,
                 'change_amount'  => (float) $sale->change_amount,
+                'payment_method' => $sale->payment_method ?? 'cash',
+                'is_refunded'    => $sale->refunded_at !== null,
+                'refunded_at'    => $sale->refunded_at?->format('M d, Y g:i A'),
             ];
         })->values();
 
-        // Cashier filter options: everyone who ever completed a sale.
-        $cashiers = \App\Models\User::whereIn('id', Sale::query()->select('user_id')->distinct())
-            ->orderBy('name')
-            ->get(['id', 'name', 'email', 'role']);
+        // Cashier filter options: Admin sees everyone who completed a sale;
+        // Cashier scope only returns the signed-in cashier (never leaks Admin).
+        $cashiers = $cashierOnly
+            ? [['id' => $user->id, 'name' => $user->name, 'email' => $user->email, 'role' => $user->role]]
+            : \App\Models\User::whereIn('id', Sale::query()->select('user_id')->distinct())
+                ->orderBy('name')
+                ->get(['id', 'name', 'email', 'role']);
 
         return response()->json([
             'data'         => $data,
-            'current_page' => $paginator->currentPage(),
-            'last_page'    => $paginator->lastPage(),
-            'per_page'     => $paginator->perPage(),
-            'total'        => $paginator->total(),
+            'current_page' => $paginator ? $paginator->currentPage() : 1,
+            'last_page'    => $paginator ? $paginator->lastPage() : 1,
+            'per_page'     => $paginator ? $paginator->perPage() : $data->count(),
+            'total'        => $paginator ? $paginator->total() : $data->count(),
             'cashiers'     => $cashiers,
         ]);
+    }
+
+    /**
+     * Cashier-scoped transaction history: only the authenticated cashier's
+     * own Cashier POS sales (never Admin sales or other users' sales).
+     */
+    public function cashierTransactionHistory(Request $request): JsonResponse
+    {
+        return $this->transactionHistory($request, true);
+    }
+
+    /**
+     * Cashier-scoped CSV export: only the authenticated cashier's own sales.
+     */
+    public function cashierExportTransactions(Request $request): \Symfony\Component\HttpFoundation\StreamedResponse
+    {
+        return $this->exportTransactions($request, true);
     }
 
     /**
@@ -463,7 +503,7 @@ class DashboardController extends Controller
      * Respects the same filters as transactionHistory() so the Admin can
      * export exactly what is shown on the Transactions page.
      */
-    public function exportTransactions(Request $request): \Symfony\Component\HttpFoundation\StreamedResponse
+    public function exportTransactions(Request $request, bool $cashierOnly = false): \Symfony\Component\HttpFoundation\StreamedResponse
     {
         $user = Auth::user();
         if (! $user) {
@@ -481,8 +521,8 @@ class DashboardController extends Controller
         ]);
 
         $search = trim((string) ($validated['search'] ?? ''));
-        $cashierId = $validated['cashier_id'] ?? null;
-        $channel = $validated['channel'] ?? null;
+        $cashierId = $cashierOnly ? $user->id : ($validated['cashier_id'] ?? null);
+        $channel = $cashierOnly ? 'cashier' : ($validated['channel'] ?? null);
         $dateFrom = $validated['date_from'] ?? null;
         $dateTo = $validated['date_to'] ?? null;
         $sortBy = $validated['sort_by'] ?? null;
@@ -623,6 +663,58 @@ class DashboardController extends Controller
     }
 
     /**
+     * Refund a completed sale (cash or GCash): mark it refunded and return every
+     * item to stock, so it reappears in Stock Inventory, Products and POS Checkout.
+     * Stats/forecasts ignore refunded sales.
+     */
+    public function refundTransaction(Request $request, int $sale): JsonResponse
+    {
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['message' => 'Unauthenticated'], 401);
+        }
+
+        return DB::transaction(function () use ($user, $sale) {
+            $record = Sale::with('items.product')->lockForUpdate()->find($sale);
+            if (! $record) {
+                return response()->json(['message' => 'Transaction not found.'], 404);
+            }
+            if ($record->refunded_at !== null) {
+                return response()->json(['message' => 'This transaction was already refunded.'], 409);
+            }
+
+            $lines = [];
+            foreach ($record->items as $item) {
+                Product::whereKey($item->product_id)->increment('current_stock', (int) $item->quantity);
+                $lines[] = [
+                    'name' => $item->product?->name ?? 'Item',
+                    'quantity' => (int) $item->quantity,
+                    'unit_price' => (float) $item->unit_price,
+                    'line_total' => (float) $item->line_total,
+                ];
+            }
+
+            $record->forceFill([
+                'refunded_at' => now(),
+                'refunded_by' => $user->id,
+            ])->save();
+
+            ActivityLogger::safe(fn () => ActivityLogger::saleRefunded($user, $record, $lines));
+
+            $method = $record->payment_method ?? 'cash';
+
+            return response()->json([
+                'message' => 'Transaction refunded. Items were returned to stock.'
+                    . ($method === 'gcash' ? ' Remember to return the GCash payment to the customer.' : ''),
+                'sale_id' => $record->id,
+                'payment_method' => $method,
+                'returned_lines' => count($lines),
+                'returned_units' => array_sum(array_column($lines, 'quantity')),
+            ]);
+        });
+    }
+
+    /**
      * Dashboard API: recent sales activity (sale items with product details).
      */
     public function recentSales(): JsonResponse
@@ -635,6 +727,7 @@ class DashboardController extends Controller
         $sales = DB::table('sale_items')
             ->join('products', 'sale_items.product_id', '=', 'products.id')
             ->join('sales', 'sale_items.sale_id', '=', 'sales.id')
+            ->whereNull('sales.refunded_at')
             ->select(
                 'sale_items.id',
                 'sales.id as sale_id',

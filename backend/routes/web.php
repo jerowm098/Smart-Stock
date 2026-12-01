@@ -155,10 +155,31 @@ Route::middleware('auth')->group(function () {
         ->name('pos.products')
         ->middleware(EnsureUserIsCashier::class);
 
+    // Cashier-scoped Activity, Transactions & Audit Logs (own cashier activity only;
+    // Admin endpoints remain strictly Admin-only).
+    Route::get('/api/cashier/activity/recent', [ActivityLogController::class, 'cashierRecent'])
+        ->name('cashier.activity.recent')
+        ->middleware(EnsureUserIsCashier::class);
+    Route::get('/api/cashier/activity/logs', [ActivityLogController::class, 'cashierLogs'])
+        ->name('cashier.activity.logs')
+        ->middleware(EnsureUserIsCashier::class);
+    Route::get('/api/cashier/transactions', [DashboardController::class, 'cashierTransactionHistory'])
+        ->name('cashier.transactions')
+        ->middleware(EnsureUserIsCashier::class);
+    Route::get('/api/cashier/transactions/export', [DashboardController::class, 'cashierExportTransactions'])
+        ->name('cashier.transactions.export')
+        ->middleware(EnsureUserIsCashier::class);
+
     // Self-service account settings for the signed-in user (Admin or Cashier).
     // The header account menu edits the "Currently Using" account from here;
     // /api/users remains the Admin-only surface for every OTHER account.
     Route::put('/api/account', [AccountController::class, 'update'])->name('account.update');
+    Route::get('/api/account/default-cashier', [AccountController::class, 'defaultCashier'])
+        ->name('account.defaultCashier')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::put('/api/account/default-cashier', [AccountController::class, 'updateDefaultCashier'])
+        ->name('account.defaultCashier.update')
+        ->middleware(EnsureUserIsAdmin::class);
 
     // Overall system data reset (Admin only, password-confirmed).
     Route::post('/api/system/clear-all', [SystemResetController::class, 'clearAll'])
@@ -166,6 +187,10 @@ Route::middleware('auth')->group(function () {
         ->middleware(EnsureUserIsAdmin::class);
 
     // Dev Mode unlock (Admin only, password-confirmed).
+    Route::post('/api/system/restore-backup', [SystemResetController::class, 'restoreBackup'])
+        ->name('system.restoreBackup')
+        ->middleware(EnsureUserIsAdmin::class);
+
     Route::post('/api/system/dev-mode/verify', [SystemResetController::class, 'verifyDevMode'])
         ->name('system.devMode.verify')
         ->middleware(EnsureUserIsAdmin::class);
@@ -258,6 +283,10 @@ Route::middleware('auth')->group(function () {
         ->middleware(EnsureUserIsAdmin::class);
     Route::delete('/api/dashboard/transactions', [DashboardController::class, 'destroyAllTransactions'])
         ->name('dashboard.transactions.destroyAll')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/dashboard/transactions/{sale}/refund', [DashboardController::class, 'refundTransaction'])
+        ->whereNumber('sale')
+        ->name('dashboard.transactions.refund')
         ->middleware(EnsureUserIsAdmin::class);
     // SS-25 / SS-34: downloadable transaction summary CSV (Admin only)
     Route::get('/api/dashboard/transactions/export', [DashboardController::class, 'exportTransactions'])
