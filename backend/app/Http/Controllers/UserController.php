@@ -73,7 +73,7 @@ class UserController extends Controller
                 ? rtrim($request->getSchemeAndHttpHost(), '/')
                 : $configuredBase;
 
-            $loginUrl = $frontendBase . '/login';
+            $loginUrl = $frontendBase . '/login?theme=light';
             $emailSent = BrevoMailer::sendAccountCreated(
                 (string) $user->email,
                 (string) $user->name,

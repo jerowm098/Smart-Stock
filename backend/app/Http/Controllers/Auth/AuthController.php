@@ -195,7 +195,7 @@ class AuthController extends Controller
                 ? rtrim($request->getSchemeAndHttpHost(), '/')
                 : $configuredBase;
 
-            $resetUrl = $frontendBase . $resetPath;
+            $resetUrl = $frontendBase . $resetPath . '&theme=light';
 
             $sent = BrevoMailer::sendPasswordReset(
                 (string) $user->email,

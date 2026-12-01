@@ -20,6 +20,11 @@ const ThemeContext = createContext(null);
 
 function readSavedTheme() {
     try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('theme') === 'light') {
+            return 'light';
+        }
+
         const saved = window.localStorage.getItem(STORAGE_KEY);
 
         if (saved === 'light' || saved === 'dark') {

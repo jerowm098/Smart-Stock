@@ -9,8 +9,12 @@
         // Light ang default (naka-set na rin sa <html data-theme="light"> para walang dark flash kahit may strict CSP).
         (function () {
             var saved = null;
-            try { saved = localStorage.getItem('smart-stock-theme'); } catch (e) {}
-            if (saved === 'dark') {
+            var forceLight = false;
+            try {
+                forceLight = new URLSearchParams(window.location.search).get('theme') === 'light';
+                saved = localStorage.getItem('smart-stock-theme');
+            } catch (e) {}
+            if (!forceLight && saved === 'dark') {
                 document.documentElement.dataset.theme = 'dark';
             }
         })();
