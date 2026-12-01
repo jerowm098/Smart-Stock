@@ -40,7 +40,9 @@ export async function api(path, { method = 'GET', body, headers = {}, signal } =
         finalHeaders['X-XSRF-TOKEN'] = token;
     }
 
-    if (body !== undefined) {
+    const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
+
+    if (body !== undefined && !isFormData) {
         finalHeaders['Content-Type'] = 'application/json';
     }
 
@@ -48,7 +50,7 @@ export async function api(path, { method = 'GET', body, headers = {}, signal } =
         method,
         credentials: 'include',
         headers: finalHeaders,
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),
         signal,
     });
 

@@ -116,23 +116,23 @@ function activityChanges(item) {
             if (meta.stock != null) lines.push(`Starting stock ${meta.stock}`);
             break;
         case 'product_deactivated':
-            lines.push('Status Active → Deactivated');
+            lines.push('Status Active to Deactivated');
             lines.push('Hidden from Product List and POS catalog');
             break;
         case 'product_reactivated':
-            lines.push('Status Deactivated → Active');
+            lines.push('Status Deactivated to Active');
             lines.push('Back in Product List and POS catalog');
             break;
         case 'stock_received':
             if (meta.stock_before != null && meta.stock_after != null) {
-                lines.push(`Stock ${meta.stock_before} → ${meta.stock_after}`);
+                lines.push(`Stock ${meta.stock_before} to ${meta.stock_after}`);
             }
             if (meta.quantity != null) lines.push(`Received ${meta.quantity} ${meta.unit ?? 'unit'}`);
             if (meta.piece_delta) lines.push(`Pieces ${meta.piece_delta > 0 ? '+' : ''}${meta.piece_delta}`);
             break;
         case 'stock_adjusted':
             if (meta.stock_before != null && meta.stock_after != null) {
-                lines.push(`Stock ${meta.stock_before} → ${meta.stock_after}`);
+                lines.push(`Stock ${meta.stock_before} to ${meta.stock_after}`);
             }
             if (meta.delta != null) lines.push(`Delta ${meta.delta > 0 ? '+' : ''}${meta.delta}`);
             if (meta.reason_label || meta.reason) lines.push(`Reason ${meta.reason_label ?? meta.reason}`);
@@ -452,7 +452,7 @@ export default function Products() {
                     // stock receipts live on Stock Inventory, sales on Transactions.
                     get('/api/activity/recent', {
                         limit: 12,
-                        actions: 'product_created,product_updated,product_deactivated,product_reactivated,stock_adjusted',
+                        actions: 'product_created,product_updated',
                     }).catch(() => null),
                     get('/api/suppliers/active').catch(() => []),
                     get('/api/categories').catch(() => null),
@@ -1338,7 +1338,7 @@ export default function Products() {
             });
 
             setMessage(
-                `${response.message}: ${response.adjustment.stock_before} → ${response.adjustment.stock_after}.`,
+                `${response.message}: ${response.adjustment.stock_before} to ${response.adjustment.stock_after}.`,
             );
             const adjustedDelta = Number(response.adjustment?.delta ?? adjustForm.delta);
             if (adjustedDelta < 0) {
@@ -1384,7 +1384,7 @@ export default function Products() {
 
         try {
             const response = await del(
-                '/api/activity/recent?actions=product_created,product_updated,product_deactivated,product_reactivated,stock_adjusted',
+                '/api/activity/recent?actions=product_created,product_updated',
             );
 
             setClearConfirm(false);
@@ -1775,6 +1775,15 @@ export default function Products() {
                                     <span className="skeleton" style={{ height: 40 }} />
                                 </div>
                             </div>
+                        </div>
+                    </section>
+
+                    {/* Inner tabs skeleton */}
+                    <section className="card padded tabs-card">
+                        <div className="mode-tabs" aria-hidden="true">
+                            {PRODUCT_TABS.map((tab) => (
+                                <span key={tab.key} className="skeleton" style={{ width: 92, height: 32, borderRadius: 8 }} />
+                            ))}
                         </div>
                     </section>
 

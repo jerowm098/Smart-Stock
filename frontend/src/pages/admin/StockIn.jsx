@@ -83,18 +83,18 @@ function activityChanges(item) {
             if (meta.stock != null) lines.push(`Starting stock ${meta.stock}`);
             break;
         case 'product_deactivated':
-            lines.push('Status Active → Deactivated');
+            lines.push('Status Active to Deactivated');
             break;
         case 'product_reactivated':
-            lines.push('Status Deactivated → Active');
+            lines.push('Status Deactivated to Active');
             break;
         case 'stock_received':
-            if (meta.stock_before != null && meta.stock_after != null) lines.push(`Stock ${meta.stock_before} → ${meta.stock_after}`);
+            if (meta.stock_before != null && meta.stock_after != null) lines.push(`Stock ${meta.stock_before} to ${meta.stock_after}`);
             if (meta.quantity != null) lines.push(`Received ${meta.quantity} ${meta.unit ?? 'unit'}`);
             if (meta.piece_delta) lines.push(`Pieces ${meta.piece_delta > 0 ? '+' : ''}${meta.piece_delta}`);
             break;
         case 'stock_adjusted':
-            if (meta.stock_before != null && meta.stock_after != null) lines.push(`Stock ${meta.stock_before} → ${meta.stock_after}`);
+            if (meta.stock_before != null && meta.stock_after != null) lines.push(`Stock ${meta.stock_before} to ${meta.stock_after}`);
             if (meta.delta != null) lines.push(`Delta ${meta.delta > 0 ? '+' : ''}${meta.delta}`);
             if (meta.reason_label || meta.reason) lines.push(`Reason ${meta.reason_label ?? meta.reason}`);
             break;
@@ -1233,7 +1233,7 @@ export default function StockIn() {
         const name = response.product?.name ?? response.stock_in?.product_name;
         const { stock_before: before, stock_after: after, piece_delta: added } = response.stock_in ?? {};
 
-        return `${response.message} — ${name}: ${before} → ${after} (+${added} pcs)`;
+        return `${response.message} — ${name}: ${before} to ${after} (+${added} pcs)`;
     }
 
     async function handleReceive(event) {
@@ -1338,7 +1338,7 @@ export default function StockIn() {
                 reason_note: adjustForm.reason_note || null,
             });
 
-            setToast(`${response.message}: ${response.adjustment.stock_before} → ${response.adjustment.stock_after}.`);
+            setToast(`${response.message}: ${response.adjustment.stock_before} to ${response.adjustment.stock_after}.`);
             const adjustedDelta = Number(response.adjustment?.delta ?? adjustForm.delta);
             if (adjustedDelta < 0) {
                 notifyConnectedNav('productDeactivated', adjustedDelta);
@@ -1547,6 +1547,15 @@ export default function StockIn() {
                         </div>
                     </section>
 
+                    {/* Inner tabs skeleton */}
+                    <section className="card padded tabs-card">
+                        <div className="mode-tabs" aria-hidden="true">
+                            {STOCK_TABS.map((tab) => (
+                                <span key={tab.key} className="skeleton" style={{ width: 92, height: 32, borderRadius: 8 }} />
+                            ))}
+                        </div>
+                    </section>
+
                     {/* Stock Receiving table + pagination */}
                     <section className="card padded">
                         <div className="filter-head">
@@ -1559,7 +1568,7 @@ export default function StockIn() {
                             <table className="table" aria-hidden="true">
                                 <thead>
                                     <tr>
-                                        {[0, 1, 2, 3, 4, 5].map((i) => (
+                                        {[0, 1, 2, 3, 4, 5, 6].map((i) => (
                                             <th key={i}>
                                                 <span className="skeleton skeleton-line skeleton-sm" style={{ width: '70%' }} />
                                             </th>
@@ -1569,9 +1578,9 @@ export default function StockIn() {
                                 <tbody>
                                     {[0, 1, 2, 3, 4, 5].map((r) => (
                                         <tr key={r}>
-                                            {[0, 1, 2, 3, 4, 5].map((c) => (
+                                            {[0, 1, 2, 3, 4, 5, 6].map((c) => (
                                                 <td key={c}>
-                                                    <span className="skeleton skeleton-line" style={{ width: c === 5 ? '62%' : '85%' }} />
+                                                    <span className="skeleton skeleton-line" style={{ width: c === 6 ? '62%' : '85%' }} />
                                                 </td>
                                             ))}
                                         </tr>
@@ -1892,6 +1901,17 @@ export default function StockIn() {
                                         </th>
                                         <th
                                             className="sort-header"
+                                            onClick={() => toggleSort('reorder_threshold')}
+                                        >
+                                            <span className="sort-header-inner">
+                                                <span>Reorder<br />at</span>
+                                                <span className={`sort-indicator${sortBy === 'reorder_threshold' ? ' is-active' : ''}`} aria-hidden="true">
+                                                    {sortBy === 'reorder_threshold' && sortDir === 'desc' ? '▼' : '▲'}
+                                                </span>
+                                            </span>
+                                        </th>
+                                        <th
+                                            className="sort-header"
                                             onClick={() => toggleSort('last_received_at')}
                                         >
                                             <span className="sort-header-inner">
@@ -1925,6 +1945,7 @@ export default function StockIn() {
                                             </td>
                                             <td>{product.last_supplier_name || '—'}</td>
                                             <td>{product.current_stock}</td>
+                                            <td>{product.reorder_threshold}</td>
                                             <td className="txn-date" style={{ fontSize: '0.82em' }}>
                                                 {product.last_received_at
                                                     ? timeAgo(product.last_received_at)
