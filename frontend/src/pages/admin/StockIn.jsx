@@ -323,10 +323,10 @@ function splitProductNameSize(fullName = '', receivingUnit = '') {
     const trySuffix = (suffix) => {
         if (!suffix) return null;
         const escaped = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const re = new RegExp(`^(.*?)\\s+(\\d+)\\s*${escaped}$`, 'i');
+        const re = new RegExp(`^(.*?)\\s+(\\d+(?:\\s+\\d+\\/\\d+|\\/\\d+)?)\\s*${escaped}$`, 'i');
         const match = rawName.match(re);
         if (match && match[1].trim() !== '') {
-            return { baseName: match[1].trim(), specValue: match[2] };
+            return { baseName: match[1].trim(), specValue: match[2].replace(/\s+/g, ' ').trim() };
         }
         return null;
     };
@@ -2483,12 +2483,17 @@ export default function StockIn() {
                                         <span>Product size</span>
                                         <input
                                             type="text"
-                                            inputMode="numeric"
+                                            inputMode="text"
                                             className="input"
-                                            maxLength={10}
-                                            placeholder="e.g. 2"
+                                            maxLength={12}
+                                            placeholder="e.g. 2 or 1 1/2"
                                             value={receiveForm.spec_value ?? ''}
-                                            onChange={(event) => setReceiveField('spec_value', event.target.value.replace(/[^0-9]/g, ''))}
+                                            onChange={(event) => {
+                                                const clean = event.target.value
+                                                    .replace(/[^0-9/ ]/g, '')
+                                                    .replace(/\s{2,}/g, ' ');
+                                                setReceiveField('spec_value', clean);
+                                            }}
                                         />
                                     </label>
                                     <label className="field">
@@ -2794,18 +2799,19 @@ export default function StockIn() {
                                     return (
                                         <div className="field-row field-row-reverse">
                                             <label className="field">
-                                                <span className="field-label">Product size <InfoTip text="Optional whole number size/spec (numbers only, no fractions). Combined with the unit." /></span>
+                                                <span className="field-label">Product size <InfoTip text="Optional whole number or fraction size/spec (e.g. 2, 1/2, 1 1/2). Combined with the unit." /></span>
                                                 <input
                                                     type="text"
-                                                    inputMode="numeric"
-                                                    pattern="[0-9]*"
+                                                    inputMode="text"
                                                     className="input"
-                                                    maxLength={10}
+                                                    maxLength={12}
                                                     placeholder={sizePlaceholder}
                                                     value={addForm.spec_value}
                                                     onChange={(event) => {
-                                                        const digitsOnly = event.target.value.replace(/[^0-9]/g, '');
-                                                        setAddForm((current) => ({ ...current, spec_value: digitsOnly }));
+                                                        const clean = event.target.value
+                                                            .replace(/[^0-9/ ]/g, '')
+                                                            .replace(/\s{2,}/g, ' ');
+                                                        setAddForm((current) => ({ ...current, spec_value: clean }));
                                                     }}
                                                 />
                                             </label>
