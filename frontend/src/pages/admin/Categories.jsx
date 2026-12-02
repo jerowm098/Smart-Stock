@@ -1374,13 +1374,6 @@ export default function Categories() {
                         </div>
                         )}
 
-                        {formError && (
-                            <div className="alert alert-error" role="alert">
-                                <span>{formError}</span>
-                                <FieldError messages={fieldErrors} />
-                            </div>
-                        )}
-
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={closeAddModal} disabled={saving}>Cancel</button>
                             <button type="submit" className="btn btn-primary" disabled={saving}>
@@ -1421,8 +1414,6 @@ export default function Categories() {
                                 onChange={(e) => setEditForm((c) => ({ ...c, description: e.target.value }))}
                             />
                         </label>
-
-                        {editError && <div className="alert alert-error" role="alert"><span>{editError}</span></div>}
 
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={() => setEditCategory(null)} disabled={editing}>Cancel</button>
@@ -1574,6 +1565,26 @@ export default function Categories() {
                     }
                 }}
             />
+
+            {(formError || fieldErrors.length > 0) && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot add category"
+                    messages={[...new Set([formError, ...fieldErrors].filter(Boolean))]}
+                    onClose={() => {
+                        setFormError(null);
+                        setFieldErrors([]);
+                    }}
+                />
+            )}
+            {editError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot update category"
+                    description={editError}
+                    onClose={() => setEditError(null)}
+                />
+            )}
         </div>
     );
 }
