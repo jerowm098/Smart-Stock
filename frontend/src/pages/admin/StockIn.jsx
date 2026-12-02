@@ -358,6 +358,7 @@ const EMPTY_RECEIVE_FORM = {
     unit_choice: 'piece',
     unit_other: '',
     sku: '',
+    dataset_code: '',
     category: '',
     price: 0,
     current_stock: '',
@@ -1033,6 +1034,7 @@ export default function StockIn() {
             unit_choice: parsed.unitChoice,
             unit_other: parsed.unitOther,
             sku: product.sku || '',
+            dataset_code: product.dataset_code || '',
             category: product.category && product.category !== 'Uncategorized' ? product.category : '',
             price: Number(product.price ?? 0),
             current_stock: String(product.current_stock ?? 0),
@@ -2552,7 +2554,20 @@ export default function StockIn() {
                                             }}
                                         />
                                     </label>
-                                    <span aria-hidden="true" />
+                                    {receiveForm.dataset_code ? (
+                                        <div className="field">
+                                            <span>Code (from dataset)</span>
+                                            <input
+                                                className="input mono"
+                                                type="text"
+                                                value={receiveForm.dataset_code}
+                                                readOnly
+                                                disabled
+                                            />
+                                        </div>
+                                    ) : (
+                                        <span aria-hidden="true" />
+                                    )}
                                 </div>
 
                                 <div className="field-row">

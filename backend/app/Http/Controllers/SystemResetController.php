@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\ActivityLog;
+use App\Services\ForecastingService;
+use App\Services\SkuGenerator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -167,6 +169,315 @@ class SystemResetController extends Controller
             'message' => 'Backup restored successfully. Your admin account was kept intact.',
             'restored' => $restored,
         ]);
+    }
+
+    /**
+     * Import the bundled hardware store dataset (269 products, 13 categories,
+     * 323 sales transactions / 681 line items) after verifying the admin's password.
+     * Protected default admin and cashier accounts always stay intact.
+     */
+    public function importDataset(Request $request): JsonResponse
+    {
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['message' => 'Unauthenticated'], 401);
+        }
+
+        $validated = $request->validate([
+            'password' => ['required', 'string'],
+            'sources' => ['sometimes', 'array', 'min:1'],
+            'sources.*' => ['string', Rule::in(['catalog', 'transactions'])],
+        ]);
+
+        if (! Hash::check($validated['password'], $user->password)) {
+            return response()->json([
+                'message' => 'The password you entered is incorrect.',
+                'errors' => ['password' => ['The password you entered is incorrect.']],
+            ], 422);
+        }
+
+        $sources = array_values(array_unique($validated['sources'] ?? ['catalog', 'transactions']));
+        $importCatalog = in_array('catalog', $sources, true);
+        $importTransactions = in_array('transactions', $sources, true);
+
+        $path = database_path('data/store_dataset.json');
+        if (! is_file($path)) {
+            return response()->json([
+                'message' => 'The store dataset file is not available on the server.',
+            ], 404);
+        }
+
+        $dataset = json_decode((string) file_get_contents($path), true);
+        if (! is_array($dataset) || empty($dataset['products'])) {
+            return response()->json([
+                'message' => 'The store dataset file is invalid.',
+            ], 422);
+        }
+
+        $now = now();
+        $cashierUserId = DB::table('users')
+            ->where('role', 'cashier')
+            ->where('is_active', true)
+            ->orderByDesc('is_default')
+            ->value('id') ?? $user->id;
+
+        $counts = [
+            'categories' => 0,
+            'suppliers' => 0,
+            'products' => 0,
+            'transactions' => 0,
+            'line_items' => 0,
+        ];
+
+        $existingProductIdsByIndex = [];
+        if (! $importCatalog && $importTransactions) {
+            $hasDatasetCodeCol = Schema::hasColumn('products', 'dataset_code');
+            $byCode = [];
+            $byName = [];
+            $existingProducts = DB::table('products')
+                ->select($hasDatasetCodeCol ? ['id', 'name', 'dataset_code'] : ['id', 'name'])
+                ->get();
+
+            foreach ($existingProducts as $ep) {
+                if ($hasDatasetCodeCol && ! empty($ep->dataset_code)) {
+                    $byCode[strtolower(trim((string) $ep->dataset_code))] = (int) $ep->id;
+                }
+                $byName[strtolower(trim((string) $ep->name))] = (int) $ep->id;
+            }
+
+            foreach ($dataset['products'] as $idx => $p) {
+                $codeKey = strtolower(trim((string) ($p['sku'] ?? '')));
+                $nameKey = strtolower(trim((string) ($p['name'] ?? '')));
+                if ($codeKey !== '' && isset($byCode[$codeKey])) {
+                    $existingProductIdsByIndex[$idx] = $byCode[$codeKey];
+                } elseif ($nameKey !== '' && isset($byName[$nameKey])) {
+                    $existingProductIdsByIndex[$idx] = $byName[$nameKey];
+                }
+            }
+
+            if (empty($existingProductIdsByIndex)) {
+                return response()->json([
+                    'message' => 'Please import Latest_Included_Not_Moving_Priced.xlsx first (or select both files) so transactions can link to products.',
+                ], 422);
+            }
+        }
+
+        try {
+            DB::transaction(function () use ($dataset, $user, $cashierUserId, $now, $importCatalog, $importTransactions, $existingProductIdsByIndex, &$counts) {
+                $tablesToClear = $importCatalog
+                    ? [
+                        'sale_items',
+                        'sales',
+                        'stock_ins',
+                        'stock_adjustments',
+                        'order_suggestions',
+                        'alerts',
+                        'products',
+                        'categories',
+                        'suppliers',
+                    ]
+                    : [
+                        'sale_items',
+                        'sales',
+                        'order_suggestions',
+                    ];
+
+                // Clear selected operational/catalog records cleanly while preserving users/backups.
+                foreach ($tablesToClear as $table) {
+                    if (Schema::hasTable($table)) {
+                        DB::table($table)->delete();
+                    }
+                }
+
+                $productIdsByIndex = $existingProductIdsByIndex;
+
+                if ($importCatalog) {
+                    // 1. Insert default hardware supplier
+                    $supData = $dataset['supplier'] ?? [
+                        'name' => 'SPRJ Hardware & Paint Supply',
+                        'contact_person' => 'Store Supply Desk',
+                        'phone' => '0917-555-0199',
+                        'email' => 'supply@sprjhardware.ph',
+                    ];
+                    $supplierId = DB::table('suppliers')->insertGetId([
+                        'name' => $supData['name'],
+                        'contact_person' => $supData['contact_person'] ?? null,
+                        'phone' => $supData['phone'] ?? null,
+                        'email' => $supData['email'] ?? null,
+                        'is_active' => true,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                    $counts['suppliers'] = 1;
+
+                    // 2. Insert categories
+                    $categoryIds = [];
+                    foreach ($dataset['categories'] ?? [] as $catName) {
+                        $cleanCat = trim((string) $catName);
+                        if ($cleanCat === '') {
+                            continue;
+                        }
+                        $categoryIds[$cleanCat] = DB::table('categories')->insertGetId([
+                            'name' => $cleanCat,
+                            'description' => "Hardware store {$cleanCat} items.",
+                            'created_at' => $now,
+                            'updated_at' => $now,
+                        ]);
+                        $counts['categories']++;
+                    }
+
+                    // 3. Insert products + initial stock-in rows
+                    $productIdsByIndex = [];
+                    $stockInRows = [];
+                    $hasIsListed = Schema::hasColumn('products', 'is_listed');
+                    $hasIsDefect = Schema::hasColumn('products', 'is_defect');
+                    $hasCategoryId = Schema::hasColumn('products', 'category_id');
+                    $hasDatasetCode = Schema::hasColumn('products', 'dataset_code');
+                    $usedSkus = [];
+
+                    foreach ($dataset['products'] as $idx => $p) {
+                        $catName = (string) ($p['category'] ?? 'Hardware Supplies');
+                        $prodName = (string) $p['name'];
+                        $sourceCode = trim((string) ($p['sku'] ?? ''));
+
+                        $baseSku = SkuGenerator::next($prodName);
+                        $generatedSku = substr($baseSku, 0, 50);
+                        $suffixNum = 2;
+                        while (isset($usedSkus[strtolower($generatedSku)])) {
+                            $suffixStr = '-' . $suffixNum++;
+                            $generatedSku = substr($baseSku, 0, 50 - strlen($suffixStr)) . $suffixStr;
+                        }
+                        $usedSkus[strtolower($generatedSku)] = true;
+
+                        $row = [
+                            'name' => $prodName,
+                            'sku' => $generatedSku,
+                            'category' => $catName,
+                            'price' => (float) ($p['price'] ?? 0),
+                            'current_stock' => (int) ($p['current_stock'] ?? 0),
+                            'reorder_threshold' => (int) ($p['reorder_threshold'] ?? 5),
+                            'receiving_unit' => (string) ($p['receiving_unit'] ?? 'piece'),
+                            'is_active' => true,
+                            'user_id' => $user->id,
+                            'created_at' => $now->copy()->subDays(35),
+                            'updated_at' => $now,
+                        ];
+                        if ($hasDatasetCode && $sourceCode !== '') {
+                            $row['dataset_code'] = substr($sourceCode, 0, 50);
+                        }
+                        if ($hasIsListed) {
+                            $row['is_listed'] = true;
+                        }
+                        if ($hasIsDefect) {
+                            $row['is_defect'] = false;
+                        }
+                        if ($hasCategoryId) {
+                            $row['category_id'] = $categoryIds[$catName] ?? null;
+                        }
+
+                        $prodId = DB::table('products')->insertGetId($row);
+                        $productIdsByIndex[$idx] = $prodId;
+                        $counts['products']++;
+
+                        if ((int) ($p['current_stock'] ?? 0) > 0) {
+                            $receivedAt = $now->copy()->subDays(34);
+                            $stockInRows[] = [
+                                'product_id' => $prodId,
+                                'supplier_id' => $supplierId,
+                                'user_id' => $user->id,
+                                'quantity_received' => (int) $p['current_stock'],
+                                'unit_of_measure' => (string) ($p['receiving_unit'] ?? 'piece'),
+                                'note' => 'Initial hardware store inventory import',
+                                'created_at' => $receivedAt,
+                                'updated_at' => $receivedAt,
+                            ];
+                        }
+                    }
+
+                    foreach (array_chunk($stockInRows, 100) as $chunk) {
+                        DB::table('stock_ins')->insert($chunk);
+                    }
+                }
+
+                if ($importTransactions) {
+                    // 4. Insert sales transactions + sale items (shifted to end today)
+                    $hasPaymentMethod = Schema::hasColumn('sales', 'payment_method');
+                    $hasChannel = Schema::hasColumn('sales', 'channel');
+                    $saleItemRows = [];
+
+                    foreach ($dataset['transactions'] ?? [] as $tIdx => $txn) {
+                        $dayOffset = (int) ($txn['day_offset'] ?? 0);
+                        $hour = 9 + ($tIdx % 9);
+                        $minute = ($tIdx * 7) % 60;
+                        $ts = $now->copy()->addDays($dayOffset)->setTime($hour, $minute, 0);
+                        if ($ts->greaterThan($now)) {
+                            $ts = $now->copy()->subMinutes(($tIdx % 55) + 1);
+                        }
+
+                        $total = (float) ($txn['total_amount'] ?? 0);
+                        $saleRow = [
+                            'user_id' => $cashierUserId,
+                            'total_amount' => $total,
+                            'payment_amount' => $total,
+                            'change_amount' => 0,
+                            'created_at' => $ts,
+                            'updated_at' => $ts,
+                        ];
+                        if ($hasChannel) {
+                            $saleRow['channel'] = 'cashier';
+                        }
+                        if ($hasPaymentMethod) {
+                            $saleRow['payment_method'] = 'cash';
+                        }
+
+                        $saleId = DB::table('sales')->insertGetId($saleRow);
+                        $counts['transactions']++;
+
+                        foreach ($txn['items'] ?? [] as $it) {
+                            $pIdx = (int) ($it['product_index'] ?? -1);
+                            if (! isset($productIdsByIndex[$pIdx])) {
+                                continue;
+                            }
+                            $saleItemRows[] = [
+                                'sale_id' => $saleId,
+                                'product_id' => $productIdsByIndex[$pIdx],
+                                'quantity' => max(1, (int) ($it['quantity'] ?? 1)),
+                                'unit_price' => (float) ($it['unit_price'] ?? 0),
+                                'line_total' => (float) ($it['subtotal'] ?? 0),
+                                'created_at' => $ts,
+                                'updated_at' => $ts,
+                            ];
+                            $counts['line_items']++;
+                        }
+                    }
+
+                    foreach (array_chunk($saleItemRows, 200) as $chunk) {
+                        DB::table('sale_items')->insert($chunk);
+                    }
+                }
+            });
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json([
+                'message' => 'Could not import the store dataset. No changes were made.',
+            ], 422);
+        }
+
+        $suggestionsGenerated = 0;
+        try {
+            $forecastStats = app(ForecastingService::class)->generate();
+            $suggestionsGenerated = (int) (($forecastStats['created'] ?? 0) + ($forecastStats['updated'] ?? 0));
+        } catch (\Throwable $e) {
+            report($e);
+        }
+
+        $counts['order_suggestions'] = $suggestionsGenerated;
+
+        return response()->json([
+            'message' => "Dataset imported successfully ({$counts['products']} products, {$counts['transactions']} transactions, and {$suggestionsGenerated} order suggestions).",
+            'imported' => $counts,
+        ], 201);
     }
 
     private function insertRows(string $table, array $rows): int
