@@ -1,11 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import { FieldError, Toast } from '../../components/Feedback.jsx';
-import { get, post, del, validationMessages } from '../../lib/api.js';
+import { get, post, put, del, validationMessages } from '../../lib/api.js';
+import { loadSavedPlaceholder, savePlaceholder } from '../../lib/placeholderStore.js';
 import { timeAgo } from '../../lib/format.js';
+import { clearConnectedNav, notifyConnectedNav } from '../../lib/navBadges.js';
+import { prefetchPriceHint } from '../../lib/priceHints.js';
 import Modal from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
+import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
 import Tooltip from '../../components/Tooltip.jsx';
 import InfoTip from '../../components/InfoTip.jsx';
+
+const RECEIVE_DRAFT_KEY = 'smartstock_receive_new_draft';
+
+const ADJUST_REASONS = [
+    { value: 'damaged', label: 'Damaged items' },
+    { value: 'lost', label: 'Lost / missing' },
+    { value: 'internal_transfer', label: 'Internal transfer' },
+    { value: 'correction', label: 'Count correction' },
+];
 
 function highlight(text, needle) {
     if (!needle) return text;
@@ -66,18 +83,18 @@ function activityChanges(item) {
             if (meta.stock != null) lines.push(`Starting stock ${meta.stock}`);
             break;
         case 'product_deactivated':
-            lines.push('Status Active → Deactivated');
+            lines.push('Status Active to Deactivated');
             break;
         case 'product_reactivated':
-            lines.push('Status Deactivated → Active');
+            lines.push('Status Deactivated to Active');
             break;
         case 'stock_received':
-            if (meta.stock_before != null && meta.stock_after != null) lines.push(`Stock ${meta.stock_before} → ${meta.stock_after}`);
+            if (meta.stock_before != null && meta.stock_after != null) lines.push(`Stock ${meta.stock_before} to ${meta.stock_after}`);
             if (meta.quantity != null) lines.push(`Received ${meta.quantity} ${meta.unit ?? 'unit'}`);
             if (meta.piece_delta) lines.push(`Pieces ${meta.piece_delta > 0 ? '+' : ''}${meta.piece_delta}`);
             break;
         case 'stock_adjusted':
-            if (meta.stock_before != null && meta.stock_after != null) lines.push(`Stock ${meta.stock_before} → ${meta.stock_after}`);
+            if (meta.stock_before != null && meta.stock_after != null) lines.push(`Stock ${meta.stock_before} to ${meta.stock_after}`);
             if (meta.delta != null) lines.push(`Delta ${meta.delta > 0 ? '+' : ''}${meta.delta}`);
             if (meta.reason_label || meta.reason) lines.push(`Reason ${meta.reason_label ?? meta.reason}`);
             break;
@@ -107,31 +124,364 @@ const UNITS = [
     'can', 'bottle', 'tube', 'sheet',
 ];
 
+const RECEIVING_UNIT_OPTIONS = [
+    { value: 'piece', label: 'piece(pc)', suffix: 'pc', sizePlaceholder: 'e.g. 1' },
+    { value: 'inch', label: 'inch(in)', suffix: 'in', sizePlaceholder: 'e.g. 1' },
+    { value: 'millimeter', label: 'millimeter(mm)', suffix: 'mm', sizePlaceholder: 'e.g. 50' },
+    { value: 'centimeter', label: 'centimeter(cm)', suffix: 'cm', sizePlaceholder: 'e.g. 30' },
+    { value: 'meter', label: 'meter(m)', suffix: 'm', sizePlaceholder: 'e.g. 3' },
+    { value: 'foot', label: 'foot(ft)', suffix: 'ft', sizePlaceholder: 'e.g. 8' },
+    { value: 'kilogram', label: 'kilogram(kg)', suffix: 'kg', sizePlaceholder: 'e.g. 40' },
+    { value: 'gram', label: 'gram(g)', suffix: 'g', sizePlaceholder: 'e.g. 500' },
+    { value: 'ounce', label: 'ounce(oz)', suffix: 'oz', sizePlaceholder: 'e.g. 16' },
+    { value: 'liter', label: 'liter(L)', suffix: 'L', sizePlaceholder: 'e.g. 4' },
+    { value: 'milliliter', label: 'milliliter(mL)', suffix: 'mL', sizePlaceholder: 'e.g. 500' },
+    { value: 'gallon', label: 'gallon(gal)', suffix: 'gal', sizePlaceholder: 'e.g. 1' },
+    { value: 'volt', label: 'volt(V)', suffix: 'V', sizePlaceholder: 'e.g. 18' },
+    { value: 'watt', label: 'watt(W)', suffix: 'W', sizePlaceholder: 'e.g. 12' },
+    { value: 'gauge', label: 'gauge(AWG)', suffix: 'AWG', sizePlaceholder: 'e.g. 12' },
+    { value: 'box', label: 'box(bx)', suffix: 'bx', sizePlaceholder: 'e.g. 1' },
+    { value: 'sack', label: 'sack(sck)', suffix: 'sck', sizePlaceholder: 'e.g. 40' },
+    { value: 'bag', label: 'bag(bag)', suffix: 'bag', sizePlaceholder: 'e.g. 1' },
+    { value: 'pack', label: 'pack(pk)', suffix: 'pk', sizePlaceholder: 'e.g. 1' },
+    { value: 'set', label: 'set(set)', suffix: 'set', sizePlaceholder: 'e.g. 1' },
+    { value: 'roll', label: 'roll(rl)', suffix: 'rl', sizePlaceholder: 'e.g. 1' },
+    { value: 'bundle', label: 'bundle(bdl)', suffix: 'bdl', sizePlaceholder: 'e.g. 1' },
+    { value: 'can', label: 'can(can)', suffix: 'can', sizePlaceholder: 'e.g. 1' },
+    { value: 'bottle', label: 'bottle(btl)', suffix: 'btl', sizePlaceholder: 'e.g. 1' },
+    { value: 'tube', label: 'tube(tb)', suffix: 'tb', sizePlaceholder: 'e.g. 1' },
+    { value: 'sheet', label: 'sheet(sht)', suffix: 'sht', sizePlaceholder: 'e.g. 1' },
+];
+
+const UNIT_SUGGESTION_RULES = [
+    {
+        pattern: /\b(pako|nail|nails|turnilyo|screw|screws|bolt|bolts|nut|washer|rivet|staple)\b/i,
+        defaultUnit: 'inch',
+        units: ['inch', 'millimeter', 'kilogram', 'piece', 'box'],
+        sizePlaceholder: 'e.g. 1',
+    },
+    {
+        pattern: /\b(pipe|tubo|pvc|lumber|kahoy|plywood|rebar|bakal|conduit|hose|tali|rope)\b/i,
+        defaultUnit: 'inch',
+        units: ['inch', 'millimeter', 'meter', 'foot', 'piece'],
+        sizePlaceholder: 'e.g. 2',
+    },
+    {
+        pattern: /\b(wire|kawad|cable|thhn|cord)\b/i,
+        defaultUnit: 'gauge',
+        units: ['gauge', 'meter', 'roll', 'millimeter'],
+        sizePlaceholder: 'e.g. 12',
+    },
+    {
+        pattern: /\b(brush|brotsa|roller)\b/i,
+        defaultUnit: 'inch',
+        units: ['inch', 'piece', 'set'],
+        sizePlaceholder: 'e.g. 2',
+    },
+    {
+        pattern: /\b(paint|pintura|thinner|primer|varnish|enamel|latex|epoxy|glue|rugby|oil|sealant)\b/i,
+        defaultUnit: 'liter',
+        units: ['liter', 'gallon', 'milliliter', 'can', 'bottle'],
+        sizePlaceholder: 'e.g. 4',
+    },
+    {
+        pattern: /\b(cement|semento|sand|buhangin|gravel|graba|skim|putty|grout|masilya)\b/i,
+        defaultUnit: 'kilogram',
+        units: ['kilogram', 'sack', 'bag'],
+        sizePlaceholder: 'e.g. 40',
+    },
+    {
+        pattern: /\b(hammer|martilyo|mallet|wrench|pliers|screwdriver|chisel|saw|lagari)\b/i,
+        defaultUnit: 'ounce',
+        units: ['ounce', 'inch', 'piece', 'set'],
+        sizePlaceholder: 'e.g. 16',
+    },
+    {
+        pattern: /\b(bulb|led|lamp|ilaw|spotlight|floodlight)\b/i,
+        defaultUnit: 'watt',
+        units: ['watt', 'volt', 'piece', 'set'],
+        sizePlaceholder: 'e.g. 12',
+    },
+    {
+        pattern: /\b(drill|grinder|sander|battery|charger|breaker|outlet|switch)\b/i,
+        defaultUnit: 'volt',
+        units: ['volt', 'watt', 'piece', 'set'],
+        sizePlaceholder: 'e.g. 18',
+    },
+    {
+        pattern: /\b(padlock|kandado|lock|hinge|bisagra)\b/i,
+        defaultUnit: 'millimeter',
+        units: ['millimeter', 'inch', 'piece', 'set'],
+        sizePlaceholder: 'e.g. 50',
+    },
+];
+
+function matchUnitSuggestion(productName) {
+    const text = String(productName ?? '').trim();
+    if (!text) return null;
+    return UNIT_SUGGESTION_RULES.find((rule) => rule.pattern.test(text)) ?? null;
+}
+
+const CATEGORY_SUGGESTION_RULES = [
+    {
+        pattern: /\b(pako|nail|nails|turnilyo|screw|screws|bolt|bolts|nut|nuts|washer|rivet|staple|anchor)\b/i,
+        category: 'Fasteners',
+    },
+    {
+        pattern: /\b(pipe|tubo|pvc|faucet|gripo|valve|elbow|coupling|hose|drain|teflon|plumbing)\b/i,
+        category: 'Plumbing',
+    },
+    {
+        pattern: /\b(wire|kawad|cable|thhn|cord|bulb|led|lamp|ilaw|spotlight|floodlight|breaker|outlet|switch|socket|fuse|conduit)\b/i,
+        category: 'Electrical',
+    },
+    {
+        pattern: /\b(paint|pintura|thinner|primer|varnish|enamel|latex|epoxy|glue|rugby|sealant|brush|brotsa|roller|lacquer)\b/i,
+        category: 'Paints & Coatings',
+    },
+    {
+        pattern: /\b(cement|semento|sand|buhangin|gravel|graba|lumber|kahoy|plywood|rebar|bakal|yero|hollow|block|skim|putty|grout|masilya|tile|tiles)\b/i,
+        category: 'Building Materials',
+    },
+    {
+        pattern: /\b(drill|grinder|sander|jigsaw|blower|welder|welding|compressor|impact|rotary|cordless)\b/i,
+        category: 'Power Tools',
+    },
+    {
+        pattern: /\b(hammer|martilyo|mallet|wrench|liyabe|pliers|plais|screwdriver|distornilyador|chisel|pait|saw|lagari|shovel|pala|crowbar|bareta|trowel|paleta|clamp|cutter|padlock|kandado|hinge|bisagra)\b/i,
+        category: 'Hand Tools',
+    },
+];
+
+function matchCategorySuggestion(productName, availableCategories = []) {
+    const text = String(productName ?? '').trim();
+    if (!text) return null;
+    const rule = CATEGORY_SUGGESTION_RULES.find((r) => r.pattern.test(text));
+    if (!rule) return null;
+    const exact = availableCategories.find(
+        (cat) => String(cat).trim().toLowerCase() === rule.category.toLowerCase(),
+    );
+    return exact ?? null;
+}
+
+const RECEIVE_PLACEHOLDER_POOL = [
+    { name: 'e.g. Paint Brush', size: 'e.g. 2', quantity: 'e.g. 20', reorder: 'e.g. 10', sku: 'e.g. PAI-BRU-2in', note: 'e.g. Received — DR #1041' },
+    { name: 'e.g. Claw Hammer', size: 'e.g. 16', quantity: 'e.g. 24', reorder: 'e.g. 12', sku: 'e.g. CLA-HAM-16oz', note: 'e.g. Supplier delivery — verified' },
+    { name: 'e.g. PVC Pipe', size: 'e.g. 3', quantity: 'e.g. 30', reorder: 'e.g. 15', sku: 'e.g. PVC-PIP-3m', note: 'e.g. Batch checked — DR #1088' },
+    { name: 'e.g. Common Wire Nails', size: 'e.g. 2', quantity: 'e.g. 50', reorder: 'e.g. 25', sku: 'e.g. COM-WIR-2in', note: 'e.g. Restock delivery' },
+    { name: 'e.g. Latex Paint White', size: 'e.g. 4', quantity: 'e.g. 12', reorder: 'e.g. 6', sku: 'e.g. LAT-PAI-4L', note: 'e.g. Sealed cans — DR #1102' },
+    { name: 'e.g. THHN Wire', size: 'e.g. 12', quantity: 'e.g. 100', reorder: 'e.g. 40', sku: 'e.g. THH-WIR-12AWG', note: 'e.g. Electrical supplier drop-off' },
+    { name: 'e.g. Cordless Drill', size: 'e.g. 18', quantity: 'e.g. 8', reorder: 'e.g. 4', sku: 'e.g. COR-DRI-18V', note: 'e.g. Warranty sealed' },
+    { name: 'e.g. Portland Cement', size: 'e.g. 40', quantity: 'e.g. 45', reorder: 'e.g. 20', sku: 'e.g. POR-CEM-40kg', note: 'e.g. Warehouse delivery' },
+    { name: 'e.g. Teflon Tape', size: 'e.g. 1', quantity: 'e.g. 60', reorder: 'e.g. 20', sku: 'e.g. TEF-TAP-1in', note: 'e.g. Plumbing restock' },
+    { name: 'e.g. Hacksaw Blade', size: 'e.g. 12', quantity: 'e.g. 40', reorder: 'e.g. 15', sku: 'e.g. HAC-BLA-12in', note: 'e.g. Box of blades — verified' },
+];
+
+function normalizePlaceholderName(value) {
+    return String(value ?? '')
+        .replace(/^e\.g\.\s*/i, '')
+        .replace(/[^a-z0-9\s]/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+}
+
+function isPlaceholderTaken(sampleName, existingNames = []) {
+    const clean = normalizePlaceholderName(sampleName);
+    if (!clean) return false;
+    return existingNames.some((raw) => {
+        const existing = normalizePlaceholderName(raw);
+        if (!existing) return false;
+        return existing === clean
+            || (existing.length >= 3 && clean.includes(existing))
+            || (clean.length >= 3 && existing.includes(clean));
+    });
+}
+
+function pickRandomPlaceholder(excludeName = '', existingNames = []) {
+    const lower = normalizePlaceholderName(excludeName);
+    const candidates = RECEIVE_PLACEHOLDER_POOL.filter((item) => {
+        const clean = normalizePlaceholderName(item.name);
+        return clean !== lower && !isPlaceholderTaken(item.name, existingNames);
+    });
+    const list = candidates.length > 0 ? candidates : RECEIVE_PLACEHOLDER_POOL;
+    return list[Math.floor(Math.random() * list.length)];
+}
+
+function splitProductNameSize(fullName = '', receivingUnit = '') {
+    const rawName = String(fullName ?? '').trim();
+    const rawUnit = String(receivingUnit ?? '').trim();
+    const matchedOpt = RECEIVING_UNIT_OPTIONS.find(
+        (opt) => opt.value.toLowerCase() === rawUnit.toLowerCase()
+            || opt.suffix.toLowerCase() === rawUnit.toLowerCase(),
+    );
+
+    const unitChoice = matchedOpt ? matchedOpt.value : (rawUnit ? 'other' : 'piece');
+    const unitOther = matchedOpt ? '' : rawUnit;
+    const primarySuffix = matchedOpt ? matchedOpt.suffix : rawUnit;
+
+    const trySuffix = (suffix) => {
+        if (!suffix) return null;
+        const escaped = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(`^(.*?)\\s+(\\d+)\\s*${escaped}$`, 'i');
+        const match = rawName.match(re);
+        if (match && match[1].trim() !== '') {
+            return { baseName: match[1].trim(), specValue: match[2] };
+        }
+        return null;
+    };
+
+    const primary = trySuffix(primarySuffix);
+    if (primary) {
+        return { ...primary, unitChoice, unitOther };
+    }
+
+    for (const opt of RECEIVING_UNIT_OPTIONS) {
+        const hit = trySuffix(opt.suffix);
+        if (hit) {
+            return { ...hit, unitChoice: opt.value, unitOther: '' };
+        }
+    }
+
+    return {
+        baseName: rawName,
+        specValue: '',
+        unitChoice,
+        unitOther,
+    };
+}
+
 const EMPTY_RECEIVE_FORM = {
     product_id: '',
     product_name: '',
+    spec_value: '',
+    unit_choice: 'piece',
+    unit_other: '',
     sku: '',
+    category: '',
+    price: 0,
+    current_stock: '',
+    reorder_threshold: '',
     supplier_id: '',
     unit_of_measure: '',
     quantity_received: '',
+    note_type: '',
+    note: '',
+};
+
+const EMPTY_ADD_STOCK_FORM = {
+    product_id: '',
+    product_name: '',
+    current_stock: '',
+    supplier_id: '',
+    unit_of_measure: '',
+    quantity_received: '',
+    note_type: '',
     note: '',
 };
 
 const EMPTY_ADD_FORM = {
     name: '',
+    spec_value: '',
     sku: '',
     category: '',
     supplier_id: '',
     unit_choice: '',
     unit_other: '',
     quantity_received: '',
+    reorder_threshold: '',
     note_type: '',
     note: '',
 };
 
 const PRODUCTS_PER_PAGE = 6;
 
+const STOCK_TABS = [
+    {
+        key: 'receive',
+        label: 'Receive Stock',
+        title: 'Stock Receiving',
+        description: 'Active items ready for incoming stock deliveries.',
+        emptyTitle: 'No active stock items yet',
+        emptySub: 'Receive a new stock item to populate this list.',
+    },
+    {
+        key: 'in',
+        label: 'In Stock',
+        title: 'In Stock Items',
+        description: 'Active items currently above their reorder threshold.',
+        emptyTitle: 'No in-stock items',
+        emptySub: 'Active items with stock above their reorder threshold will appear here.',
+    },
+    {
+        key: 'low',
+        label: 'Low Stock',
+        title: 'Low Stock Items',
+        description: 'Active items at or below their reorder threshold.',
+        emptyTitle: 'No low-stock items',
+        emptySub: 'Items that drop to or below their reorder threshold will appear here.',
+    },
+    {
+        key: 'out',
+        label: 'Critical Stock',
+        title: 'Critical Stock Items',
+        description: 'Active items with zero stock on hand.',
+        emptyTitle: 'No critical-stock items',
+        emptySub: 'Active items that reach zero stock will appear here.',
+    },
+    {
+        key: 'deactivated',
+        label: 'Deactivated',
+        title: 'Deactivated Items',
+        description: 'Items manually deactivated from receiving and active catalogue.',
+        emptyTitle: 'No deactivated items',
+        emptySub: 'Deactivated items will appear here and can be reactivated anytime.',
+    },
+    {
+        key: 'inactive_supplier',
+        label: 'Inactive Supplier',
+        title: 'Inactive Supplier Items',
+        description: 'Items deactivated because their linked supplier was removed.',
+        emptyTitle: 'No inactive-supplier items',
+        emptySub: 'Items whose supplier was removed will appear here.',
+    },
+    {
+        key: 'defect',
+        label: 'Defect Items',
+        title: 'Defect Items',
+        description: 'Damaged items deducted via stock adjustments.',
+        emptyTitle: 'No defect items yet',
+        emptySub: 'Damaged items deducted via stock adjustments will appear here.',
+    },
+    {
+        key: 'no_supplier',
+        label: 'No Supplier',
+        title: 'Items Without Supplier',
+        description: 'Stock items not currently linked to any supplier.',
+        emptyTitle: 'No items without a supplier',
+        emptySub: 'Items with no assigned supplier will appear here.',
+    },
+    {
+        key: 'all',
+        label: 'All',
+        title: 'All Stock Items',
+        description: 'Complete overview of every stock item across all statuses.',
+        emptyTitle: 'No products yet',
+        emptySub: 'Receive a new product to populate this list.',
+    },
+];
+
+const VALID_STOCK_TABS = new Set(STOCK_TABS.map((tab) => tab.key));
+
 function stockStateKey(product) {
+    if (product.is_defect) {
+        return 'defect';
+    }
+
+    if (product.is_active === false || product.is_active === 0) {
+        return 'inactive';
+    }
+
     if (Number(product.current_stock) <= 0) {
         return 'out';
     }
@@ -143,12 +493,46 @@ function stockStateKey(product) {
     return 'in';
 }
 
+function stockStatusPill(product) {
+    if (product.is_defect) {
+        return { label: 'Defect items', className: 'pill-danger', rank: 0 };
+    }
+
+    if (product.is_active === false || product.is_active === 0) {
+        if (product.last_supplier_active === false) {
+            return { label: 'Inactive supplier', className: 'pill-danger', rank: 1 };
+        }
+        return { label: 'Deactivated', className: 'pill-danger', rank: 2 };
+    }
+
+    if (Number(product.current_stock) <= 0) {
+        return { label: 'Critical stock', className: 'pill-danger', rank: 3 };
+    }
+
+    if (Number(product.current_stock) <= Number(product.reorder_threshold)) {
+        return { label: 'Low stock', className: 'pill-warn', rank: 4 };
+    }
+
+    return { label: 'In stock', className: 'pill-ok', rank: 5 };
+}
+
 export default function StockIn() {
+    const navigate = useNavigate();
+    const location = useLocation();
+    const stockTableRef = useRef(null);
+    const statGridRef = useRef(null);
+    const [activeStat, setActiveStat] = useState(null);
+    const [viewingStock, setViewingStock] = useState(null);
+    const [stockTab, setStockTab] = useState('receive');
+    const [highlightId, setHighlightId] = useState(null);
+    const [highlightTrigger, setHighlightTrigger] = useState(0);
     const [products, setProducts] = useState([]);
     const [suppliers, setSuppliers] = useState([]);
+    const [categoriesList, setCategoriesList] = useState([]);
     const [stats, setStats] = useState(null);
     // Drives the hero's load bar only; the sections below render as data arrives.
     const [loading, setLoading] = useState(true);
+    usePageLoadbar(loading);
 
     const [toast, setToast] = useState(null);
 
@@ -158,7 +542,14 @@ export default function StockIn() {
     const [receiveForm, setReceiveForm] = useState(EMPTY_RECEIVE_FORM);
     const [receiveSubmitting, setReceiveSubmitting] = useState(false);
     const [receiveError, setReceiveError] = useState(null);
-    const [receiveFieldErrors, setReceiveFieldErrors] = useState([]);
+    const [receiveFieldErrors, setReceiveFieldErrors] = useState({});
+
+    // Compact Add Stock modal state (quantity + note only)
+    const [addStockOpen, setAddStockOpen] = useState(false);
+    const [addStockForm, setAddStockForm] = useState(EMPTY_ADD_STOCK_FORM);
+    const [addStockSubmitting, setAddStockSubmitting] = useState(false);
+    const [addStockError, setAddStockError] = useState(null);
+    const [addStockFieldErrors, setAddStockFieldErrors] = useState([]);
 
     // Receive New Stock (create + first stock-in) — modal via its panel
     // button. SKU + Category hints show up as ghost placeholders while the
@@ -166,13 +557,49 @@ export default function StockIn() {
     const [addOpen, setAddOpen] = useState(false);
     const [addForm, setAddForm] = useState(EMPTY_ADD_FORM);
     const [addSubmitting, setAddSubmitting] = useState(false);
+    const [addAttempted, setAddAttempted] = useState(false);
     const [addError, setAddError] = useState(null);
-    const [addFieldErrors, setAddFieldErrors] = useState([]);
+    const [addFieldErrors, setAddFieldErrors] = useState({});
     const [suggestions, setSuggestions] = useState({});
     const [suggesting, setSuggesting] = useState(false);
     const suggestTimer = useRef(null);
     const lastSuggestedName = useRef('');
     const currentNameRef = useRef('');
+    const reorderTouchedRef = useRef(false);
+    const unitTouchedRef = useRef(false);
+    const categoryTouchedRef = useRef(false);
+    const draftRestoredRef = useRef(false);
+    const [showAllUnits, setShowAllUnits] = useState(false);
+    const [showAllCategories, setShowAllCategories] = useState(false);
+    const [draftSupplierName, setDraftSupplierName] = useState('');
+    const [placeholderSample, setPlaceholderSample] = useState(() =>
+        loadSavedPlaceholder('smartstock.placeholder.product', RECEIVE_PLACEHOLDER_POOL[0]),
+    );
+
+    const rotatePlaceholderSample = useCallback((excludeName, extraExisting = []) => {
+        const existingNames = [...products.map((p) => p.name), ...extraExisting];
+        const fallback = pickRandomPlaceholder(excludeName, existingNames);
+        setPlaceholderSample(fallback);
+        savePlaceholder('smartstock.placeholder.product', fallback);
+        get('/api/inventory/placeholder-sample', excludeName ? { type: 'product', exclude: excludeName } : { type: 'product' })
+            .then((res) => {
+                if (res?.sample?.name && !isPlaceholderTaken(res.sample.name, existingNames)) {
+                    setPlaceholderSample(res.sample);
+                    savePlaceholder('smartstock.placeholder.product', res.sample);
+                }
+            })
+            .catch(() => {});
+    }, [products]);
+
+    useEffect(() => {
+        if (products.length === 0) return;
+        const existingNames = products.map((p) => p.name);
+        if (isPlaceholderTaken(placeholderSample.name, existingNames)) {
+            const next = pickRandomPlaceholder(placeholderSample.name, existingNames);
+            setPlaceholderSample(next);
+            savePlaceholder('smartstock.placeholder.product', next);
+        }
+    }, [products, placeholderSample.name]);
 
     // Search & filter over the receiving table.
     const [search, setSearch] = useState('');
@@ -191,12 +618,31 @@ export default function StockIn() {
     const [clearError, setClearError] = useState(null);
     const [activityOptionsOpen, setActivityOptionsOpen] = useState(false);
     const activityOptionsRef = useRef(null);
+    const [stockOptionsOpen, setStockOptionsOpen] = useState(false);
+    const stockOptionsRef = useRef(null);
+    const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
+    const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
+    const [deletingAll, setDeletingAll] = useState(false);
+    const [deleteAllError, setDeleteAllError] = useState(null);
+    const [emptyNotice, setEmptyNotice] = useState(null);
+    const [adjustProduct, setAdjustProduct] = useState(null);
+    const [adjustForm, setAdjustForm] = useState({ delta: '', reason: 'correction', reason_note: '' });
+    const [adjustSaving, setAdjustSaving] = useState(false);
+    const [adjustError, setAdjustError] = useState(null);
+    const [deactivateProduct, setDeactivateProduct] = useState(null);
+    const [deactivateSaving, setDeactivateSaving] = useState(false);
+    const [deactivateError, setDeactivateError] = useState(null);
+    const [reactivateProduct, setReactivateProduct] = useState(null);
+    const [reactivateSaving, setReactivateSaving] = useState(false);
+    const [reactivateError, setReactivateError] = useState(null);
     const ACTIVITY_PER_PAGE = 3;
 
-    // Options dropdown (kebab) on the Recent Activity card header: closes on
-    // outside click and Escape, same behaviour as the topbar menus.
+    // Options dropdowns (kebabs) on Stock Receiving and Recent Activity card
+    // headers: close on outside click and Escape, matching the other admin pages.
     useEffect(() => {
-        if (!activityOptionsOpen) {
+        if (!activityOptionsOpen && !stockOptionsOpen) {
             return;
         }
 
@@ -204,11 +650,15 @@ export default function StockIn() {
             if (activityOptionsRef.current && !activityOptionsRef.current.contains(event.target)) {
                 setActivityOptionsOpen(false);
             }
+            if (stockOptionsRef.current && !stockOptionsRef.current.contains(event.target)) {
+                setStockOptionsOpen(false);
+            }
         };
 
         const onKey = (event) => {
             if (event.key === 'Escape') {
                 setActivityOptionsOpen(false);
+                setStockOptionsOpen(false);
             }
         };
 
@@ -219,14 +669,15 @@ export default function StockIn() {
             document.removeEventListener('mousedown', onDown);
             document.removeEventListener('keydown', onKey);
         };
-    }, [activityOptionsOpen]);
+    }, [activityOptionsOpen, stockOptionsOpen]);
 
     const refresh = useCallback(async () => {
-        const [productsRes, suppliersRes, statsRes, feedRes] = await Promise.allSettled([
+        const [productsRes, suppliersRes, categoriesRes, statsRes, feedRes] = await Promise.allSettled([
             get('/api/inventory/products'),
             get('/api/suppliers/active'),
+            get('/api/categories'),
             get('/api/dashboard/stats'),
-            get('/api/activity/recent', { limit: 12, actions: 'stock_received' }),
+            get('/api/activity/recent', { limit: 12, actions: 'stock_received,stock_adjusted,product_deactivated,product_reactivated' }),
         ]);
 
         if (productsRes.status === 'fulfilled') {
@@ -234,6 +685,10 @@ export default function StockIn() {
         }
         if (suppliersRes.status === 'fulfilled') {
             setSuppliers(Array.isArray(suppliersRes.value) ? suppliersRes.value : []);
+        }
+        if (categoriesRes.status === 'fulfilled') {
+            const rawCats = categoriesRes.value?.categories ?? categoriesRes.value;
+            setCategoriesList(Array.isArray(rawCats) ? rawCats : []);
         }
         if (statsRes.status === 'fulfilled') {
             setStats(statsRes.value);
@@ -252,46 +707,57 @@ export default function StockIn() {
     // Ghost hints for the new-product form: debounce the name, then ask the
     // suggestion endpoint for a code + category. Values are only ever shown as
     // placeholders (never committed), and a failure is silent.
-    const runSuggest = useCallback(async (name) => {
+    const runSuggest = useCallback(async (name, spec = '') => {
         const clean = name.trim();
-        if (clean.length < 3) {
+        if (clean.length < 2) {
             return;
         }
 
+        const key = `${clean}|${spec}`;
         setSuggesting(true);
 
         try {
-            const response = await post('/api/inventory/suggest', { name: clean });
+            const response = await post('/api/inventory/suggest', {
+                name: clean,
+                spec: spec || undefined,
+            });
 
-            // Ignore stale responses: only apply if the box still holds this name.
-            if (currentNameRef.current.trim() !== clean) {
+            // Ignore stale responses: only apply if the box still holds this name+spec.
+            if (currentNameRef.current !== key) {
                 return;
             }
 
             const s = response.suggestion || {};
             setSuggestions({ sku: s.sku || '', category: s.category || '' });
-            lastSuggestedName.current = clean;
+            lastSuggestedName.current = key;
         } catch {
-            if (currentNameRef.current.trim() === clean) {
+            if (currentNameRef.current === key) {
                 setSuggestions({});
             }
         } finally {
-            if (currentNameRef.current.trim() === clean) {
+            if (currentNameRef.current === key) {
                 setSuggesting(false);
             }
         }
     }, []);
 
     useEffect(() => {
-        currentNameRef.current = addForm.name;
+        const baseName = addForm.name.trim();
+        const specDigits = String(addForm.spec_value ?? '').replace(/[^0-9]/g, '');
+        const unitMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === addForm.unit_choice);
+        const unitSuffix = addForm.unit_choice === 'other'
+            ? String(addForm.unit_other ?? '').trim()
+            : (unitMeta?.suffix ?? '');
+        const specSuffix = specDigits ? `${specDigits}${unitSuffix}` : '';
+        const key = `${baseName}|${specSuffix}`;
+
+        currentNameRef.current = key;
 
         if (!addOpen) {
             return undefined;
         }
 
-        const name = addForm.name.trim();
-
-        if (name.length < 3) {
+        if (baseName.length < 2) {
             clearTimeout(suggestTimer.current);
             setSuggestions({});
             setSuggesting(false);
@@ -299,13 +765,13 @@ export default function StockIn() {
             return undefined;
         }
 
-        if (name !== lastSuggestedName.current) {
+        if (key !== lastSuggestedName.current) {
             clearTimeout(suggestTimer.current);
-            suggestTimer.current = setTimeout(() => runSuggest(name), 500);
+            suggestTimer.current = setTimeout(() => runSuggest(baseName, specSuffix), 250);
         }
 
         return () => clearTimeout(suggestTimer.current);
-    }, [addForm.name, addOpen, runSuggest]);
+    }, [addForm.name, addForm.spec_value, addForm.unit_choice, addForm.unit_other, addOpen, runSuggest]);
 
     const categories = useMemo(
         () => [...new Set(products.map((product) => product.category).filter(Boolean))]
@@ -313,27 +779,65 @@ export default function StockIn() {
         [products]
     );
 
+    const dropdownCategories = useMemo(() => {
+        const set = new Set();
+        categoriesList.forEach((cat) => {
+            if (cat?.name) set.add(cat.name);
+        });
+        products.forEach((product) => {
+            if (product?.category && product.category !== 'Uncategorized') set.add(product.category);
+        });
+        return [...set].sort((a, b) => a.localeCompare(b));
+    }, [categoriesList, products]);
+
     const unitOptions = useMemo(
         () => [...new Set(products.map((product) => product.receiving_unit).filter(Boolean))]
             .sort((a, b) => a.localeCompare(b)),
         [products]
     );
 
+    const activeTabMeta = STOCK_TABS.find((tab) => tab.key === stockTab) ?? STOCK_TABS[0];
+
+    const tabProducts = useMemo(() => {
+        switch (stockTab) {
+            case 'receive':
+                return products.filter((p) => Boolean(p.is_active) && !p.is_defect);
+            case 'in':
+                return products.filter((p) => stockStateKey(p) === 'in');
+            case 'low':
+                return products.filter((p) => stockStateKey(p) === 'low');
+            case 'out':
+                return products.filter((p) => stockStateKey(p) === 'out');
+            case 'deactivated':
+                return products.filter((p) => !p.is_active && !p.is_defect && p.last_supplier_active !== false);
+            case 'no_supplier':
+                return products.filter((p) => !p.is_defect && !p.last_supplier_id && !p.last_supplier_name);
+            case 'inactive_supplier':
+                return products.filter((p) => !p.is_active && !p.is_defect && p.last_supplier_active === false);
+            case 'defect':
+                return products.filter((p) => Boolean(p.is_defect));
+            case 'all':
+            default:
+                return products;
+        }
+    }, [products, stockTab]);
+
     const filteredProducts = useMemo(() => {
         const q = search.trim().toLowerCase();
 
-        return products.filter((product) => {
+        return tabProducts.filter((product) => {
             const matchesSearch = !q
                 || String(product.name ?? '').toLowerCase().includes(q)
                 || String(product.sku ?? '').toLowerCase().includes(q)
-                || String(product.category ?? '').toLowerCase().includes(q);
+                || String(product.category ?? '').toLowerCase().includes(q)
+                || String(product.last_supplier_name ?? '').toLowerCase().includes(q);
             const matchesCategory = !categoryFilter || product.category === categoryFilter;
             const matchesUnit = !unitFilter || product.receiving_unit === unitFilter;
             const matchesLevel = !levelFilter || stockStateKey(product) === levelFilter;
 
             return matchesSearch && matchesCategory && matchesUnit && matchesLevel;
         });
-    }, [products, search, categoryFilter, unitFilter, levelFilter]);
+    }, [tabProducts, search, categoryFilter, unitFilter, levelFilter]);
 
     const hasActiveFilters = Boolean(search.trim() || categoryFilter || unitFilter || levelFilter);
 
@@ -373,11 +877,16 @@ export default function StockIn() {
             let av = a[sortBy];
             let bv = b[sortBy];
 
-            // Numeric comparison for stock
-            if (sortBy === 'current_stock') {
+            // Numeric comparison for stock & reorder threshold
+            if (sortBy === 'current_stock' || sortBy === 'reorder_threshold') {
                 av = Number(av ?? 0);
                 bv = Number(bv ?? 0);
                 return (av - bv) * dir;
+            }
+
+            // Status comparison
+            if (sortBy === 'status') {
+                return (stockStatusPill(a).rank - stockStatusPill(b).rank) * dir;
             }
 
             // Date comparison for latest received (falls back to created date)
@@ -414,6 +923,100 @@ export default function StockIn() {
         setActivityPage(1);
     }, [activity.length]);
 
+    // Deep-link from alert notifications (e.g. /stock-in?tab=low&product=12
+    // or /stock-in?tab=out&product=15): jump straight to the exact tab and
+    // highlight the target product row.
+    useEffect(() => {
+        const params = new URLSearchParams(location.search);
+        const tabParam = params.get('tab') || location.state?.alertTab || '';
+        const productParam = params.get('product') || location.state?.alertProductId || '';
+
+        if (tabParam && VALID_STOCK_TABS.has(tabParam)) {
+            setStockTab(tabParam);
+            setActiveStat(tabParam === 'low' || tabParam === 'out' ? tabParam : null);
+            setSearch('');
+            setCategoryFilter('');
+            setUnitFilter('');
+            setLevelFilter('');
+            setPage(1);
+        }
+
+        if (productParam) {
+            const parsedId = Number(productParam);
+            if (Number.isFinite(parsedId) && parsedId > 0) {
+                setHighlightId(parsedId);
+                setHighlightTrigger((n) => n + 1);
+            }
+        }
+    }, [location.search, location.state?.alertNonce, location.state?.alertTab, location.state?.alertProductId]);
+
+    // Locate the deep-linked product across pages, switch to its actual tab if
+    // its stock status changed, scroll smoothly to its row, and flash-highlight.
+    useEffect(() => {
+        if (loading || highlightId == null) {
+            return undefined;
+        }
+
+        const idx = sortedProducts.findIndex((p) => Number(p.id) === Number(highlightId));
+        if (idx === -1) {
+            if (hasActiveFilters) {
+                clearFilters();
+                return undefined;
+            }
+            const actual = products.find((p) => Number(p.id) === Number(highlightId));
+            if (actual) {
+                const actualKey = stockStateKey(actual);
+                const actualTab = actualKey === 'inactive'
+                    ? (actual.last_supplier_active === false ? 'inactive_supplier' : 'deactivated')
+                    : actualKey;
+                if (actualTab !== stockTab && VALID_STOCK_TABS.has(actualTab)) {
+                    setStockTab(actualTab);
+                    setActiveStat(actualTab === 'low' || actualTab === 'out' ? actualTab : null);
+                    return undefined;
+                }
+            }
+            return undefined;
+        }
+
+        const targetPage = Math.floor(idx / PRODUCTS_PER_PAGE) + 1;
+        if (safePage !== targetPage) {
+            setPage(targetPage);
+            return undefined;
+        }
+
+        const row = document.querySelector(`tr[data-product-id="${highlightId}"]`);
+        if (!row) {
+            return undefined;
+        }
+
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        row.classList.remove('row-flash');
+        void row.offsetWidth;
+        row.classList.add('row-flash');
+
+        const timer = setTimeout(() => {
+            row.classList.remove('row-flash');
+            setHighlightId(null);
+        }, 2400);
+
+        return () => {
+            clearTimeout(timer);
+            row.classList.remove('row-flash');
+        };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [loading, highlightId, highlightTrigger, sortedProducts, safePage]);
+
+    useEffect(() => {
+        if (!activeStat) return undefined;
+        const onMouseDown = (event) => {
+            if (!statGridRef.current?.contains(event.target)) {
+                setActiveStat(null);
+            }
+        };
+        document.addEventListener('mousedown', onMouseDown);
+        return () => document.removeEventListener('mousedown', onMouseDown);
+    }, [activeStat]);
+
     const selected = products.find((product) => String(product.id) === String(receiveForm.product_id));
 
     function setReceiveField(name, value) {
@@ -421,22 +1024,55 @@ export default function StockIn() {
     }
 
     function openReceive(product) {
+        const parsed = splitProductNameSize(product.name || '', product.receiving_unit || '');
         setReceiveForm({
             ...EMPTY_RECEIVE_FORM,
             product_id: String(product.id),
-            product_name: product.name || '',
+            product_name: parsed.baseName,
+            spec_value: parsed.specValue,
+            unit_choice: parsed.unitChoice,
+            unit_other: parsed.unitOther,
             sku: product.sku || '',
+            category: product.category && product.category !== 'Uncategorized' ? product.category : '',
+            price: Number(product.price ?? 0),
+            current_stock: String(product.current_stock ?? 0),
+            reorder_threshold: String(product.reorder_threshold ?? 0),
+            supplier_id: product.last_supplier_id && product.last_supplier_active !== false
+                ? String(product.last_supplier_id)
+                : '',
             unit_of_measure: product.receiving_unit || '',
         });
         setReceiveError(null);
-        setReceiveFieldErrors([]);
+        setReceiveFieldErrors({});
         setReceiveOpen(true);
     }
 
     function resetReceive() {
         setReceiveOpen(false);
         setReceiveError(null);
-        setReceiveFieldErrors([]);
+        setReceiveFieldErrors({});
+    }
+
+    function openAddStock(product) {
+        setAddStockForm({
+            ...EMPTY_ADD_STOCK_FORM,
+            product_id: String(product.id),
+            product_name: product.name || '',
+            current_stock: String(product.current_stock ?? 0),
+            supplier_id: product.last_supplier_id && product.last_supplier_active !== false
+                ? String(product.last_supplier_id)
+                : '',
+            unit_of_measure: product.receiving_unit || '',
+        });
+        setAddStockError(null);
+        setAddStockFieldErrors([]);
+        setAddStockOpen(true);
+    }
+
+    function resetAddStock() {
+        setAddStockOpen(false);
+        setAddStockError(null);
+        setAddStockFieldErrors([]);
     }
 
     function openAdd() {
@@ -445,8 +1081,15 @@ export default function StockIn() {
         setSuggesting(false);
         lastSuggestedName.current = '';
         currentNameRef.current = '';
+        reorderTouchedRef.current = false;
+        unitTouchedRef.current = false;
+        categoryTouchedRef.current = false;
+        setShowAllUnits(false);
+        setShowAllCategories(false);
+        setAddAttempted(false);
         setAddError(null);
-        setAddFieldErrors([]);
+        setAddFieldErrors({});
+        try { sessionStorage.removeItem(RECEIVE_DRAFT_KEY); } catch {}
         setAddOpen(true);
     }
 
@@ -458,9 +1101,79 @@ export default function StockIn() {
         setSuggesting(false);
         lastSuggestedName.current = '';
         currentNameRef.current = '';
+        reorderTouchedRef.current = false;
+        unitTouchedRef.current = false;
+        categoryTouchedRef.current = false;
+        setShowAllUnits(false);
+        setShowAllCategories(false);
+        setAddAttempted(false);
         setAddError(null);
-        setAddFieldErrors([]);
+        setAddFieldErrors({});
+        try { sessionStorage.removeItem(RECEIVE_DRAFT_KEY); } catch {}
     }
+
+    function navigateFromReceiveModal(targetPath) {
+        const pickedSupplierName =
+            suppliers.find((s) => String(s.id) === String(addForm.supplier_id))?.name
+            || draftSupplierName
+            || '';
+        try {
+            sessionStorage.setItem(
+                RECEIVE_DRAFT_KEY,
+                JSON.stringify({
+                    addForm,
+                    draftSupplierName: pickedSupplierName,
+                    suggestions,
+                    showAllUnits,
+                    showAllCategories,
+                    addAttempted: true,
+                    reorderTouched: reorderTouchedRef.current,
+                    unitTouched: unitTouchedRef.current,
+                    categoryTouched: categoryTouchedRef.current,
+                }),
+            );
+        } catch {}
+        navigate(targetPath, { state: { fromStockIn: true, returnToReceiveModal: true } });
+    }
+
+    // Re-open Receive New Stock modal with preserved form draft when returning
+    // via the Back button after adding a supplier or category.
+    useEffect(() => {
+        if (!location.state?.reopenReceiveModal || draftRestoredRef.current) return;
+        draftRestoredRef.current = true;
+
+        let restoredAttempted = true;
+        try {
+            const raw = sessionStorage.getItem(RECEIVE_DRAFT_KEY);
+            if (raw) {
+                const draft = JSON.parse(raw);
+                const restoredForm = {
+                    ...EMPTY_ADD_FORM,
+                    ...(draft?.addForm ?? {}),
+                    supplier_id: draft?.addForm?.supplier_id != null ? String(draft.addForm.supplier_id) : '',
+                    category: draft?.addForm?.category != null ? String(draft.addForm.category) : '',
+                };
+                setAddForm(restoredForm);
+                setDraftSupplierName(String(draft?.draftSupplierName ?? ''));
+                setSuggestions(draft?.suggestions ?? {});
+                setShowAllUnits(Boolean(draft?.showAllUnits));
+                setShowAllCategories(Boolean(draft?.showAllCategories));
+                restoredAttempted = draft?.addAttempted !== undefined ? Boolean(draft.addAttempted) : true;
+                currentNameRef.current = '';
+                lastSuggestedName.current = '';
+                reorderTouchedRef.current = Boolean(draft?.reorderTouched);
+                unitTouchedRef.current = Boolean(draft?.unitTouched);
+                categoryTouchedRef.current = Boolean(draft?.categoryTouched);
+                sessionStorage.removeItem(RECEIVE_DRAFT_KEY);
+            }
+        } catch {}
+
+        setAddAttempted(restoredAttempted);
+        setAddError(null);
+        setAddFieldErrors({});
+        setAddOpen(true);
+        navigate('/stock-in', { replace: true, state: null });
+    }, [location.state?.reopenReceiveModal, navigate]);
 
     // Merge the ghost hints into any field left blank, so the preview values
     // are used on submit even though they were only placeholders. Anything the
@@ -469,14 +1182,24 @@ export default function StockIn() {
         return {
             ...addForm,
             sku: addForm.sku || suggestions.sku || '',
-            category: addForm.category || suggestions.category || '',
+            category: addForm.category || '',
         };
+    }
+
+    function resolveListedCategory(candidate) {
+        const raw = String(candidate ?? '').trim();
+        if (!raw || categoriesList.length === 0) {
+            return '';
+        }
+        return dropdownCategories.find((c) => c.toLowerCase() === raw.toLowerCase()) ?? '';
     }
 
     // Fill ONE field from its hint (Tab inside that field). Never overwrites
     // something the admin already typed.
     function acceptSuggestion(field) {
-        const value = suggestions[field];
+        const value = field === 'category'
+            ? resolveListedCategory(suggestions[field])
+            : suggestions[field];
         if (value == null || value === '') {
             return;
         }
@@ -489,12 +1212,12 @@ export default function StockIn() {
         });
     }
 
-    // Tab on the product-name field commits both hints at once.
+    // Tab on the product-name field commits the SKU hint only; category stays
+    // manual so the dropdown never auto-selects without user choice.
     function acceptAllSuggestions() {
         setAddForm((current) => ({
             ...current,
             sku: current.sku || suggestions.sku || '',
-            category: current.category || suggestions.category || '',
         }));
     }
 
@@ -530,10 +1253,11 @@ export default function StockIn() {
         setClearError(null);
 
         try {
-            const response = await del('/api/activity/recent?actions=stock_received');
+            const response = await del('/api/activity/recent?actions=stock_received,stock_adjusted,product_deactivated,product_reactivated');
 
             setClearConfirm(false);
             setActivity([]);
+            clearConnectedNav('productAdded');
             setActivityPage(1);
             setToast(response?.message ?? 'Activity list cleared.');
             await refresh();
@@ -544,38 +1268,217 @@ export default function StockIn() {
         }
     }
 
+    async function handleSeedProducts(indices) {
+        if (seeding) return;
+        setSeeding(true);
+        setSeedError(null);
+
+        try {
+            const response = await post('/api/inventory/seed', { indices });
+            setSeedModalOpen(false);
+            setToast(response?.message ?? 'Sample products added.');
+            notifyConnectedNav('productAdded', response?.created ?? indices.length);
+            if (Number(response?.created_categories) > 0) {
+                notifyConnectedNav('categoriesSynced', Number(response.created_categories));
+            }
+            if (Number(response?.created_suppliers) > 0) {
+                notifyConnectedNav('suppliersSynced', Number(response.created_suppliers));
+            }
+            await refresh();
+        } catch (err) {
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample products.');
+        } finally {
+            setSeeding(false);
+        }
+    }
+
+    async function handleDeleteAllConfirm() {
+        if (deletingAll) return;
+        setDeletingAll(true);
+        setDeleteAllError(null);
+
+        try {
+            const response = await del('/api/inventory');
+            setDeleteAllConfirm(false);
+            const deleted = Number(response?.deleted) || 0;
+            clearConnectedNav('productAdded');
+            if (deleted > 0) {
+                notifyConnectedNav('productAdded', -deleted, '/stock-in');
+            }
+            setToast(response?.message ?? 'All products deleted.');
+            await refresh();
+        } catch (err) {
+            setDeleteAllError(validationMessages(err)[0] ?? err.message ?? 'Could not delete products.');
+        } finally {
+            setDeletingAll(false);
+        }
+    }
+
     function stockInToast(response) {
         const name = response.product?.name ?? response.stock_in?.product_name;
         const { stock_before: before, stock_after: after, piece_delta: added } = response.stock_in ?? {};
 
-        return `${response.message} — ${name}: ${before} → ${after} (+${added} pcs)`;
+        return `${response.message} — ${name}: ${before} to ${after} (+${added} pcs)`;
     }
 
     async function handleReceive(event) {
         event.preventDefault();
         setReceiveSubmitting(true);
         setReceiveError(null);
-        setReceiveFieldErrors([]);
+        setReceiveFieldErrors({});
 
         try {
-            const response = await post('/api/inventory/stock-in', {
-                product_id: receiveForm.product_id || null,
-                product_name: receiveForm.product_name || null,
-                custom_sku: receiveForm.sku || null,
-                supplier_id: receiveForm.supplier_id || null,
-                quantity_received: receiveForm.quantity_received,
-                unit_of_measure: receiveForm.unit_of_measure || null,
-                note: receiveForm.note || null,
+            const baseName = String(receiveForm.product_name ?? '').trim();
+            const specDigits = String(receiveForm.spec_value ?? '').replace(/[^0-9]/g, '');
+            const unitMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === receiveForm.unit_choice);
+            const resolvedUnit = receiveForm.unit_choice === 'other'
+                ? (String(receiveForm.unit_other ?? '').trim() || null)
+                : (receiveForm.unit_choice || null);
+            const unitSuffix = receiveForm.unit_choice === 'other'
+                ? String(receiveForm.unit_other ?? '').trim()
+                : (unitMeta?.suffix ?? '');
+            const specSuffix = specDigits
+                ? (unitSuffix === 'AWG'
+                    ? `${specDigits} ${unitSuffix}`
+                    : `${specDigits}${unitSuffix}`)
+                : '';
+            const fullProductName = specSuffix && !baseName.toLowerCase().endsWith(specSuffix.toLowerCase())
+                ? `${baseName} ${specSuffix}`
+                : baseName;
+
+            const response = await put('/api/inventory/update', {
+                id: Number(receiveForm.product_id),
+                name: fullProductName,
+                sku: receiveForm.sku.trim(),
+                category: receiveForm.category || null,
+                price: Number(receiveForm.price ?? 0),
+                current_stock: Number(receiveForm.current_stock ?? 0),
+                reorder_threshold: Number(receiveForm.reorder_threshold ?? 0),
+                receiving_unit: resolvedUnit,
+                supplier_id: receiveForm.supplier_id ? Number(receiveForm.supplier_id) : null,
             });
 
-            setToast(stockInToast(response));
+            setToast(response?.message ?? 'Stock details updated successfully.');
             setReceiveOpen(false);
             await refresh();
         } catch (err) {
-            setReceiveError(err.message);
-            setReceiveFieldErrors(validationMessages(err));
+            const fieldMap = {};
+            const rawErrors = err.payload?.errors ?? {};
+            Object.entries(rawErrors).forEach(([k, v]) => {
+                const msg = Array.isArray(v) ? v[0] : v;
+                if (msg) fieldMap[k] = String(msg);
+            });
+            if (!fieldMap.sku && /sku/i.test(err.message ?? '')) {
+                fieldMap.sku = err.message;
+            }
+            setReceiveFieldErrors(fieldMap);
+            setReceiveError(Object.keys(fieldMap).length === 0 ? (validationMessages(err)[0] ?? err.message) : null);
         } finally {
             setReceiveSubmitting(false);
+        }
+    }
+
+    async function handleAddStock(event) {
+        event.preventDefault();
+        setAddStockSubmitting(true);
+        setAddStockError(null);
+        setAddStockFieldErrors([]);
+
+        try {
+            const resolvedNote = addStockForm.note_type === 'other'
+                ? (addStockForm.note.trim() || null)
+                : (addStockForm.note_type || null);
+
+            const response = await post('/api/inventory/stock-in', {
+                product_id: addStockForm.product_id || null,
+                supplier_id: addStockForm.supplier_id || null,
+                quantity_received: addStockForm.quantity_received,
+                unit_of_measure: addStockForm.unit_of_measure || null,
+                note: resolvedNote,
+            });
+
+            setToast(stockInToast(response));
+            setAddStockOpen(false);
+            notifyConnectedNav('stockReceived', 1);
+            await refresh();
+        } catch (err) {
+            setAddStockError(err.message);
+            setAddStockFieldErrors(validationMessages(err));
+        } finally {
+            setAddStockSubmitting(false);
+        }
+    }
+
+    async function handleAdjust(event) {
+        event.preventDefault();
+        if (!adjustProduct) return;
+        const parsedDelta = Number(adjustForm.delta);
+        if (!Number.isInteger(parsedDelta) || parsedDelta >= 0) {
+            setAdjustError('Delta must be a negative whole number (e.g. -1, -2).');
+            return;
+        }
+        setAdjustSaving(true);
+        setAdjustError(null);
+
+        try {
+            const response = await post('/api/inventory/adjust', {
+                product_id: adjustProduct.id,
+                delta: parsedDelta,
+                reason: adjustForm.reason,
+                reason_note: adjustForm.reason_note || null,
+            });
+
+            setToast(`${response.message}: ${response.adjustment.stock_before} to ${response.adjustment.stock_after}.`);
+            const adjustedDelta = Number(response.adjustment?.delta ?? adjustForm.delta);
+            if (adjustedDelta < 0) {
+                notifyConnectedNav('productDeactivated', adjustedDelta);
+            } else if (adjustedDelta > 0) {
+                notifyConnectedNav('productReactivated', adjustedDelta);
+            }
+            setAdjustProduct(null);
+            await refresh();
+        } catch (err) {
+            setAdjustError(validationMessages(err)[0] ?? err.message ?? 'Could not adjust stock.');
+        } finally {
+            setAdjustSaving(false);
+        }
+    }
+
+    async function handleDeactivate(event) {
+        event?.preventDefault();
+        if (!deactivateProduct) return;
+        setDeactivateSaving(true);
+        setDeactivateError(null);
+
+        try {
+            const response = await del(`/api/inventory/${deactivateProduct.id}`);
+            setToast(response?.message ?? 'Product deactivated.');
+            setDeactivateProduct(null);
+            notifyConnectedNav('productDeactivated', -1);
+            await refresh();
+        } catch (err) {
+            setDeactivateError(validationMessages(err)[0] ?? err.message ?? 'Could not deactivate product.');
+        } finally {
+            setDeactivateSaving(false);
+        }
+    }
+
+    async function handleReactivate(event) {
+        event?.preventDefault();
+        if (!reactivateProduct) return;
+        setReactivateSaving(true);
+        setReactivateError(null);
+
+        try {
+            const response = await del(`/api/inventory/${reactivateProduct.id}?reactivate=1`);
+            setToast(response?.message ?? 'Product reactivated.');
+            setReactivateProduct(null);
+            notifyConnectedNav('productReactivated', 1);
+            await refresh();
+        } catch (err) {
+            setReactivateError(validationMessages(err)[0] ?? err.message ?? 'Could not activate product.');
+        } finally {
+            setReactivateSaving(false);
         }
     }
 
@@ -583,33 +1486,75 @@ export default function StockIn() {
         event.preventDefault();
         setAddSubmitting(true);
         setAddError(null);
-        setAddFieldErrors([]);
+        setAddFieldErrors({});
 
         try {
             const merged = mergeSuggestions();
+            setAddAttempted(true);
+            if (suppliers.length === 0 || !merged.supplier_id || categoriesList.length === 0 || !String(merged.category ?? '').trim()) {
+                setAddSubmitting(false);
+                return;
+            }
+            const baseName = String(merged.name ?? '').trim();
+            const specDigits = String(merged.spec_value ?? '').replace(/[^0-9]/g, '');
+            const unitMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === merged.unit_choice);
+            const unitSuffix = merged.unit_choice === 'other'
+                ? String(merged.unit_other ?? '').trim()
+                : (unitMeta?.suffix ?? '');
+            const specSuffix = specDigits
+                ? (unitSuffix === 'AWG'
+                    ? `${specDigits} ${unitSuffix}`
+                    : `${specDigits}${unitSuffix}`)
+                : '';
+            const fullProductName = specSuffix && !baseName.toLowerCase().endsWith(specSuffix.toLowerCase())
+                ? `${baseName} ${specSuffix}`
+                : baseName;
 
             const response = await post('/api/inventory/stock-in', {
-                new_product_name: merged.name,
+                new_product_name: fullProductName,
                 custom_sku: merged.sku || null,
                 custom_category: merged.category || null,
                 unit_of_measure: merged.unit_choice === 'other' ? (merged.unit_other.trim() || null) : merged.unit_choice,
                 supplier_id: merged.supplier_id || null,
                 quantity_received: merged.quantity_received,
+                reorder_threshold: merged.reorder_threshold !== '' ? Number(merged.reorder_threshold) : 0,
                 note: merged.note_type === 'others' ? (merged.note || null) : 'Received',
             });
 
             clearTimeout(suggestTimer.current);
             setToast(stockInToast(response));
             setAddOpen(false);
+            rotatePlaceholderSample(placeholderSample.name, [fullProductName]);
             setAddForm(EMPTY_ADD_FORM);
             setSuggestions({});
             setSuggesting(false);
             lastSuggestedName.current = '';
             currentNameRef.current = '';
+            notifyConnectedNav('stockReceivedNew', 1);
+            if (response?.product?.id) {
+                // Pre-fetch AI price suggestion in the background so Products -> Add Price is instant.
+                prefetchPriceHint(
+                    response.product.id,
+                    response.product.name || fullProductName,
+                    response.product.receiving_unit || resolvedUnit || 'piece',
+                );
+            }
             await refresh();
         } catch (err) {
-            setAddError(err.message);
-            setAddFieldErrors(validationMessages(err));
+            const fieldMap = {};
+            const rawErrors = err.payload?.errors ?? {};
+            Object.entries(rawErrors).forEach(([k, v]) => {
+                const msg = Array.isArray(v) ? v[0] : v;
+                if (msg) fieldMap[k] = String(msg);
+            });
+            if (!fieldMap.custom_sku && /sku/i.test(err.message ?? '')) {
+                fieldMap.custom_sku = err.message;
+            }
+            if (!fieldMap.new_product_name && /product with this name/i.test(err.message ?? '')) {
+                fieldMap.new_product_name = err.message;
+            }
+            setAddFieldErrors(fieldMap);
+            setAddError(Object.keys(fieldMap).length === 0 ? (validationMessages(err)[0] ?? err.message) : null);
         } finally {
             setAddSubmitting(false);
         }
@@ -631,8 +1576,7 @@ export default function StockIn() {
         <div className="page">
             {/* Permanent header region (matches the Products page): the hero
                 stays put while the body loads, and carries its own load bar. */}
-            <section className={`page-hero${loading ? ' is-loading' : ''}`}>
-                <div className="page-loadbar" aria-hidden="true" />
+            <section className="page-hero">
                 <header className="page-head">
                     <div>
                         <h2>Stock Inventory</h2>
@@ -690,6 +1634,15 @@ export default function StockIn() {
                                     <span className="skeleton" style={{ height: 40 }} />
                                 </div>
                             </div>
+                        </div>
+                    </section>
+
+                    {/* Inner tabs skeleton */}
+                    <section className="card padded tabs-card">
+                        <div className="mode-tabs" aria-hidden="true">
+                            {STOCK_TABS.map((tab) => (
+                                <span key={tab.key} className="skeleton" style={{ width: 92, height: 32, borderRadius: 8 }} />
+                            ))}
                         </div>
                     </section>
 
@@ -768,27 +1721,66 @@ export default function StockIn() {
             {!loading && (
                 <>
                 {stats && (
-                    <div className="stat-grid">
-                        <article className="card stat">
-                            <span>Products</span>
-                            <strong>{stats.total_products}</strong>
-                            <small className="stat-hint">Items in the catalogue.</small>
-                        </article>
-                        <article className="card stat">
+                    <div className="stat-grid" ref={statGridRef}>
+                        <button
+                            type="button"
+                            className={`card stat stat-clickable${activeStat === 'products' ? ' is-active' : ''}`}
+                            onClick={() => {
+                                setActiveStat('products');
+                                setStockTab('all');
+                                clearFilters();
+                                setPage(1);
+                                if (location.search) navigate('/stock-in', { replace: true });
+                                stockTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }}
+                        >
+                            <span>Overall stocks</span>
+                            <strong>{products.length}</strong>
+                            <small className="stat-hint">All stock items across every status.</small>
+                        </button>
+                        <button
+                            type="button"
+                            className={`card stat stat-clickable${activeStat === 'low' ? ' is-active' : ''}`}
+                            onClick={() => {
+                                const next = stockTab === 'low' ? 'receive' : 'low';
+                                setActiveStat(next === 'low' ? 'low' : null);
+                                setStockTab(next);
+                                clearFilters();
+                                setPage(1);
+                                if (location.search) navigate('/stock-in', { replace: true });
+                                stockTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }}
+                        >
                             <span>Low stock</span>
                             <strong className={stats.low_stock_count > 0 ? 'text-warn' : ''}>{stats.low_stock_count}</strong>
                             <small className="stat-hint">At or below reorder threshold.</small>
-                        </article>
-                        <article className="card stat">
+                        </button>
+                        <button
+                            type="button"
+                            className={`card stat stat-clickable${activeStat === 'out' ? ' is-active' : ''}`}
+                            onClick={() => {
+                                const next = stockTab === 'out' ? 'receive' : 'out';
+                                setActiveStat(next === 'out' ? 'out' : null);
+                                setStockTab(next);
+                                clearFilters();
+                                setPage(1);
+                                if (location.search) navigate('/stock-in', { replace: true });
+                                stockTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }}
+                        >
                             <span>Critical stock</span>
                             <strong className={stats.critical_stock_count > 0 ? 'text-danger' : ''}>{stats.critical_stock_count ?? 0}</strong>
                             <small className="stat-hint">Out of stock or zero on hand.</small>
-                        </article>
-                        <article className="card stat">
+                        </button>
+                        <button
+                            type="button"
+                            className="card stat stat-clickable"
+                            onClick={() => navigate('/suppliers', { state: { fromStockIn: true } })}
+                        >
                             <span>Suppliers</span>
                             <strong>{stats.supplier_count}</strong>
                             <small className="stat-hint">Active suppliers.</small>
-                        </article>
+                        </button>
                     </div>
                 )}
 
@@ -801,7 +1793,7 @@ export default function StockIn() {
                             <p className="muted">Create a catalogue entry and record its first received stock.</p>
                         </div>
                         <button type="button" className="btn btn-primary" onClick={openAdd}>
-                            Receive Stock
+                            Receive New Stock
                         </button>
                     </div>
                 </section>
@@ -810,7 +1802,7 @@ export default function StockIn() {
                     <div className="filter-head">
                         <div>
                             <h3>Search & Filter Options</h3>
-                            <p className="muted">Narrow products by name, SKU, category, unit or stock level.</p>
+                            <p className="muted">Narrow products by name, SKU, category, unit or stock status.</p>
                         </div>
                     </div>
                     <div className="filter-shell">
@@ -843,12 +1835,13 @@ export default function StockIn() {
                                 </select>
                             </label>
                             <label className="field">
-                                <span>Stock level</span>
+                                <span>Stock status</span>
                                 <select className="input" value={levelFilter} onChange={(event) => setLevelFilter(event.target.value)}>
-                                    <option value="">All levels</option>
+                                    <option value="">All statuses</option>
                                     <option value="in">In stock</option>
                                     <option value="low">Low stock</option>
                                     <option value="out">Critical / out of stock</option>
+                                    <option value="defect">Defect items</option>
                                 </select>
                             </label>
                             <div className="field">
@@ -866,14 +1859,105 @@ export default function StockIn() {
                     </div>
                 </section>
 
+                <section className="card padded tabs-card">
+                    <div className="mode-tabs" role="tablist">
+                        {STOCK_TABS.map((tab) => (
+                            <button
+                                key={tab.key}
+                                type="button"
+                                role="tab"
+                                aria-selected={stockTab === tab.key}
+                                className={`mode-tab${stockTab === tab.key ? ' is-active' : ''}`}
+                                onClick={() => {
+                                    setStockTab(tab.key);
+                                    setActiveStat(tab.key === 'low' || tab.key === 'out' ? tab.key : null);
+                                    setPage(1);
+                                    if (location.search) navigate('/stock-in', { replace: true });
+                                }}
+                            >
+                                {tab.label}
+                            </button>
+                        ))}
+                    </div>
+                </section>
+
                 {/* One row per catalogue product (mirrors the products/receiving
                     data): the Receive action opens the stock-in modal with the
                     product pre-selected. */}
-                <section className="card padded">
+                <section className="card padded" ref={stockTableRef}>
                     <div className="filter-head">
                         <div>
-                            <h3>Stock Receiving</h3>
-                            <p className="muted">Overview of all products and their receiving status.</p>
+                            <h3>{activeTabMeta.title}</h3>
+                            <p className="muted">{activeTabMeta.description}</p>
+                        </div>
+                        <div className="activity-options" ref={stockOptionsRef}>
+                            <button
+                                type="button"
+                                className="icon-btn is-outlined"
+                                onClick={() => setStockOptionsOpen((open) => !open)}
+                                aria-haspopup="menu"
+                                aria-expanded={stockOptionsOpen}
+                                aria-label="Stock receiving options"
+                            >
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" aria-hidden="true">
+                                    <circle cx="12" cy="5" r="1.7" />
+                                    <circle cx="12" cy="12" r="1.7" />
+                                    <circle cx="12" cy="19" r="1.7" />
+                                </svg>
+                            </button>
+                            {stockOptionsOpen && (
+                                <div className="activity-options-panel" role="menu" aria-label="Stock receiving options">
+                                    <DevOnly>
+                                    <button
+                                        type="button"
+                                        className="activity-options-item"
+                                        role="menuitem"
+                                        disabled={seeding || deletingAll}
+                                        onClick={() => {
+                                            setStockOptionsOpen(false);
+                                            setSeedError(null);
+                                            setSeedModalOpen(true);
+                                        }}
+                                    >
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+                                            <path d="m3.3 7 8.7 5 8.7-5" />
+                                            <path d="M12 22V12" />
+                                        </svg>
+                                        <span>Add sample data</span>
+                                    </button>
+                                    </DevOnly>
+                                    <button
+                                        type="button"
+                                        className="activity-options-item activity-options-danger"
+                                        role="menuitem"
+                                        disabled={seeding || deletingAll}
+                                        onClick={() => {
+                                            setStockOptionsOpen(false);
+
+                                            if (products.length === 0) {
+                                                setEmptyNotice({
+                                                    title: 'No products to delete',
+                                                    description: 'The stock list is already empty. Receive a new product first.',
+                                                });
+                                                return;
+                                            }
+
+                                            setDeleteAllError(null);
+                                            setDeleteAllConfirm(true);
+                                        }}
+                                    >
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <path d="M3 6h18" />
+                                            <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                                            <path d="M10 11v6" />
+                                            <path d="M14 11v6" />
+                                        </svg>
+                                        <span>Delete all products</span>
+                                    </button>
+                                </div>
+                            )}
                         </div>
                     </div>
                     <div className="table-shell">
@@ -885,63 +1969,133 @@ export default function StockIn() {
                                             className="sort-header"
                                             onClick={() => toggleSort('name')}
                                         >
-                                            Product{sortBy === 'name' && sortDir === 'asc' ? ' ▲' : sortBy === 'name' ? ' ▼' : ''}
+                                            Product
+                                            <span className={`sort-indicator${sortBy === 'name' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'name' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th
                                             className="sort-header"
-                                            onClick={() => toggleSort('sku')}
-                                            title="Stock Keeping Unit"
+                                            onClick={() => toggleSort('last_supplier_name')}
                                         >
-                                            SKU{sortBy === 'sku' && sortDir === 'asc' ? ' ▲' : sortBy === 'sku' ? ' ▼' : ''}
-                                            <span className="th-sub">Stock Keeping Unit</span>
-                                        </th>
-                                        <th
-                                            className="sort-header"
-                                            onClick={() => toggleSort('category')}
-                                        >
-                                            Category{sortBy === 'category' && sortDir === 'asc' ? ' ▲' : sortBy === 'category' ? ' ▼' : ''}
+                                            Supplier
+                                            <span className={`sort-indicator${sortBy === 'last_supplier_name' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'last_supplier_name' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th
                                             className="sort-header"
                                             onClick={() => toggleSort('current_stock')}
                                         >
-                                            Current stock{sortBy === 'current_stock' && sortDir === 'asc' ? ' ▲' : sortBy === 'current_stock' ? ' ▼' : ''}
+                                            <span className="sort-header-inner">
+                                                <span>Current<br />stock</span>
+                                                <span className={`sort-indicator${sortBy === 'current_stock' ? ' is-active' : ''}`} aria-hidden="true">
+                                                    {sortBy === 'current_stock' && sortDir === 'desc' ? '▼' : '▲'}
+                                                </span>
+                                            </span>
                                         </th>
                                         <th
                                             className="sort-header"
-                                            onClick={() => toggleSort('receiving_unit')}
+                                            onClick={() => toggleSort('reorder_threshold')}
                                         >
-                                            Unit{sortBy === 'receiving_unit' && sortDir === 'asc' ? ' ▲' : sortBy === 'receiving_unit' ? ' ▼' : ''}
+                                            <span className="sort-header-inner">
+                                                <span>Reorder<br />at</span>
+                                                <span className={`sort-indicator${sortBy === 'reorder_threshold' ? ' is-active' : ''}`} aria-hidden="true">
+                                                    {sortBy === 'reorder_threshold' && sortDir === 'desc' ? '▼' : '▲'}
+                                                </span>
+                                            </span>
                                         </th>
                                         <th
                                             className="sort-header"
                                             onClick={() => toggleSort('last_received_at')}
                                         >
-                                            Latest received{sortBy === 'last_received_at' && sortDir === 'asc' ? ' ▲' : sortBy === 'last_received_at' ? ' ▼' : ''}
+                                            <span className="sort-header-inner">
+                                                <span>Latest<br />received</span>
+                                                <span className={`sort-indicator${sortBy === 'last_received_at' ? ' is-active' : ''}`} aria-hidden="true">
+                                                    {sortBy === 'last_received_at' && sortDir === 'desc' ? '▼' : '▲'}
+                                                </span>
+                                            </span>
+                                        </th>
+                                        <th
+                                            className="sort-header"
+                                            onClick={() => toggleSort('status')}
+                                        >
+                                            Status
+                                            <span className={`sort-indicator${sortBy === 'status' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'status' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th>Actions</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     {pagedProducts.map((product) => (
-                                        <tr key={product.id}>
+                                        <tr
+                                            key={product.id}
+                                            data-product-id={product.id}
+                                            className={`row-clickable${!product.is_active ? ' row-inactive' : ''}`}
+                                            onClick={() => setViewingStock(product)}
+                                        >
                                             <td>
                                                 {highlight(product.name, search.trim())}
                                             </td>
-                                            <td className="mono">{product.sku}</td>
-                                            <td>{product.category || '—'}</td>
+                                            <td>{product.last_supplier_name || '—'}</td>
                                             <td>{product.current_stock}</td>
-                                            <td>{product.receiving_unit || '—'}</td>
-                                            <td>
+                                            <td>{product.reorder_threshold}</td>
+                                            <td className="txn-date" style={{ fontSize: '0.82em' }}>
                                                 {product.last_received_at
                                                     ? timeAgo(product.last_received_at)
                                                     : timeAgo(product.created_at)
                                                 }
                                             </td>
-                                            <td className="actions-cell">
+                                            <td>
+                                                {(() => {
+                                                    const st = stockStatusPill(product);
+                                                    return st.label
+                                                        ? <span className={`pill ${st.className}`}>{st.label}</span>
+                                                        : <span className="muted">—</span>;
+                                                })()}
+                                            </td>
+                                            <td
+                                                className="actions-cell"
+                                                onClick={(e) => e.stopPropagation()}
+                                            >
                                                 <Tooltip
-                                                    label="Edit stock received"
+                                                    label={product.is_defect ? 'Defect items cannot add stock' : 'Add stock'}
                                                     className="btn btn-ghost btn-sm action-icon-btn"
+                                                    disabled={Boolean(product.is_defect)}
+                                                    onClick={() => openAddStock(product)}
+                                                >
+                                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                        <path d="M12 5v14M5 12h14" />
+                                                    </svg>
+                                                </Tooltip>
+                                                <Tooltip
+                                                    label={product.is_defect ? 'Defect items cannot be adjusted' : 'Adjust stock'}
+                                                    className="btn btn-ghost btn-sm action-icon-btn"
+                                                    disabled={Boolean(product.is_defect)}
+                                                    onClick={() => {
+                                                        setAdjustProduct(product);
+                                                        setAdjustForm({ delta: '', reason: 'damaged', reason_note: '' });
+                                                        setAdjustError(null);
+                                                    }}
+                                                >
+                                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                        <line x1="21" x2="14" y1="4" y2="4" />
+                                                        <line x1="10" x2="3" y1="4" y2="4" />
+                                                        <line x1="21" x2="12" y1="12" y2="12" />
+                                                        <line x1="8" x2="3" y1="12" y2="12" />
+                                                        <line x1="21" x2="16" y1="20" y2="20" />
+                                                        <line x1="12" x2="3" y1="20" y2="20" />
+                                                        <line x1="14" x2="14" y1="2" y2="6" />
+                                                        <line x1="8" x2="8" y1="10" y2="14" />
+                                                        <line x1="16" x2="16" y1="18" y2="22" />
+                                                    </svg>
+                                                </Tooltip>
+                                                <Tooltip
+                                                    label={product.is_defect ? 'Defect items cannot be edited' : 'Edit stock'}
+                                                    className="btn btn-ghost btn-sm action-icon-btn"
+                                                    disabled={Boolean(product.is_defect)}
                                                     onClick={() => openReceive(product)}
                                                 >
                                                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -949,6 +2103,35 @@ export default function StockIn() {
                                                         <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
                                                     </svg>
                                                 </Tooltip>
+                                                {product.is_active ? (
+                                                    <Tooltip
+                                                        label="Deactivate"
+                                                        className="btn btn-ghost btn-sm btn-danger-text action-toggle action-icon-btn"
+                                                        onClick={() => {
+                                                            setDeactivateProduct(product);
+                                                            setDeactivateError(null);
+                                                        }}
+                                                    >
+                                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                            <circle cx="12" cy="12" r="9" />
+                                                            <path d="m5.6 5.6 12.8 12.8" />
+                                                        </svg>
+                                                    </Tooltip>
+                                                ) : (
+                                                    <Tooltip
+                                                        label="Activate"
+                                                        className="btn btn-ghost btn-sm btn-success-text action-toggle action-icon-btn"
+                                                        onClick={() => {
+                                                            setReactivateProduct(product);
+                                                            setReactivateError(null);
+                                                        }}
+                                                    >
+                                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                            <circle cx="12" cy="12" r="9" />
+                                                            <path d="m8.5 12 2.5 2.5 4.5-5" />
+                                                        </svg>
+                                                    </Tooltip>
+                                                )}
                                             </td>
                                         </tr>
                                     ))}
@@ -956,7 +2139,7 @@ export default function StockIn() {
                             </table>
 
                             {filteredProducts.length === 0 && (
-                                <div className="table-empty">
+                                <div className="table-empty table-empty-solid">
                                     <span className="table-empty-icon" aria-hidden="true">
                                         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                                             <circle cx="11" cy="11" r="8" />
@@ -965,10 +2148,10 @@ export default function StockIn() {
                                         </svg>
                                     </span>
                                     <p className="table-empty-title">
-                                        {hasActiveFilters ? 'No results found' : 'No products yet'}
+                                        {hasActiveFilters ? 'No results found' : activeTabMeta.emptyTitle}
                                     </p>
                                     <p className="table-empty-sub">
-                                        {hasActiveFilters ? 'Try adjusting your search or filters.' : 'Add a product to get started.'}
+                                        {hasActiveFilters ? 'Try adjusting your search or filters.' : activeTabMeta.emptySub}
                                     </p>
                                 </div>
                             )}
@@ -1034,6 +2217,15 @@ export default function StockIn() {
                                         role="menuitem"
                                         onClick={() => {
                                             setActivityOptionsOpen(false);
+
+                                            if (activity.length === 0) {
+                                                setEmptyNotice({
+                                                    title: 'Nothing to clear',
+                                                    description: 'The activity list is already empty. Receive stock and its activity will show up here.',
+                                                });
+                                                return;
+                                            }
+
                                             setClearError(null);
                                             setClearConfirm(true);
                                         }}
@@ -1135,111 +2327,396 @@ export default function StockIn() {
                 </>
             )}
 
-            {receiveOpen && (
-                <Modal bare noClose className="modal-edit" onClose={resetReceive}>
-                    <form className="form" onSubmit={handleReceive}>
-                        <div className="confirm-dialog confirm-dialog-info">
-                            <span className="confirm-dialog-icon" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5Z" />
-                                </svg>
-                            </span>
-                            <div className="confirm-dialog-body">
-                                <p className="confirm-dialog-title">Edit Stock</p>
-                                <p className="muted confirm-dialog-text">Update the receiving details for this product.</p>
-                            </div>
+            {adjustProduct && (
+                <Modal
+                    title="Adjust stock"
+                    titleIcon={(
+                        <span className="modal-title-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <line x1="21" x2="14" y1="4" y2="4" />
+                                <line x1="10" x2="3" y1="4" y2="4" />
+                                <line x1="21" x2="12" y1="12" y2="12" />
+                                <line x1="8" x2="3" y1="12" y2="12" />
+                                <line x1="21" x2="16" y1="20" y2="20" />
+                                <line x1="12" x2="3" y1="20" y2="20" />
+                                <line x1="14" x2="14" y1="2" y2="6" />
+                                <line x1="8" x2="8" y1="10" y2="14" />
+                                <line x1="16" x2="16" y1="18" y2="22" />
+                            </svg>
+                        </span>
+                    )}
+                    noClose
+                    className="modal-adjust"
+                    onClose={() => setAdjustProduct(null)}
+                >
+                    <form className="form" onSubmit={handleAdjust}>
+                        <div className="field">
+                            <span className="field-label">Product</span>
+                            <div className="readonly-value readonly-static">{adjustProduct.name}</div>
                         </div>
-                        {/* Both fields are editable: the modal opens prefilled from
-                            the clicked row, and a corrected name or SKU is saved
-                            together with the receive. */}
                         <div className="field-row">
                             <label className="field">
-                                <span>Product name</span>
+                                <span className="field-label">
+                                    Delta <span className="text-danger">*</span>
+                                </span>
                                 <input
+                                    type="text"
+                                    inputMode="numeric"
                                     className="input"
-                                    type="text"
                                     required
-                                    maxLength={255}
-                                    value={receiveForm.product_name}
-                                    onChange={(event) => setReceiveField('product_name', event.target.value)}
+                                    placeholder="e.g. -2"
+                                    value={adjustForm.delta}
+                                    onChange={(event) => {
+                                        const raw = event.target.value;
+                                        if (raw === '' || raw === '-') {
+                                            setAdjustForm((c) => ({ ...c, delta: raw }));
+                                            setAdjustError(null);
+                                            return;
+                                        }
+                                        const digits = raw.replace(/[^0-9]/g, '').replace(/^0+/, '');
+                                        setAdjustForm((c) => ({
+                                            ...c,
+                                            delta: digits ? `-${digits}` : '',
+                                        }));
+                                        setAdjustError(null);
+                                    }}
                                 />
                             </label>
-                        </div>
-
-                        <div className="field-row">
                             <label className="field">
-                                <span>SKU code</span>
-                                <input
-                                    className="input mono"
-                                    type="text"
-                                    maxLength={50}
-                                    value={receiveForm.sku}
-                                    onChange={(event) => setReceiveField('sku', event.target.value)}
-                                />
-                            </label>
-                            {selected && (
-                                <div className="field">
-                                    <span>On hand now</span>
-                                    <div className="readonly-value">{selected.current_stock} {selected.receiving_unit}</div>
-                                </div>
-                            )}
-                        </div>
-
-                        <div className="field-row">
-                            <label className="field">
-                                <span>Supplier</span>
-                                <select className="input" {...receiveInput('supplier_id')}>
-                                    <option value="">No supplier</option>
-                                    {suppliers.map((supplier) => (
-                                        <option key={supplier.id} value={supplier.id}>
-                                            {supplier.name}
-                                        </option>
+                                <span className="field-label">
+                                    Reason <span className="text-danger">*</span>
+                                </span>
+                                <select
+                                    className="input"
+                                    value={adjustForm.reason}
+                                    onChange={(event) => setAdjustForm((c) => ({ ...c, reason: event.target.value }))}
+                                >
+                                    {ADJUST_REASONS.map((reason) => (
+                                        <option key={reason.value} value={reason.value}>{reason.label}</option>
                                     ))}
                                 </select>
                             </label>
-                            <label className="field">
-                                <span>Receiving unit</span>
-                                <input
-                                    type="text"
-                                    className="input"
-                                    maxLength={20}
-                                    placeholder="e.g. Per piece"
-                                    {...receiveInput('unit_of_measure')}
-                                />
-                            </label>
+                        </div>
+                        <label className="field">
+                            <span className="field-label">Note</span>
+                            <input
+                                type="text"
+                                maxLength={255}
+                                placeholder="e.g. Dented items found in box"
+                                value={adjustForm.reason_note}
+                                onChange={(event) => setAdjustForm((c) => ({ ...c, reason_note: event.target.value }))}
+                            />
+                        </label>
+
+                        <div className="modal-actions modal-actions-center">
+                            <button type="button" className="btn btn-ghost" onClick={() => setAdjustProduct(null)}>Cancel</button>
+                            <button type="submit" className="btn btn-primary" disabled={adjustSaving}>
+                                {adjustSaving ? 'Applying…' : 'Apply adjustment'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
+            )}
+
+            {deactivateProduct && (
+                <ConfirmDialog
+                    tone="danger"
+                    title={<>Deactivate <strong>{deactivateProduct.name}</strong>?</>}
+                    description="This removes the product from the active catalogue. Its stock history and transactions are preserved, and the SKU stays reserved."
+                    confirmLabel="Deactivate"
+                    loadingLabel="Deactivating…"
+                    loading={deactivateSaving}
+                    error={deactivateError}
+                    onConfirm={handleDeactivate}
+                    onCancel={() => setDeactivateProduct(null)}
+                />
+            )}
+
+            {reactivateProduct && (
+                <ConfirmDialog
+                    tone="info"
+                    title={<>Activate <strong>{reactivateProduct.name}</strong>?</>}
+                    description="This puts the product back into the active catalogue so it shows in the Product List and the POS catalog again."
+                    confirmLabel="Activate"
+                    loadingLabel="Activating…"
+                    loading={reactivateSaving}
+                    error={reactivateError}
+                    onConfirm={handleReactivate}
+                    onCancel={() => setReactivateProduct(null)}
+                />
+            )}
+
+            {receiveOpen && (
+                <Modal
+                    title="Edit Stock"
+                    titleIcon={(
+                        <span className="modal-title-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5Z" />
+                            </svg>
+                        </span>
+                    )}
+                    noClose
+                    className="modal-receive-wide"
+                    onClose={resetReceive}
+                >
+                    <form className="form" onSubmit={handleReceive}>
+
+                        <div className="receive-modal-grid">
+                            <div className="receive-modal-main">
+                                <div className="field-row">
+                                    <label className="field">
+                                        <span>Product name</span>
+                                        <input
+                                            className="input"
+                                            type="text"
+                                            required
+                                            maxLength={255}
+                                            value={receiveForm.product_name}
+                                            onChange={(event) => {
+                                                setReceiveField('product_name', event.target.value);
+                                                setReceiveFieldErrors((prev) => ({ ...prev, name: undefined }));
+                                            }}
+                                        />
+                                    </label>
+                                    <span aria-hidden="true" />
+                                </div>
+
+                                <div className="field-row">
+                                    <label className="field">
+                                        <span>Product size</span>
+                                        <input
+                                            type="text"
+                                            inputMode="numeric"
+                                            className="input"
+                                            maxLength={10}
+                                            placeholder="e.g. 2"
+                                            value={receiveForm.spec_value ?? ''}
+                                            onChange={(event) => setReceiveField('spec_value', event.target.value.replace(/[^0-9]/g, ''))}
+                                        />
+                                    </label>
+                                    <label className="field">
+                                        <span>Receiving unit</span>
+                                        {receiveForm.unit_choice === 'other' ? (
+                                            <div className="unit-other-wrap">
+                                                <input
+                                                    type="text"
+                                                    className="input"
+                                                    maxLength={20}
+                                                    placeholder="Specify unit…"
+                                                    value={receiveForm.unit_other ?? ''}
+                                                    onChange={(event) => setReceiveField('unit_other', event.target.value)}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    className="unit-other-back"
+                                                    title="Choose from unit list"
+                                                    aria-label="Choose from unit list"
+                                                    onClick={() => setReceiveForm((c) => ({ ...c, unit_choice: 'piece', unit_other: '' }))}
+                                                >
+                                                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                        <path d="m6 9 6 6 6-6" />
+                                                    </svg>
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <select
+                                                className="input"
+                                                value={receiveForm.unit_choice ?? 'piece'}
+                                                onChange={(event) => setReceiveField('unit_choice', event.target.value)}
+                                            >
+                                                {RECEIVING_UNIT_OPTIONS.map((opt) => (
+                                                    <option key={opt.value} value={opt.value}>
+                                                        {opt.label}
+                                                    </option>
+                                                ))}
+                                                <option value="other">Other…</option>
+                                            </select>
+                                        )}
+                                    </label>
+                                </div>
+
+                                <div className="field-row">
+                                    <label className="field">
+                                        <span>SKU code</span>
+                                        <input
+                                            className="input mono"
+                                            type="text"
+                                            required
+                                            maxLength={50}
+                                            value={receiveForm.sku}
+                                            onChange={(event) => {
+                                                setReceiveField('sku', event.target.value);
+                                                setReceiveFieldErrors((prev) => ({ ...prev, sku: undefined }));
+                                            }}
+                                        />
+                                    </label>
+                                    <span aria-hidden="true" />
+                                </div>
+
+                                <div className="field-row">
+                                    <div className="field">
+                                        <span>Current stock</span>
+                                        <div className="readonly-field">{receiveForm.current_stock}</div>
+                                    </div>
+                                    <label className="field">
+                                        <span>Reorder threshold</span>
+                                        <input
+                                            className="input"
+                                            type="number"
+                                            min="0"
+                                            step="1"
+                                            required
+                                            value={receiveForm.reorder_threshold}
+                                            onChange={(event) => setReceiveField('reorder_threshold', event.target.value)}
+                                        />
+                                    </label>
+                                </div>
+                            </div>
+
+                            <div className="receive-modal-aside">
+                                <label className="field">
+                                    <span>Supplier</span>
+                                    <select className="input" disabled={suppliers.length === 0} {...receiveInput('supplier_id')}>
+                                        <option value="" disabled hidden>No supplier</option>
+                                        {suppliers.map((supplier) => (
+                                            <option key={supplier.id} value={supplier.id}>
+                                                {supplier.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                                <label className="field">
+                                    <span>Category</span>
+                                    <select
+                                        className="input"
+                                        disabled={dropdownCategories.length === 0}
+                                        value={receiveForm.category}
+                                        onChange={(event) => setReceiveField('category', event.target.value)}
+                                    >
+                                        <option value="" disabled hidden>No category</option>
+                                        {dropdownCategories.map((cat) => (
+                                            <option key={cat} value={cat}>
+                                                {cat}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                            </div>
                         </div>
 
-                        <div className="field-row-split">
+                        <div className="modal-actions modal-actions-center">
+                            <button type="button" className="btn btn-ghost" onClick={resetReceive}>Cancel</button>
+                            <button type="submit" className="btn btn-primary" disabled={receiveSubmitting}>
+                                {receiveSubmitting ? 'Saving…' : 'Save changes'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
+            )}
+
+            {addStockOpen && (
+                <Modal
+                    title="Add Stock"
+                    titleIcon={(
+                        <span className="modal-title-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M12 5v14M5 12h14" />
+                            </svg>
+                        </span>
+                    )}
+                    noClose
+                    className="modal-adjust"
+                    onClose={resetAddStock}
+                >
+                    <form className="form" onSubmit={handleAddStock}>
+                        <div className="field">
+                            <span className="field-label">Product</span>
+                            <div className="readonly-field">{addStockForm.product_name}</div>
+                        </div>
+                        <div className="field">
+                            <span className="field-label">Note</span>
+                            {addStockForm.note_type === 'other' ? (
+                                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                    <input
+                                        type="text"
+                                        className="input"
+                                        style={{ paddingRight: 36 }}
+                                        maxLength={255}
+                                        placeholder="Delivery receipt number, remarks…"
+                                        autoFocus
+                                        value={addStockForm.note}
+                                        onChange={(event) => setAddStockForm((c) => ({ ...c, note: event.target.value }))}
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => setAddStockForm((c) => ({ ...c, note_type: '', note: '' }))}
+                                        title="Back to note list"
+                                        aria-label="Back to note list"
+                                        style={{
+                                            position: 'absolute',
+                                            right: 4,
+                                            top: '50%',
+                                            transform: 'translateY(-50%)',
+                                            width: 28,
+                                            height: 28,
+                                            border: 'none',
+                                            background: 'transparent',
+                                            color: 'var(--muted)',
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            borderRadius: 6,
+                                        }}
+                                    >
+                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                            <polyline points="6 9 12 15 18 9" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            ) : (
+                                <select
+                                    className="input"
+                                    value={addStockForm.note_type}
+                                    onChange={(event) => setAddStockForm((c) => ({
+                                        ...c,
+                                        note_type: event.target.value,
+                                        note: '',
+                                    }))}
+                                >
+                                    <option value="" disabled hidden>Select note</option>
+                                    <option value="Received">Received</option>
+                                    <option value="other">Other…</option>
+                                </select>
+                            )}
+                        </div>
+                        <div className="field-row">
+                            <div className="field">
+                                <span className="field-label">Current stock</span>
+                                <div className="readonly-field">{addStockForm.current_stock}</div>
+                            </div>
                             <label className="field">
-                                <span>Received qty *</span>
+                                <span className="field-label">Quantity to add <span className="text-danger">*</span></span>
                                 <input
                                     type="number"
+                                    className="input"
                                     min="1"
                                     step="1"
                                     required
                                     autoFocus
                                     placeholder="e.g. 10"
-                                    {...receiveInput('quantity_received')}
+                                    value={addStockForm.quantity_received}
+                                    onChange={(event) => setAddStockForm((c) => ({ ...c, quantity_received: event.target.value }))}
                                 />
-                            </label>
-                            <label className="field">
-                                <span>Note</span>
-                                <input type="text" maxLength={255} placeholder="Delivery receipt #, remarks…" {...receiveInput('note')} />
                             </label>
                         </div>
 
-                        {receiveError && (
-                            <div className="alert alert-error" role="alert">
-                                <span>{receiveError}</span>
-                                <FieldError messages={receiveFieldErrors} />
-                            </div>
-                        )}
-
                         <div className="modal-actions modal-actions-center">
-                            <button type="button" className="btn btn-ghost" onClick={resetReceive}>Cancel</button>
-                            <button type="submit" className="btn btn-primary" disabled={receiveSubmitting}>
-                                {receiveSubmitting ? 'Receiving…' : 'Receive'}
+                            <button type="button" className="btn btn-ghost" onClick={resetAddStock}>Cancel</button>
+                            <button type="submit" className="btn btn-primary" disabled={addStockSubmitting}>
+                                {addStockSubmitting ? 'Adding…' : 'Add stock'}
                             </button>
                         </div>
                     </form>
@@ -1247,177 +2724,401 @@ export default function StockIn() {
             )}
 
             {addOpen && (
-                <Modal title={(
-                    <span className="activity-detail-title">
-                        <span className="activity-detail-infoicon" aria-hidden="true">
-                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <circle cx="12" cy="12" r="9" />
-                                <path d="M12 11v5M12 8h.01" />
-                            </svg>
+                <Modal
+                    title={(
+                        <span className="activity-detail-title">
+                            <span className="activity-detail-infoicon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M12 3v9" />
+                                    <path d="m9 9 3 3 3-3" />
+                                    <rect x="3" y="13" width="18" height="8" rx="2" />
+                                </svg>
+                            </span>
+                            Receive New Stock
                         </span>
-                        New Product
-                    </span>
-                )} onClose={resetAdd} noClose loading={suggesting}>
+                    )}
+                    className="modal-receive-wide"
+                    onClose={resetAdd}
+                    noClose
+                    loading={suggesting}
+                >
                     <form className="form" onSubmit={handleAdd}>
-                        <div className="field-row">
-                            <label className="field">
-                                <span className="field-label">New product name <InfoTip text="The product name as it will appear in the catalogue." /><span className="text-danger">*</span></span>
-                                <input
-                                    type="text"
-                                    required
-                                    maxLength={255}
-                                    placeholder="e.g. Paint Brush"
-                                    autoFocus
-                                    value={addForm.name}
-                                    onChange={(event) => setAddForm((current) => ({ ...current, name: event.target.value }))}
-                                    onKeyDown={handleNameTab}
-                                />
-                            </label>
-                            <label className="field">
-                                <span className="field-label">Quantity received <InfoTip text="How many units were received in this stock-in." /><span className="text-danger">*</span></span>
-                                <input
-                                    type="number"
-                                    min="1"
-                                    step="1"
-                                    required
-                                    placeholder="e.g. 10"
-                                    {...addInput('quantity_received')}
-                                />
-                            </label>
-                        </div>
-                        <div className="choice-field">
-                            <span className="field-label">Receiving unit <InfoTip text="The unit each quantity is counted in, such as per piece or per kilo." /></span>
-                            <div className="choice-list">
-                                <label className="choice-item">
-                                    <input
-                                        type="checkbox"
-                                        name="unit_choice"
-                                        checked={addForm.unit_choice === 'piece'}
-                                        onChange={() => setAddForm((current) => ({ ...current, unit_choice: current.unit_choice === 'piece' ? '' : 'piece' }))}
-                                    />
-                                    <span>Per piece</span>
-                                </label>
-                                <label className="choice-item">
-                                    <input
-                                        type="checkbox"
-                                        name="unit_choice"
-                                        checked={addForm.unit_choice === 'kilogram'}
-                                        onChange={() => setAddForm((current) => ({ ...current, unit_choice: current.unit_choice === 'kilogram' ? '' : 'kilogram' }))}
-                                    />
-                                    <span>Per kilo</span>
-                                </label>
-                                <div className="choice-item choice-item-other">
-                                    <label className="choice-item-radio">
+                        <div className="receive-modal-grid">
+                            <div className="receive-modal-main">
+                                <div className="field-row">
+                                    <label className="field">
+                                        <span className="field-label">New product name <InfoTip text="The product name as it will appear in the catalogue." /><span className="text-danger">*</span></span>
                                         <input
-                                            type="checkbox"
-                                            name="unit_choice"
-                                            checked={addForm.unit_choice === 'other'}
-                                            onChange={() => setAddForm((current) => ({ ...current, unit_choice: current.unit_choice === 'other' ? '' : 'other' }))}
+                                            type="text"
+                                            required
+                                            maxLength={255}
+                                            placeholder={placeholderSample.name}
+                                            autoFocus
+                                            value={addForm.name}
+                                            onChange={(event) => {
+                                                const nextName = event.target.value;
+                                                const rule = matchUnitSuggestion(nextName);
+                                                setShowAllUnits(false);
+                                                setShowAllCategories(false);
+                                                setAddForm((current) => {
+                                                    const next = { ...current, name: nextName };
+                                                    if (!unitTouchedRef.current && rule) {
+                                                        next.unit_choice = rule.defaultUnit;
+                                                    }
+                                                    return next;
+                                                });
+                                                if (addFieldErrors.new_product_name) {
+                                                    setAddFieldErrors((prev) => ({ ...prev, new_product_name: undefined }));
+                                                }
+                                            }}
                                         />
-                                        <span>Other:</span>
                                     </label>
-                                    <input
-                                        type="text"
-                                        className="input choice-item-input"
-                                        maxLength={20}
-                                        placeholder="Please specify"
-                                        value={addForm.unit_other}
-                                        onChange={(event) => setAddForm((current) => ({ ...current, unit_other: event.target.value }))}
-                                        disabled={addForm.unit_choice !== 'other'}
-                                    />
+                                    <span aria-hidden="true" />
                                 </div>
-                            </div>
-                        </div>
-                        <div className="field-row">
-                            <label className="field">
-                                <span className="field-label">SKU <InfoTip text="Item code used to identify the product." /></span>
-                                <input
-                                    type="text"
-                                    className="mono"
-                                    maxLength={50}
-                                    placeholder={suggestions.sku || 'e.g. PAI-BRU'}
-                                    value={addForm.sku}
-                                    onChange={(event) => setAddForm((current) => ({ ...current, sku: event.target.value.toUpperCase() }))}
-                                    onKeyDown={handleSuggestionTab('sku')}
-                                    disabled={suggesting}
-                                />
-                            </label>
-                            <label className="field">
-                                <span className="field-label">Category <InfoTip text="Groups products for easier filtering." /></span>
-                                <input
-                                    type="text"
-                                    maxLength={100}
-                                    placeholder={suggestions.category || 'e.g. Paint & Sundries'}
-                                    value={addForm.category}
-                                    onChange={(event) => setAddForm((current) => ({ ...current, category: event.target.value }))}
-                                    onKeyDown={handleSuggestionTab('category')}
-                                    disabled={suggesting}
-                                />
-                            </label>
-                        </div>
-                        <div className="field-row">
-                            <label className="field">
-                                <span className="field-label">Supplier <InfoTip text="Supplier who delivered the stock. Choose 'No supplier' if none." /></span>
-                                <select className="input" {...addInput('supplier_id')}>
-                                    <option value="">No supplier</option>
-                                    {suppliers.map((supplier) => (
-                                        <option key={supplier.id} value={supplier.id}>
-                                            {supplier.name}
-                                        </option>
-                                    ))}
-                                </select>
-                            </label>
-                            {/* Spacer keeps Supplier at its half-width column now
-                                that Note moved to its own row below. */}
-                            <span aria-hidden="true" />
-                        </div>
-                        <div className="choice-field">
-                            <span className="field-label">Note <InfoTip text="Optional remarks such as delivery receipt number." /></span>
-                            <div className="choice-list">
-                                <label className="choice-item">
-                                    <input
-                                        type="checkbox"
-                                        name="note_type"
-                                        value="received"
-                                        checked={addForm.note_type === 'received'}
-                                        onChange={() => setAddForm((current) => ({ ...current, note_type: current.note_type === 'received' ? '' : 'received' }))}
-                                    />
-                                    <span>Received</span>
-                                </label>
-                                <div className="choice-item choice-item-other">
-                                    <label className="choice-item-radio">
-                                        <input
-                                            type="checkbox"
-                                            name="note_type"
-                                            value="others"
-                                            checked={addForm.note_type === 'others'}
-                                            onChange={() => setAddForm((current) => ({ ...current, note_type: current.note_type === 'others' ? '' : 'others' }))}
-                                        />
-                                        <span>Others:</span>
-                                    </label>
-                                    <input
-                                        type="text"
-                                        className="input choice-item-input"
-                                        maxLength={255}
-                                        placeholder="Delivery receipt #, remarks…"
-                                        value={addForm.note}
-                                        onChange={(event) => setAddForm((current) => ({ ...current, note: event.target.value }))}
-                                        disabled={addForm.note_type !== 'others'}
-                                    />
-                                </div>
-                            </div>
-                        </div>
+                                {(() => {
+                                    const rule = matchUnitSuggestion(addForm.name);
+                                    const unitOptionsToShow = rule && !showAllUnits
+                                        ? RECEIVING_UNIT_OPTIONS.filter((opt) => rule.units.includes(opt.value) || opt.value === addForm.unit_choice)
+                                        : RECEIVING_UNIT_OPTIONS;
+                                    const activeMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === addForm.unit_choice);
+                                    const sizePlaceholder = activeMeta?.sizePlaceholder ?? rule?.sizePlaceholder ?? 'e.g. 1';
 
-                        {addError && (
-                            <div className="alert alert-error" role="alert">
-                                <span>{addError}</span>
-                                <FieldError messages={addFieldErrors} />
+                                    return (
+                                        <div className="field-row field-row-reverse">
+                                            <label className="field">
+                                                <span className="field-label">Product size <InfoTip text="Optional whole number size/spec (numbers only, no fractions). Combined with the unit." /></span>
+                                                <input
+                                                    type="text"
+                                                    inputMode="numeric"
+                                                    pattern="[0-9]*"
+                                                    className="input"
+                                                    maxLength={10}
+                                                    placeholder={sizePlaceholder}
+                                                    value={addForm.spec_value}
+                                                    onChange={(event) => {
+                                                        const digitsOnly = event.target.value.replace(/[^0-9]/g, '');
+                                                        setAddForm((current) => ({ ...current, spec_value: digitsOnly }));
+                                                    }}
+                                                />
+                                            </label>
+                                            <div className="field">
+                                                <span className="field-label">Receiving unit <InfoTip text="Unit of measure for this product. Choose 'Other' to specify a custom unit." /></span>
+                                                {addForm.unit_choice === 'other' ? (
+                                                    <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                                        <input
+                                                            type="text"
+                                                            className="input"
+                                                            style={{ paddingRight: 36 }}
+                                                            maxLength={20}
+                                                            placeholder="Specify unit…"
+                                                            autoFocus
+                                                            value={addForm.unit_other}
+                                                            onChange={(event) => setAddForm((current) => ({ ...current, unit_other: event.target.value }))}
+                                                        />
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                unitTouchedRef.current = true;
+                                                                setAddForm((current) => ({ ...current, unit_choice: '', unit_other: '' }));
+                                                            }}
+                                                            title="Back to unit list"
+                                                            aria-label="Back to unit list"
+                                                            style={{
+                                                                position: 'absolute',
+                                                                right: 4,
+                                                                top: '50%',
+                                                                transform: 'translateY(-50%)',
+                                                                width: 28,
+                                                                height: 28,
+                                                                border: 'none',
+                                                                background: 'transparent',
+                                                                color: 'var(--muted)',
+                                                                cursor: 'pointer',
+                                                                display: 'inline-flex',
+                                                                alignItems: 'center',
+                                                                justifyContent: 'center',
+                                                                borderRadius: 6,
+                                                            }}
+                                                        >
+                                                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                                                <polyline points="6 9 12 15 18 9" />
+                                                            </svg>
+                                                        </button>
+                                                    </div>
+                                                ) : (
+                                                    <select
+                                                        className="input"
+                                                        value={addForm.unit_choice}
+                                                        onChange={(event) => {
+                                                            const val = event.target.value;
+                                                            if (val === '__all__') {
+                                                                setShowAllUnits(true);
+                                                                return;
+                                                            }
+                                                            unitTouchedRef.current = val !== '';
+                                                            setAddForm((current) => ({ ...current, unit_choice: val }));
+                                                        }}
+                                                    >
+                                                        <option value="" disabled hidden>Select unit</option>
+                                                        {unitOptionsToShow.map((opt) => (
+                                                            <option key={opt.value} value={opt.value}>
+                                                                {opt.label}
+                                                            </option>
+                                                        ))}
+                                                        {rule && !showAllUnits && (
+                                                            <option value="__all__">Show all units…</option>
+                                                        )}
+                                                        <option value="other">Other…</option>
+                                                    </select>
+                                                )}
+                                            </div>
+                                        </div>
+                                    );
+                                })()}
+                                <div className="field-row">
+                                    <label className="field">
+                                        <span className="field-label">Quantity received <InfoTip text="How many units were received in this stock-in." /><span className="text-danger">*</span></span>
+                                        <input
+                                            type="number"
+                                            min="1"
+                                            step="1"
+                                            required
+                                            placeholder={placeholderSample.quantity}
+                                            value={addForm.quantity_received}
+                                            onChange={(event) => {
+                                                const raw = event.target.value;
+                                                setAddForm((current) => {
+                                                    if (reorderTouchedRef.current) {
+                                                        return { ...current, quantity_received: raw };
+                                                    }
+                                                    const num = Number(raw);
+                                                    const half = raw !== '' && Number.isFinite(num) && num >= 0
+                                                        ? String(Math.floor(num / 2))
+                                                        : '';
+                                                    return { ...current, quantity_received: raw, reorder_threshold: half };
+                                                });
+                                            }}
+                                        />
+                                    </label>
+                                    <label className="field">
+                                        <span className="field-label">Reorder threshold <InfoTip text="Low-stock alert threshold for this product. Defaults to half of Quantity received." /></span>
+                                        <input
+                                            type="text"
+                                            inputMode="numeric"
+                                            placeholder={placeholderSample.reorder}
+                                            value={addForm.reorder_threshold}
+                                            onKeyDown={(event) => {
+                                                if (event.key === '-') {
+                                                    event.preventDefault();
+                                                    setAddFieldErrors((prev) => ({
+                                                        ...prev,
+                                                        reorder_threshold: 'Negative values are not allowed.',
+                                                    }));
+                                                }
+                                            }}
+                                            onChange={(event) => {
+                                                const raw = event.target.value;
+                                                const hasNeg = raw.includes('-');
+                                                const val = raw.replace(/[^0-9]/g, '');
+                                                reorderTouchedRef.current = val !== '';
+                                                setAddForm((current) => ({ ...current, reorder_threshold: val }));
+                                                setAddFieldErrors((prev) => ({
+                                                    ...prev,
+                                                    reorder_threshold: hasNeg ? 'Negative values are not allowed.' : undefined,
+                                                }));
+                                            }}
+                                        />
+                                    </label>
+                                </div>
+                                <div className="field-row">
+                                    <label className="field">
+                                        <span className="field-label">SKU <InfoTip text="Item code used to identify the product." /></span>
+                                        <input
+                                            type="text"
+                                            className="mono"
+                                            maxLength={50}
+                                            placeholder={suggestions.sku || placeholderSample.sku}
+                                            value={addForm.sku}
+                                            onChange={(event) => {
+                                                setAddForm((current) => ({ ...current, sku: event.target.value }));
+                                                setAddFieldErrors((prev) => ({ ...prev, custom_sku: undefined }));
+                                            }}
+                                            onKeyDown={handleSuggestionTab('sku')}
+                                            disabled={suggesting}
+                                        />
+                                    </label>
+                                    <span aria-hidden="true" />
+                                </div>
+                                <div className="choice-field">
+                                    <span className="field-label">Note <InfoTip text="Optional remarks such as delivery receipt number." /></span>
+                                    <div className="choice-list">
+                                        <label className="choice-item">
+                                            <input
+                                                type="checkbox"
+                                                name="note_type"
+                                                value="received"
+                                                checked={addForm.note_type === 'received'}
+                                                onChange={() => setAddForm((current) => ({ ...current, note_type: current.note_type === 'received' ? '' : 'received' }))}
+                                            />
+                                            <span>Received</span>
+                                        </label>
+                                        <div className="choice-item choice-item-other">
+                                            <label className="choice-item-radio">
+                                                <input
+                                                    type="checkbox"
+                                                    name="note_type"
+                                                    value="others"
+                                                    checked={addForm.note_type === 'others'}
+                                                    onChange={() => setAddForm((current) => ({ ...current, note_type: current.note_type === 'others' ? '' : 'others' }))}
+                                                />
+                                                <span>Others:</span>
+                                            </label>
+                                            <input
+                                                type="text"
+                                                className="input choice-item-input"
+                                                maxLength={255}
+                                                placeholder={placeholderSample.note}
+                                                value={addForm.note}
+                                                onChange={(event) => setAddForm((current) => ({ ...current, note: event.target.value }))}
+                                                disabled={addForm.note_type !== 'others'}
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
-                        )}
+
+                            <div className="receive-modal-aside">
+                                <label className="field">
+                                    <span className="field-label">
+                                        Supplier
+                                        <InfoTip text="Supplier who delivered the stock." />
+                                        <span className="text-danger">*</span>
+                                    </span>
+                                    <select
+                                        key={suppliers.length > 0 ? `suppliers-${suppliers.length}` : 'suppliers-empty'}
+                                        className="input"
+                                        required
+                                        disabled={suppliers.length === 0}
+                                        value={String(addForm.supplier_id ?? '')}
+                                        onChange={(event) => setAddForm((current) => ({ ...current, supplier_id: event.target.value }))}
+                                    >
+                                        <option value="" disabled hidden>
+                                            {suppliers.length === 0 ? 'No suppliers yet' : 'Select supplier'}
+                                        </option>
+                                        {addForm.supplier_id
+                                            && !suppliers.some((s) => String(s.id) === String(addForm.supplier_id))
+                                            && (
+                                                <option value={String(addForm.supplier_id)}>
+                                                    {draftSupplierName || 'Selected supplier'}
+                                                </option>
+                                            )}
+                                        {suppliers.map((supplier) => (
+                                            <option key={supplier.id} value={String(supplier.id)}>
+                                                {supplier.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    {!loading && addAttempted && suppliers.length === 0 && (
+                                        <span className="field-note field-empty-cta" role="alert">
+                                            No suppliers yet, go{' '}
+                                            <button
+                                                type="button"
+                                                className="link field-inline-link"
+                                                onClick={() => navigateFromReceiveModal('/suppliers')}
+                                            >
+                                                add
+                                            </button>
+                                            .
+                                        </span>
+                                    )}
+                                    {!loading && addAttempted && suppliers.length > 0 && !addForm.supplier_id && (
+                                        <span className="field-note field-empty-cta" role="alert">
+                                            Please select a supplier.
+                                        </span>
+                                    )}
+                                </label>
+                                {(() => {
+                                    const hasCategories = categoriesList.length > 0;
+                                    const localCat = hasCategories ? matchCategorySuggestion(addForm.name, dropdownCategories) : '';
+                                    const aiCat = hasCategories ? resolveListedCategory(suggestions.category) : '';
+                                    const matchedCat = localCat || aiCat;
+                                    const allCats = hasCategories ? dropdownCategories : [];
+                                    const categoryOptionsToShow = matchedCat && !showAllCategories
+                                        ? [...new Set([matchedCat, addForm.category].filter((c) => c && dropdownCategories.includes(c)))]
+                                        : allCats;
+
+                                    return (
+                                        <label className="field">
+                                            <span className="field-label">
+                                                Category
+                                                <InfoTip text="Groups products for easier filtering." />
+                                                <span className="text-danger">*</span>
+                                            </span>
+                                            <select
+                                                key={categoryOptionsToShow.length > 0 ? `categories-${categoryOptionsToShow.length}` : 'categories-empty'}
+                                                className="input"
+                                                required
+                                                disabled={!hasCategories}
+                                                value={String(addForm.category ?? '')}
+                                                onChange={(event) => {
+                                                    const val = event.target.value;
+                                                    if (val === '__all__') {
+                                                        setShowAllCategories(true);
+                                                        return;
+                                                    }
+                                                    categoryTouchedRef.current = val !== '';
+                                                    setAddForm((current) => ({ ...current, category: val }));
+                                                }}
+                                            >
+                                                <option value="" disabled hidden>
+                                                    {!hasCategories ? 'No categories yet' : 'Select category'}
+                                                </option>
+                                                {addForm.category && !categoryOptionsToShow.includes(addForm.category) && (
+                                                    <option value={addForm.category}>
+                                                        {addForm.category}
+                                                    </option>
+                                                )}
+                                                {categoryOptionsToShow.map((cat) => (
+                                                    <option key={cat} value={cat}>
+                                                        {cat}
+                                                    </option>
+                                                ))}
+                                                {matchedCat && !showAllCategories && (
+                                                    <option value="__all__">Show all categories…</option>
+                                                )}
+                                            </select>
+                                            {!loading && addAttempted && !hasCategories && (
+                                                <span className="field-note field-empty-cta" role="alert">
+                                                    No categories yet, go{' '}
+                                                    <button
+                                                        type="button"
+                                                        className="link field-inline-link"
+                                                        onClick={() => navigateFromReceiveModal('/categories')}
+                                                    >
+                                                        add
+                                                    </button>
+                                                    .
+                                                </span>
+                                            )}
+                                            {!loading && addAttempted && hasCategories && !addForm.category && (
+                                                <span className="field-note field-empty-cta" role="alert">
+                                                    Please select a category.
+                                                </span>
+                                            )}
+                                        </label>
+                                    );
+                                })()}
+                            </div>
+                        </div>
 
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={resetAdd}>Cancel</button>
-                            <button type="submit" className="btn btn-primary" disabled={addSubmitting}>
+                            <button
+                                type="submit"
+                                className="btn btn-primary"
+                                disabled={addSubmitting}
+                                onClick={() => setAddAttempted(true)}
+                            >
                                 {addSubmitting ? 'Receiving…' : 'Receive'}
                             </button>
                         </div>
@@ -1487,6 +3188,125 @@ export default function StockIn() {
                 </Modal>
             )}
 
+            {viewingStock && (() => {
+                const st = stockStatusPill(viewingStock);
+                const receivedTs = viewingStock.last_received_at || viewingStock.created_at;
+                return (
+                    <Modal
+                        title={(
+                            <span className="activity-detail-title">
+                                <span className="activity-detail-infoicon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <circle cx="12" cy="12" r="9" />
+                                        <path d="M12 11v5M12 8h.01" />
+                                    </svg>
+                                </span>
+                                Stock details
+                            </span>
+                        )}
+                        className="modal-detail-wide"
+                        noClose
+                        onClose={() => setViewingStock(null)}
+                    >
+                        <dl className="activity-detail-list detail-grid-2">
+                            <div className="activity-detail-item">
+                                <dt>Product</dt>
+                                <dd><strong>{viewingStock.name}</strong></dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>SKU</dt>
+                                <dd className="mono">{viewingStock.sku}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Category</dt>
+                                <dd>{viewingStock.category || '—'}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Supplier</dt>
+                                <dd>{viewingStock.last_supplier_name || '—'}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Current Stock</dt>
+                                <dd>{viewingStock.current_stock}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Unit</dt>
+                                <dd>{viewingStock.receiving_unit || 'piece'}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Reorder At</dt>
+                                <dd>{viewingStock.reorder_threshold}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Status</dt>
+                                <dd>
+                                    {st.label
+                                        ? <span className={`pill ${st.className}`}>{st.label}</span>
+                                        : <span className="muted">—</span>}
+                                </dd>
+                            </div>
+                            {viewingStock.last_received_qty !== null && viewingStock.last_received_qty !== undefined && (
+                                <div className="activity-detail-item">
+                                    <dt>Last Received Qty</dt>
+                                    <dd>{viewingStock.last_received_qty}</dd>
+                                </div>
+                            )}
+                            {viewingStock.last_received_by && (
+                                <div className="activity-detail-item">
+                                    <dt>Received By</dt>
+                                    <dd>{viewingStock.last_received_by}</dd>
+                                </div>
+                            )}
+                            <div className="activity-detail-item detail-grid-full">
+                                <dt>Latest Received</dt>
+                                <dd>
+                                    {receivedTs
+                                        ? `${timeAgo(receivedTs)} (${new Date(receivedTs).toLocaleString()})`
+                                        : '—'}
+                                </dd>
+                            </div>
+                            <div className="activity-detail-item detail-grid-full">
+                                <dt>Note</dt>
+                                <dd>{viewingStock.latest_note || '—'}</dd>
+                            </div>
+                        </dl>
+                        <div className="modal-actions modal-actions-center">
+                            <button type="button" className="btn btn-ghost" onClick={() => setViewingStock(null)}>
+                                Close
+                            </button>
+                        </div>
+                    </Modal>
+                );
+            })()}
+
+            {emptyNotice && (
+                <MessageDialog
+                    tone="info"
+                    title={emptyNotice.title}
+                    description={emptyNotice.description}
+                    onClose={() => setEmptyNotice(null)}
+                />
+            )}
+
+            {deleteAllConfirm && (
+                <ConfirmDialog
+                    tone="danger"
+                    title="Delete all products?"
+                    description={`This permanently deletes all ${products.length} product(s) in the catalogue. Any products linked to transaction or stock history are kept. This action cannot be undone.`}
+                    confirmLabel="Delete all"
+                    loadingLabel="Deleting…"
+                    loading={deletingAll}
+                    error={deleteAllError}
+                    onConfirm={handleDeleteAllConfirm}
+                    onCancel={() => {
+                        if (!deletingAll) {
+                            setDeleteAllConfirm(false);
+                            setDeleteAllError(null);
+                        }
+                    }}
+                />
+            )}
+
             {clearConfirm && (
                 <ConfirmDialog
                     tone="danger"
@@ -1505,6 +3325,78 @@ export default function StockIn() {
                     }}
                 />
             )}
+
+            <SampleDataModal
+                open={seedModalOpen}
+                catalogKey="products"
+                loading={seeding}
+                error={seedError}
+                onConfirm={handleSeedProducts}
+                onCancel={() => {
+                    if (!seeding) {
+                        setSeedModalOpen(false);
+                        setSeedError(null);
+                    }
+                }}
+            />
+
+            {(() => {
+                const receiveMsgs = [...new Set([receiveError, ...Object.values(receiveFieldErrors)].filter(Boolean))];
+                const addStockMsgs = [...new Set([addStockError, ...addStockFieldErrors].filter(Boolean))];
+                const addMsgs = [...new Set([addError, ...Object.values(addFieldErrors)].filter(Boolean))];
+                const adjustMsgs = adjustError ? [adjustError] : [];
+
+                if (adjustMsgs.length > 0) {
+                    return (
+                        <MessageDialog
+                            tone="danger"
+                            title="Cannot adjust stock"
+                            messages={adjustMsgs}
+                            onClose={() => setAdjustError(null)}
+                        />
+                    );
+                }
+                if (receiveMsgs.length > 0) {
+                    return (
+                        <MessageDialog
+                            tone="danger"
+                            title="Cannot save stock details"
+                            messages={receiveMsgs}
+                            onClose={() => {
+                                setReceiveError(null);
+                                setReceiveFieldErrors({});
+                            }}
+                        />
+                    );
+                }
+                if (addStockMsgs.length > 0) {
+                    return (
+                        <MessageDialog
+                            tone="danger"
+                            title="Cannot add stock"
+                            messages={addStockMsgs}
+                            onClose={() => {
+                                setAddStockError(null);
+                                setAddStockFieldErrors([]);
+                            }}
+                        />
+                    );
+                }
+                if (addMsgs.length > 0) {
+                    return (
+                        <MessageDialog
+                            tone="danger"
+                            title="Invalid input"
+                            messages={addMsgs}
+                            onClose={() => {
+                                setAddError(null);
+                                setAddFieldErrors({});
+                            }}
+                        />
+                    );
+                }
+                return null;
+            })()}
         </div>
     );
 }

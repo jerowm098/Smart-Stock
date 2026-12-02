@@ -134,7 +134,7 @@ RUN ln -sf /dev/stdout storage/logs/laravel.log
 EXPOSE 80
 ENV APP_ENV=production \
     APP_DEBUG=false \
-    SESSION_DRIVER=file \
+    SESSION_DRIVER=database \
     CACHE_STORE=file \
     QUEUE_CONNECTION=null \
     LOG_CHANNEL=stderr

@@ -1,11 +1,43 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
+import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
 import Alert, { Toast } from '../../components/Feedback.jsx';
 import Modal from '../../components/Modal.jsx';
-import { del, exportFile, get, validationMessages } from '../../lib/api.js';
+import { del, exportFile, get, post, validationMessages } from '../../lib/api.js';
 import { formatPeso } from '../../lib/format.js';
+import { notifyConnectedNav } from '../../lib/navBadges.js';
 
 const PER_PAGE = 6;
+
+const TABS = [
+    {
+        key: 'completed',
+        label: 'Transaction List',
+        title: 'Transaction List',
+        description: 'Overview of every completed sale and the items on each receipt.',
+        emptyTitle: 'No transactions yet',
+        emptySub: 'Complete a sale to populate this list.',
+    },
+    {
+        key: 'refunded',
+        label: 'Refunded',
+        title: 'Refunded List',
+        description: 'Overview of refunded sales whose items were returned to stock.',
+        emptyTitle: 'No refunded transactions yet',
+        emptySub: 'Refunded sales will appear here.',
+    },
+    {
+        key: 'all',
+        label: 'All',
+        title: 'All Transactions',
+        description: 'Complete list of completed and refunded sales records.',
+        emptyTitle: 'No transactions yet',
+        emptySub: 'Complete a sale to populate this list.',
+    },
+];
 
 // Recent Activity rows shown per page (matches the other admin pages).
 const ACTIVITY_PER_PAGE = 3;
@@ -17,6 +49,7 @@ const SORT_FIELDS = {
     cashier: (sale) => sale.cashier_name,
     items: (sale) => sale.items_count,
     total: (sale) => sale.total_amount,
+    status: (sale) => (sale.is_refunded ? 'Refunded' : 'Completed'),
     date: (sale) => sale.date_raw,
 };
 
@@ -39,13 +72,17 @@ function highlight(text, needle) {
 // row per "Export CSV" click, rendered exactly like the Products page feed.
 // Sales themselves are NOT listed here — the table above is the sales record.
 
+const TRANSACTION_ACTIVITY_ACTIONS = 'sale_refunded,transactions_exported';
+
 // Recent Activity: action → colour tone + short verb, mirroring Products.
 const ACTIVITY_TONE = {
     transactions_exported: 'ok',
+    sale_refunded: 'danger',
 };
 
 const ACTIVITY_VERB = {
     transactions_exported: 'Exported transactions',
+    sale_refunded: 'Refunded sale',
 };
 
 const ACTIVITY_ICONS = {
@@ -56,6 +93,12 @@ const ACTIVITY_ICONS = {
             <path d="M12 15V3" />
         </svg>
     ),
+    sale_refunded: (
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
+        </svg>
+    ),
     default: (
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <circle cx="12" cy="12" r="9" />
@@ -64,7 +107,7 @@ const ACTIVITY_ICONS = {
     ),
 };
 
-// One-line row summary, e.g. "Exported transactions (82)".
+// One-line row summary, e.g. "Exported transactions (82)" or "Refunded sale SS-000049".
 function activitySummary(item) {
     if (item.action === 'transactions_exported') {
         const rows = item?.meta?.rows;
@@ -75,10 +118,10 @@ function activitySummary(item) {
     if (verb && item.subject_name) {
         return `${verb} ${item.subject_name}`;
     }
-    return String(item.description ?? 'Export activity');
+    return String(item.description ?? 'Transaction activity');
 }
 
-// The "changes made" lines for the detail popup (file, rows, filters).
+// The "changes made" lines for the detail popup (refund details or export details).
 function activityChanges(item) {
     const explicit = item?.meta?.changes;
     if (Array.isArray(explicit) && explicit.length > 0) {
@@ -87,13 +130,20 @@ function activityChanges(item) {
 
     const meta = item?.meta ?? {};
     const lines = [];
+    if (item?.action === 'sale_refunded') {
+        if (meta.receipt_no) lines.push(`Receipt ${meta.receipt_no}`);
+        if (meta.total_amount != null) lines.push(`Refunded ${formatPeso(meta.total_amount)}`);
+        return lines;
+    }
     if (meta.filename) lines.push(`File ${meta.filename}`);
     if (meta.rows != null) lines.push(`${meta.rows} transactions exported`);
     lines.push('CSV file (Excel-compatible)');
     return lines;
 }
 
-export default function Transactions() {
+export default function Transactions({ scope = 'admin' }) {
+    const isCashier = scope === 'cashier';
+    const [activeTab, setActiveTab] = useState('completed');
     const [filters, setFilters] = useState({ search: '', cashier_id: '', channel: '', date_from: '', date_to: '' });
     const [searchInput, setSearchInput] = useState('');
     const [page, setPage] = useState(1);
@@ -101,6 +151,8 @@ export default function Transactions() {
     const [sortDir, setSortDir] = useState(null);
     const [data, setData] = useState(null);
     const [loading, setLoading] = useState(true);
+    const hasLoadedRef = useRef(false);
+    usePageLoadbar(loading);
     const [error, setError] = useState(null);
     const [viewing, setViewing] = useState(null);
 
@@ -110,34 +162,98 @@ export default function Transactions() {
     const [activityPage, setActivityPage] = useState(1);
     const [activityOptionsOpen, setActivityOptionsOpen] = useState(false);
     const activityOptionsRef = useRef(null);
+    const [txnOptionsOpen, setTxnOptionsOpen] = useState(false);
+    const txnOptionsRef = useRef(null);
+    const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
+    const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
+    const [deletingAll, setDeletingAll] = useState(false);
+    const [deleteAllError, setDeleteAllError] = useState(null);
+    const [emptyNotice, setEmptyNotice] = useState(null);
     const [clearConfirm, setClearConfirm] = useState(false);
     const [clearing, setClearing] = useState(false);
     const [clearError, setClearError] = useState(null);
     const [exporting, setExporting] = useState(false);
+    const [exportModalOpen, setExportModalOpen] = useState(false);
+    const [exportChannel, setExportChannel] = useState('');
+    const [exportCashier, setExportCashier] = useState('');
+    const [exportRange, setExportRange] = useState('');
+    const [exportFrom, setExportFrom] = useState('');
+    const [exportTo, setExportTo] = useState('');
+    const [exportModalError, setExportModalError] = useState(null);
     const [toast, setToast] = useState(null);
+    const [refundTarget, setRefundTarget] = useState(null);
+    const [refunding, setRefunding] = useState(false);
+    const [refundError, setRefundError] = useState(null);
 
     // Guards against out-of-order responses: only the newest request may write
     // state, otherwise a slow earlier keystroke can overwrite fresh results.
     const requestId = useRef(0);
 
-    const lastPage = Math.max(1, data?.last_page ?? 1);
-    const safePage = Math.min(page, lastPage);
-    const needle = filters.search.trim();
+    const allRows = useMemo(() => data?.data ?? [], [data]);
+    const needle = searchInput.trim();
 
-    // Client-side column sort over the rows of the current page (mirrors the
-    // Stock Inventory table). Sorting re-orders what is already rendered
-    // instead of re-fetching, so clicking a header no longer flashes the
-    // table like a page reload.
+    // Instant client-side tab filtering (mirrors Products.jsx — zero network delay).
+    const tabRows = useMemo(() => {
+        if (activeTab === 'completed') {
+            return allRows.filter((sale) => !sale.is_refunded);
+        }
+        if (activeTab === 'refunded') {
+            return allRows.filter((sale) => Boolean(sale.is_refunded));
+        }
+        return allRows;
+    }, [allRows, activeTab]);
+
+    // Instant client-side search & filter over the active tab's rows.
+    const filteredRows = useMemo(() => {
+        const lower = needle.toLowerCase();
+        const receiptMatch = lower.match(/^(?:ss-?)?0*(\d+)$/i);
+        const receiptId = receiptMatch ? Number(receiptMatch[1]) : null;
+
+        return tabRows.filter((sale) => {
+            if (filters.cashier_id && String(sale.cashier_id) !== String(filters.cashier_id)) {
+                return false;
+            }
+            if (filters.channel && sale.channel !== filters.channel) {
+                return false;
+            }
+            if (filters.date_from) {
+                const saleDate = String(sale.date_raw ?? '').slice(0, 10);
+                if (saleDate < filters.date_from) return false;
+            }
+            if (filters.date_to) {
+                const saleDate = String(sale.date_raw ?? '').slice(0, 10);
+                if (saleDate > filters.date_to) return false;
+            }
+            if (lower) {
+                const matchesReceipt =
+                    String(sale.receipt_no ?? '').toLowerCase().includes(lower)
+                    || (receiptId !== null && Number(sale.sale_id) === receiptId);
+                const matchesCashier = String(sale.cashier_name ?? '').toLowerCase().includes(lower);
+                const matchesItem = Array.isArray(sale.items) && sale.items.some(
+                    (it) =>
+                        String(it.product_name ?? '').toLowerCase().includes(lower)
+                        || String(it.sku ?? '').toLowerCase().includes(lower),
+                );
+                if (!matchesReceipt && !matchesCashier && !matchesItem) {
+                    return false;
+                }
+            }
+            return true;
+        });
+    }, [tabRows, needle, filters.cashier_id, filters.channel, filters.date_from, filters.date_to]);
+
+    // Client-side column sort over all filtered rows (mirrors Products.jsx).
     const sortedRows = useMemo(() => {
-        const rows = data?.data ?? [];
         const field = sortBy ? SORT_FIELDS[sortBy] : null;
 
         if (!field) {
-            return rows;
+            return filteredRows;
         }
 
         const dir = sortDir === 'asc' ? 1 : -1;
-        return [...rows].sort((a, b) => {
+        return [...filteredRows].sort((a, b) => {
             let av = field(a);
             let bv = field(b);
 
@@ -158,7 +274,14 @@ export default function Transactions() {
             if (av > bv) return 1 * dir;
             return 0;
         });
-    }, [data, sortBy, sortDir]);
+    }, [filteredRows, sortBy, sortDir]);
+
+    const lastPage = Math.max(1, Math.ceil(sortedRows.length / PER_PAGE));
+    const safePage = Math.min(page, lastPage);
+    const pagedRows = useMemo(
+        () => sortedRows.slice((safePage - 1) * PER_PAGE, safePage * PER_PAGE),
+        [sortedRows, safePage],
+    );
 
     // Recent Activity pagination (3 rows per page, matching Products).
     const activityLastPage = Math.max(1, Math.ceil(activity.length / ACTIVITY_PER_PAGE));
@@ -173,45 +296,48 @@ export default function Transactions() {
         setActivityPage(1);
     }, [activity.length]);
 
-    const load = useCallback(async () => {
+    const load = useCallback(async (silent = false) => {
         const id = ++requestId.current;
-        setLoading(true);
+        if (!silent) {
+            setLoading(true);
+        }
         setError(null);
 
         try {
+            const txnEndpoint = isCashier ? '/api/cashier/transactions' : '/api/dashboard/transactions';
+            const feedEndpoint = isCashier ? '/api/cashier/activity/recent' : '/api/activity/recent';
             const [response, feed] = await Promise.all([
-                get('/api/dashboard/transactions', {
-                    page,
-                    per_page: PER_PAGE,
-                    ...filters,
-                }),
-                // Transactions owns the transactions_exported slice of the
-                // audit feed; a feed failure must never blank the table.
-                get('/api/activity/recent', {
+                get(txnEndpoint, { all: 1 }),
+                // Transactions owns its page-scoped actions (refunds and CSV exports);
+                // a feed failure must never blank the table.
+                get(feedEndpoint, {
                     limit: 12,
-                    actions: 'transactions_exported',
+                    actions: TRANSACTION_ACTIVITY_ACTIONS,
                 }).catch(() => null),
             ]);
 
             if (id !== requestId.current) return;
             setData(response);
             setActivity(Array.isArray(feed) ? feed : []);
+            hasLoadedRef.current = true;
         } catch (err) {
             if (id !== requestId.current) return;
             setError(err.message);
         } finally {
             if (id === requestId.current) setLoading(false);
         }
-    }, [filters, page]);
+    }, [isCashier]);
+
+    const refresh = useCallback(() => load(true), [load]);
 
     useEffect(() => {
-        load();
+        load(hasLoadedRef.current);
     }, [load]);
 
-    // Options dropdown (kebab) on the Recent Activity card header: closes on
-    // outside click and Escape, same behaviour as the other admin pages.
+    // Options dropdowns (kebabs) on Transaction List and Recent Activity card
+    // headers: close on outside click and Escape, matching the other admin pages.
     useEffect(() => {
-        if (!activityOptionsOpen) {
+        if (!activityOptionsOpen && !txnOptionsOpen) {
             return undefined;
         }
 
@@ -219,11 +345,15 @@ export default function Transactions() {
             if (activityOptionsRef.current && !activityOptionsRef.current.contains(event.target)) {
                 setActivityOptionsOpen(false);
             }
+            if (txnOptionsRef.current && !txnOptionsRef.current.contains(event.target)) {
+                setTxnOptionsOpen(false);
+            }
         };
 
         const onKey = (event) => {
             if (event.key === 'Escape') {
                 setActivityOptionsOpen(false);
+                setTxnOptionsOpen(false);
             }
         };
 
@@ -234,24 +364,109 @@ export default function Transactions() {
             document.removeEventListener('mousedown', onDown);
             document.removeEventListener('keydown', onKey);
         };
-    }, [activityOptionsOpen]);
+    }, [activityOptionsOpen, txnOptionsOpen]);
 
-    // Export CSV with real feedback (same convention as the other pages):
-    // loading state on the button, success/error toast, then a silent refresh
-    // of the Recent Activity feed so the new export row appears immediately —
-    // no page reload, no skeleton phase, no scroll jump.
-    async function handleExport() {
+    // Refund (cash or GCash): items go back to stock, so the sidebar tabs where
+    // they reappear (Stock Inventory, Products, POS Checkout) get a badge.
+    async function handleRefundConfirm() {
+        if (!refundTarget) return;
+        setRefunding(true);
+        setRefundError(null);
+        try {
+            const response = await post(`/api/dashboard/transactions/${refundTarget.sale_id}/refund`, {});
+            notifyConnectedNav('saleRefunded', response?.returned_lines ?? refundTarget.lines_count ?? 1);
+            setToast({ tone: 'success', text: response?.message ?? 'Transaction refunded.' });
+            setRefundTarget(null);
+            setViewing(null);
+            await refresh();
+        } catch (err) {
+            setRefundError(validationMessages(err)[0] ?? err.message ?? 'Could not refund this transaction.');
+        } finally {
+            setRefunding(false);
+        }
+    }
+
+    function formatIsoDate(date) {
+        const y = date.getFullYear();
+        const m = String(date.getMonth() + 1).padStart(2, '0');
+        const d = String(date.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    }
+
+    function openExportModal() {
+        setExportChannel('');
+        setExportCashier('');
+        setExportRange('');
+        setExportFrom('');
+        setExportTo('');
+        setExportModalError(null);
+        setExportModalOpen(true);
+    }
+
+    // Export CSV with real feedback (same convention as Products export):
+    // modal lets the user pick transaction type, cashier, and date range,
+    // followed by a success toast and silent refresh of Recent Activity.
+    async function handleExport(event) {
+        if (event) event.preventDefault();
         if (exporting) return;
+
+        if (!isCashier && !exportChannel) {
+            setExportModalError('Please choose a transaction type to export.');
+            return;
+        }
+        if (!isCashier && !exportCashier) {
+            setExportModalError('Please choose a cashier to export.');
+            return;
+        }
+        if (!exportRange) {
+            setExportModalError('Please choose a data range to export.');
+            return;
+        }
+        if (exportRange === 'custom') {
+            if (!exportFrom || !exportTo) {
+                setExportModalError('Please select both From and To dates.');
+                return;
+            }
+            if (exportFrom > exportTo) {
+                setExportModalError('From date cannot be later than To date.');
+                return;
+            }
+        }
+
+        const params = {};
+        if (!isCashier && exportChannel && exportChannel !== 'all') {
+            params.channel = exportChannel;
+        }
+        if (!isCashier && exportCashier && exportCashier !== 'all') {
+            params.cashier_id = exportCashier;
+        }
+        if (exportRange === '1d' || exportRange === '1w' || exportRange === '1m') {
+            const today = new Date();
+            const start = new Date(today);
+            if (exportRange === '1d') start.setDate(today.getDate() - 1);
+            if (exportRange === '1w') start.setDate(today.getDate() - 7);
+            if (exportRange === '1m') start.setDate(today.getDate() - 30);
+            params.date_from = formatIsoDate(start);
+            params.date_to = formatIsoDate(today);
+        } else if (exportRange === 'custom') {
+            params.date_from = exportFrom;
+            params.date_to = exportTo;
+        }
+
         setExporting(true);
+        setExportModalError(null);
 
         try {
-            await exportFile('/api/dashboard/transactions/export', filters);
+            const exportEndpoint = isCashier ? '/api/cashier/transactions/export' : '/api/dashboard/transactions/export';
+            const feedEndpoint = isCashier ? '/api/cashier/activity/recent' : '/api/activity/recent';
+            await exportFile(exportEndpoint, params);
+            setExportModalOpen(false);
             setToast({ tone: 'success', text: 'Transactions exported successfully.' });
 
             // Silent feed refresh — never flips the page-level loading flag.
-            const feed = await get('/api/activity/recent', {
+            const feed = await get(feedEndpoint, {
                 limit: 12,
-                actions: 'transactions_exported',
+                actions: TRANSACTION_ACTIVITY_ACTIONS,
             }).catch(() => null);
 
             if (Array.isArray(feed)) {
@@ -259,10 +474,9 @@ export default function Transactions() {
                 setActivityPage(1);
             }
         } catch (err) {
-            setToast({
-                tone: 'error',
-                text: validationMessages(err)[0] ?? err.message ?? 'Could not export transactions.',
-            });
+            setExportModalError(
+                validationMessages(err)[0] ?? err.message ?? 'Could not export transactions.'
+            );
         } finally {
             setExporting(false);
         }
@@ -273,7 +487,7 @@ export default function Transactions() {
         setClearError(null);
 
         try {
-            const response = await del('/api/activity/recent?actions=transactions_exported');
+            const response = await del(`/api/activity/recent?actions=${TRANSACTION_ACTIVITY_ACTIONS}`);
 
             setClearConfirm(false);
             setActivity([]);
@@ -286,21 +500,45 @@ export default function Transactions() {
         }
     }
 
-    // Debounce the search box so typing doesn't fire a request per keystroke.
-    useEffect(() => {
-        const term = searchInput.trim();
+    async function handleSeedTransactions(indices) {
+        if (seeding) return;
+        setSeeding(true);
+        setSeedError(null);
 
-        if (term === filters.search) {
-            return undefined;
+        try {
+            const response = await post('/api/dashboard/transactions/seed', { indices });
+            setSeedModalOpen(false);
+            setToast({ tone: 'success', text: response?.message ?? 'Sample transactions added.' });
+            notifyConnectedNav('transactionAdded', response?.created ?? indices.length);
+            await refresh();
+        } catch (err) {
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample transactions.');
+        } finally {
+            setSeeding(false);
         }
+    }
 
-        const timer = setTimeout(() => {
-            setFilters((current) => (current.search === term ? current : { ...current, search: term }));
-            setPage(1);
-        }, 300);
+    async function handleDeleteAllConfirm() {
+        if (deletingAll) return;
+        setDeletingAll(true);
+        setDeleteAllError(null);
 
-        return () => clearTimeout(timer);
-    }, [searchInput, filters.search]);
+        try {
+            const response = await del('/api/dashboard/transactions');
+            setDeleteAllConfirm(false);
+            setToast({ tone: 'success', text: response?.message ?? 'All transactions deleted.' });
+            await refresh();
+        } catch (err) {
+            setDeleteAllError(validationMessages(err)[0] ?? err.message ?? 'Could not delete transactions.');
+        } finally {
+            setDeletingAll(false);
+        }
+    }
+
+    // Reset to page 1 when search, filters, sort, or tab change.
+    useEffect(() => {
+        setPage(1);
+    }, [searchInput, filters.cashier_id, filters.channel, filters.date_from, filters.date_to, sortBy, sortDir, activeTab]);
 
     function setFilter(name, value) {
         setFilters((current) => ({ ...current, [name]: value }));
@@ -310,6 +548,14 @@ export default function Transactions() {
     function clearFilters() {
         setSearchInput('');
         setFilters({ search: '', cashier_id: '', channel: '', date_from: '', date_to: '' });
+        setPage(1);
+    }
+
+    const currentTab = TABS.find((t) => t.key === activeTab) ?? TABS[0];
+
+    function handleTabChange(key) {
+        if (key === activeTab) return;
+        setActiveTab(key);
         setPage(1);
     }
 
@@ -335,8 +581,7 @@ export default function Transactions() {
 
     return (
         <div className="page">
-            <section className={`page-hero${loading ? ' is-loading' : ''}`}>
-                <div className="page-loadbar" aria-hidden="true" />
+            <section className="page-hero">
                 <header className="page-head">
                     <div>
                         <h2>Transactions</h2>
@@ -385,6 +630,15 @@ export default function Transactions() {
                         </div>
                     </section>
 
+                    {/* Inner tabs skeleton */}
+                    <section className="card padded tabs-card">
+                        <div className="mode-tabs" aria-hidden="true">
+                            {[0, 1, 2].map((i) => (
+                                <span key={i} className="skeleton" style={{ width: i === 0 ? 116 : 86, height: 32, borderRadius: 8 }} />
+                            ))}
+                        </div>
+                    </section>
+
                     {/* Transaction List table + pagination */}
                     <section className="card padded">
                         <div className="filter-head">
@@ -397,8 +651,8 @@ export default function Transactions() {
                             <table className="table" aria-hidden="true">
                                 <thead>
                                     <tr>
-                                        {[0, 1, 2, 3, 4, 5, 6].map((i) => (
-                                            <th key={i} className={i === 3 || i === 4 || i === 6 ? 'text-right' : undefined}>
+                                        {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                                            <th key={i} className={i === 3 || i === 4 || i === 7 ? 'text-right' : undefined}>
                                                 <span className="skeleton skeleton-line skeleton-sm" style={{ width: '70%' }} />
                                             </th>
                                         ))}
@@ -407,9 +661,9 @@ export default function Transactions() {
                                 <tbody>
                                     {[0, 1, 2, 3, 4, 5].map((r) => (
                                         <tr key={r}>
-                                            {[0, 1, 2, 3, 4, 5, 6].map((c) => (
-                                                <td key={c} className={c === 3 || c === 4 || c === 6 ? 'text-right' : undefined}>
-                                                    <span className="skeleton skeleton-line" style={{ width: c === 6 ? '62%' : '85%' }} />
+                                            {[0, 1, 2, 3, 4, 5, 6, 7].map((c) => (
+                                                <td key={c} className={c === 3 || c === 4 || c === 7 ? 'text-right' : undefined}>
+                                                    <span className="skeleton skeleton-line" style={{ width: c === 7 ? '62%' : '85%' }} />
                                                 </td>
                                             ))}
                                         </tr>
@@ -462,10 +716,10 @@ export default function Transactions() {
                     <button
                         type="button"
                         className="btn btn-primary"
-                        onClick={handleExport}
+                        onClick={openExportModal}
                         disabled={exporting}
                     >
-                        {exporting ? 'Exporting…' : 'Export CSV'}
+                        Export CSV
                     </button>
                 </div>
             </section>
@@ -483,38 +737,42 @@ export default function Transactions() {
                             <span>Search</span>
                             <input
                                 type="search"
-                                placeholder="Receipt, cashier, product…"
+                                placeholder={isCashier ? 'Receipt or product…' : 'Receipt, cashier, product…'}
                                 value={searchInput}
                                 onChange={(event) => setSearchInput(event.target.value)}
                             />
                         </label>
-                        <label className="field">
-                            <span>Cashier</span>
-                            <select
-                                className="input"
-                                value={filters.cashier_id}
-                                onChange={(event) => setFilter('cashier_id', event.target.value)}
-                            >
-                                <option value="">All cashiers</option>
-                                {(data?.cashiers ?? []).map((cashier) => (
-                                    <option key={cashier.id} value={cashier.id}>
-                                        {cashier.name}
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
-                        <label className="field">
-                            <span>Transaction Type</span>
-                            <select
-                                className="input"
-                                value={filters.channel}
-                                onChange={(event) => setFilter('channel', event.target.value)}
-                            >
-                                <option value="">All types</option>
-                                <option value="admin">Admin POS</option>
-                                <option value="cashier">Cashier POS</option>
-                            </select>
-                        </label>
+                        {!isCashier && (
+                            <label className="field">
+                                <span>Cashier</span>
+                                <select
+                                    className="input"
+                                    value={filters.cashier_id}
+                                    onChange={(event) => setFilter('cashier_id', event.target.value)}
+                                >
+                                    <option value="">All cashiers</option>
+                                    {(data?.cashiers ?? []).map((cashier) => (
+                                        <option key={cashier.id} value={cashier.id}>
+                                            {cashier.name}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        )}
+                        {!isCashier && (
+                            <label className="field">
+                                <span>Transaction Type</span>
+                                <select
+                                    className="input"
+                                    value={filters.channel}
+                                    onChange={(event) => setFilter('channel', event.target.value)}
+                                >
+                                    <option value="">All types</option>
+                                    <option value="admin">Admin POS</option>
+                                    <option value="cashier">Cashier POS</option>
+                                </select>
+                            </label>
+                        )}
                         <label className="field">
                             <span>Date</span>
                             <input
@@ -541,12 +799,100 @@ export default function Transactions() {
             {error && <Alert tone="error">{error}</Alert>}
             {toast && <Toast tone={toast.tone} onClose={() => setToast(null)}>{toast.text}</Toast>}
 
+            <section className="card padded tabs-card">
+                <div className="mode-tabs" role="tablist" aria-label="Transaction views">
+                    {TABS.map((tab) => (
+                        <button
+                            key={tab.key}
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === tab.key}
+                            className={`mode-tab${activeTab === tab.key ? ' is-active' : ''}`}
+                            onClick={() => handleTabChange(tab.key)}
+                        >
+                            {tab.label}
+                        </button>
+                    ))}
+                </div>
+            </section>
+
             <section className="card padded">
                 <div className="filter-head">
                     <div>
-                        <h3>Transaction List</h3>
-                        <p className="muted">Overview of every completed sale and the items on each receipt.</p>
+                        <h3>{currentTab.title}</h3>
+                        <p className="muted">{currentTab.description}</p>
                     </div>
+                    {!isCashier && (
+                        <div className="activity-options" ref={txnOptionsRef}>
+                        <button
+                            type="button"
+                            className="icon-btn is-outlined"
+                            onClick={() => setTxnOptionsOpen((open) => !open)}
+                            aria-haspopup="menu"
+                            aria-expanded={txnOptionsOpen}
+                            aria-label="Transaction list options"
+                        >
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" aria-hidden="true">
+                                <circle cx="12" cy="5" r="1.7" />
+                                <circle cx="12" cy="12" r="1.7" />
+                                <circle cx="12" cy="19" r="1.7" />
+                            </svg>
+                        </button>
+                        {txnOptionsOpen && (
+                            <div className="activity-options-panel" role="menu" aria-label="Transaction list options">
+                                <DevOnly>
+                                <button
+                                    type="button"
+                                    className="activity-options-item"
+                                    role="menuitem"
+                                    disabled={seeding || deletingAll}
+                                    onClick={() => {
+                                        setTxnOptionsOpen(false);
+                                        setSeedError(null);
+                                        setSeedModalOpen(true);
+                                    }}
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                        <path d="M6 3h12a1 1 0 0 1 1 1v17l-3-2-2 2-2-2-2 2-2-2-3 2V4a1 1 0 0 1 1-1z" />
+                                        <path d="M9 8h6" />
+                                        <path d="M9 12h6" />
+                                    </svg>
+                                    <span>Add sample data</span>
+                                </button>
+                                </DevOnly>
+                                <button
+                                    type="button"
+                                    className="activity-options-item activity-options-danger"
+                                    role="menuitem"
+                                    disabled={seeding || deletingAll}
+                                    onClick={() => {
+                                        setTxnOptionsOpen(false);
+
+                                        if (allRows.length === 0) {
+                                            setEmptyNotice({
+                                                title: 'No transactions to delete',
+                                                description: 'The transaction list is already empty. Complete a sale first.',
+                                            });
+                                            return;
+                                        }
+
+                                        setDeleteAllError(null);
+                                        setDeleteAllConfirm(true);
+                                    }}
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                        <path d="M3 6h18" />
+                                        <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                                        <path d="M10 11v6" />
+                                        <path d="M14 11v6" />
+                                    </svg>
+                                    <span>Delete all transactions</span>
+                                </button>
+                            </div>
+                        )}
+                        </div>
+                    )}
                 </div>
 
                 <div className="table-shell">
@@ -559,43 +905,70 @@ export default function Transactions() {
                                             className="sort-header"
                                             onClick={() => toggleSort('receipt')}
                                         >
-                                            Receipt{sortArrow('receipt')}
+                                            Receipt
+                                            <span className={`sort-indicator${sortBy === 'receipt' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'receipt' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th
                                             className="sort-header"
                                             onClick={() => toggleSort('channel')}
                                         >
-                                            Type{sortArrow('channel')}
+                                            Type
+                                            <span className={`sort-indicator${sortBy === 'channel' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'channel' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th
                                             className="sort-header"
                                             onClick={() => toggleSort('cashier')}
                                         >
-                                            Name{sortArrow('cashier')}
+                                            Name
+                                            <span className={`sort-indicator${sortBy === 'cashier' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'cashier' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th
                                             className="sort-header text-right"
                                             onClick={() => toggleSort('items')}
                                         >
-                                            Items{sortArrow('items')}
+                                            Items
+                                            <span className={`sort-indicator${sortBy === 'items' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'items' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th
                                             className="sort-header text-right"
                                             onClick={() => toggleSort('total')}
                                         >
-                                            Total{sortArrow('total')}
+                                            Total
+                                            <span className={`sort-indicator${sortBy === 'total' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'total' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
+                                        </th>
+                                        <th
+                                            className="sort-header"
+                                            onClick={() => toggleSort('status')}
+                                        >
+                                            Status
+                                            <span className={`sort-indicator${sortBy === 'status' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'status' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th
                                             className="sort-header txn-date"
                                             onClick={() => toggleSort('date')}
                                         >
-                                            Date{sortArrow('date')}
+                                            Date
+                                            <span className={`sort-indicator${sortBy === 'date' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'date' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
-                                        <th className="text-right">Actions</th>
+                                        {!isCashier && <th className="text-right">Actions</th>}
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {sortedRows.map((sale) => (
+                                    {pagedRows.map((sale) => (
                                         <tr
                                             key={sale.sale_id}
                                             className="row-clickable"
@@ -612,26 +985,35 @@ export default function Transactions() {
                                             <td className="text-right">
                                                 <strong>{formatPeso(sale.total_amount)}</strong>
                                             </td>
-                                            <td className="muted txn-date">{sale.date_relative}</td>
-                                            <td className="text-right actions-cell">
-                                                <button
-                                                    type="button"
-                                                    className="btn btn-ghost btn-sm"
-                                                    onClick={(event) => {
-                                                        event.stopPropagation();
-                                                        setViewing(sale);
-                                                    }}
-                                                >
-                                                    View
-                                                </button>
+                                            <td>
+                                                <span className={`pill ${sale.is_refunded ? 'pill-danger' : 'pill-ok'}`}>
+                                                    {sale.is_refunded ? 'Refunded' : 'Completed'}
+                                                </span>
                                             </td>
+                                            <td className="muted txn-date">{sale.date_relative}</td>
+                                            {!isCashier && (
+                                                <td className="text-right actions-cell">
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-danger btn-sm"
+                                                        disabled={sale.is_refunded}
+                                                        onClick={(event) => {
+                                                            event.stopPropagation();
+                                                            setRefundError(null);
+                                                            setRefundTarget(sale);
+                                                        }}
+                                                    >
+                                                        {sale.is_refunded ? 'Refunded' : 'Refund'}
+                                                    </button>
+                                                </td>
+                                            )}
                                         </tr>
                                     ))}
                                 </tbody>
                             </table>
 
                             {sortedRows.length === 0 && (
-                                <div className="table-empty">
+                                <div className="table-empty table-empty-solid">
                                     <span className="table-empty-icon" aria-hidden="true">
                                         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                                             <circle cx="11" cy="11" r="8" />
@@ -639,15 +1021,23 @@ export default function Transactions() {
                                             <path d="M11 8v6M8 11h6" />
                                         </svg>
                                     </span>
-                                    <p className="table-empty-title">No results found</p>
-                                    <p className="table-empty-sub">Try adjusting your search or filters.</p>
+                                    <p className="table-empty-title">
+                                        {needle || filters.cashier_id || filters.channel || filters.date_from || filters.date_to
+                                            ? 'No results found'
+                                            : currentTab.emptyTitle}
+                                    </p>
+                                    <p className="table-empty-sub">
+                                        {needle || filters.cashier_id || filters.channel || filters.date_from || filters.date_to
+                                            ? 'Try adjusting your search or filters.'
+                                            : currentTab.emptySub}
+                                    </p>
                                 </div>
                             )}
                         </div>
                     )}
                 </div>
 
-                {!loading && !error && data && (data.last_page ?? 0) > 1 && (
+                {!loading && !error && sortedRows.length > 0 && (
                     <div className="pagination">
                         <button
                             type="button"
@@ -672,18 +1062,24 @@ export default function Transactions() {
                                 <path d="M9 18l6-6-6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                             </svg>
                         </button>
+                        <span className="page-detail">{Math.min(safePage * PER_PAGE, sortedRows.length)} of {sortedRows.length}</span>
                     </div>
                 )}
             </section>
 
-            {/* Recent Activity List — export feed (transactions_exported rows only) */}
+            {/* Recent Activity List — Transactions page feed (refunds & CSV exports) */}
             <section className="card padded recent-activity">
                 <div className="filter-head">
                     <div>
                         <h3>Recent Activity List</h3>
-                        <p className="muted">See the transaction exports you made recently.</p>
+                        <p className="muted">
+                            {isCashier
+                                ? 'See the transaction exports you made recently.'
+                                : 'See the transaction refunds and exports you made recently.'}
+                        </p>
                     </div>
-                    <div className="activity-options" ref={activityOptionsRef}>
+                    {!isCashier && (
+                        <div className="activity-options" ref={activityOptionsRef}>
                         <button
                             type="button"
                             className="icon-btn is-outlined"
@@ -706,6 +1102,15 @@ export default function Transactions() {
                                     role="menuitem"
                                     onClick={() => {
                                         setActivityOptionsOpen(false);
+
+                                        if (activity.length === 0) {
+                                            setEmptyNotice({
+                                                title: 'Nothing to clear',
+                                                description: 'The activity list is already empty. Refund or export transactions and its activity will show up here.',
+                                            });
+                                            return;
+                                        }
+
                                         setClearError(null);
                                         setClearConfirm(true);
                                     }}
@@ -721,7 +1126,8 @@ export default function Transactions() {
                                 </button>
                             </div>
                         )}
-                    </div>
+                        </div>
+                    )}
                 </div>
 
                 {activity.length === 0 ? (
@@ -733,8 +1139,8 @@ export default function Transactions() {
                                 <path d="M12 15V3" />
                             </svg>
                         </span>
-                        <p className="table-empty-title">No export activity yet</p>
-                        <p className="table-empty-sub">Export the transaction list as CSV and it will show up here.</p>
+                        <p className="table-empty-title">No transaction activity yet</p>
+                        <p className="table-empty-sub">Refund a sale or export transactions as CSV and it will show up here.</p>
                     </div>
                 ) : (
                     <>
@@ -808,6 +1214,148 @@ export default function Transactions() {
             </>
             )}
 
+            {exportModalOpen && (
+                <Modal
+                    title="Export Sales Records"
+                    titleIcon={(
+                        <span className="modal-title-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                <polyline points="7 10 12 15 17 10" />
+                                <line x1="12" y1="15" x2="12" y2="3" />
+                            </svg>
+                        </span>
+                    )}
+                    className="modal-user-form"
+                    noClose
+                    loading={exporting}
+                    onClose={() => {
+                        if (!exporting) {
+                            setExportModalOpen(false);
+                            setExportModalError(null);
+                        }
+                    }}
+                >
+                    <form className="form" onSubmit={handleExport} noValidate>
+                        {!isCashier && (
+                            <div className="field">
+                                <label htmlFor="txn-export-channel">Transaction type</label>
+                                <select
+                                    id="txn-export-channel"
+                                    className="input"
+                                    value={exportChannel}
+                                    disabled={exporting}
+                                    onChange={(event) => {
+                                        setExportChannel(event.target.value);
+                                        setExportModalError(null);
+                                    }}
+                                >
+                                    <option value="" disabled hidden>Select transaction type</option>
+                                    <option value="admin">Admin POS</option>
+                                    <option value="cashier">Cashier POS</option>
+                                    <option value="all">All types</option>
+                                </select>
+                            </div>
+                        )}
+
+                        {!isCashier && (
+                            <div className="field">
+                                <label htmlFor="txn-export-cashier">Cashier</label>
+                                <select
+                                    id="txn-export-cashier"
+                                    className="input"
+                                    value={exportCashier}
+                                    disabled={exporting}
+                                    onChange={(event) => {
+                                        setExportCashier(event.target.value);
+                                        setExportModalError(null);
+                                    }}
+                                >
+                                    <option value="" disabled hidden>Select cashier</option>
+                                    {(data?.cashiers ?? []).map((cashier) => (
+                                        <option key={cashier.id} value={String(cashier.id)}>
+                                            {cashier.name}
+                                        </option>
+                                    ))}
+                                    <option value="all">All cashiers</option>
+                                </select>
+                            </div>
+                        )}
+
+                        <div className="field">
+                            <label htmlFor="txn-export-range">Data range</label>
+                            <select
+                                id="txn-export-range"
+                                className="input"
+                                value={exportRange}
+                                disabled={exporting}
+                                onChange={(event) => {
+                                    setExportRange(event.target.value);
+                                    setExportModalError(null);
+                                }}
+                            >
+                                <option value="" disabled hidden>Select data range</option>
+                                <option value="1d">Per 1 day (Last 24 hours)</option>
+                                <option value="1w">Per 1 week (Last 7 days)</option>
+                                <option value="1m">Per 1 month (Last 30 days)</option>
+                                <option value="all">All data (No date limit)</option>
+                                <option value="custom">Custom date range</option>
+                            </select>
+                        </div>
+
+                        {exportRange === 'custom' && (
+                            <>
+                                <div className="field">
+                                    <label htmlFor="txn-export-from">From date</label>
+                                    <input
+                                        id="txn-export-from"
+                                        type="date"
+                                        value={exportFrom}
+                                        disabled={exporting}
+                                        onChange={(event) => {
+                                            setExportFrom(event.target.value);
+                                            setExportModalError(null);
+                                        }}
+                                        required
+                                    />
+                                </div>
+                                <div className="field">
+                                    <label htmlFor="txn-export-to">To date</label>
+                                    <input
+                                        id="txn-export-to"
+                                        type="date"
+                                        value={exportTo}
+                                        disabled={exporting}
+                                        onChange={(event) => {
+                                            setExportTo(event.target.value);
+                                            setExportModalError(null);
+                                        }}
+                                        required
+                                    />
+                                </div>
+                            </>
+                        )}
+
+                        <div className="modal-actions modal-actions-center">
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                disabled={exporting}
+                                onClick={() => {
+                                    setExportModalOpen(false);
+                                    setExportModalError(null);
+                                }}
+                            >
+                                Cancel
+                            </button>
+                            <button type="submit" className="btn btn-primary" disabled={exporting}>
+                                {exporting ? 'Exporting…' : 'Export CSV'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
+            )}
+
             {viewing && (
                 <Modal
                     title={(
@@ -840,12 +1388,37 @@ export default function Transactions() {
                             </dd>
                         </div>
                         <div className="activity-detail-item">
+                            <dt>Payment method</dt>
+                            <dd>{viewing.payment_method === 'gcash' ? 'GCash' : 'Cash'}</dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Status</dt>
+                            <dd>
+                                <span className={`pill ${viewing.is_refunded ? 'pill-danger' : 'pill-ok'}`}>
+                                    {viewing.is_refunded ? 'Refunded' : 'Completed'}
+                                </span>
+                                {viewing.is_refunded && viewing.refunded_at ? ` ${viewing.refunded_at}` : ''}
+                            </dd>
+                        </div>
+                        <div className="activity-detail-item">
                             <dt>Name</dt>
                             <dd>{viewing.cashier_name}</dd>
                         </div>
                         <div className="activity-detail-item">
                             <dt>When</dt>
                             <dd>{viewing.date}</dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Items</dt>
+                            <dd>
+                                <ul className="activity-detail-changes">
+                                    {viewing.items.map((item, index) => (
+                                        <li key={`${item.sku}-${index}`}>
+                                            {highlight(item.product_name, needle)} ({formatPeso(item.unit_price)}) × {item.quantity} = {formatPeso(item.line_total ?? Number(item.unit_price) * Number(item.quantity))}
+                                        </li>
+                                    ))}
+                                </ul>
+                            </dd>
                         </div>
                         <div className="activity-detail-item">
                             <dt>Total</dt>
@@ -858,18 +1431,6 @@ export default function Transactions() {
                         <div className="activity-detail-item">
                             <dt>Change</dt>
                             <dd>{formatPeso(viewing.change_amount)}</dd>
-                        </div>
-                        <div className="activity-detail-item">
-                            <dt>Items</dt>
-                            <dd>
-                                <ul className="activity-detail-changes">
-                                    {viewing.items.map((item, index) => (
-                                        <li key={`${item.sku}-${index}`}>
-                                            {item.quantity}× {highlight(item.product_name, needle)} @ {formatPeso(item.unit_price)}
-                                        </li>
-                                    ))}
-                                </ul>
-                            </dd>
                         </div>
                     </dl>
 
@@ -918,13 +1479,13 @@ export default function Transactions() {
                         </div>
                         {activityDetail.subject_name && (
                             <div className="activity-detail-item">
-                                <dt>File</dt>
+                                <dt>{activityDetail.action === 'sale_refunded' ? 'Receipt' : 'File'}</dt>
                                 <dd className="mono">{activityDetail.subject_name}</dd>
                             </div>
                         )}
                         {activityChanges(activityDetail).length > 0 && (
                             <div className="activity-detail-item">
-                                <dt>Export made</dt>
+                                <dt>{activityDetail.action === 'sale_refunded' ? 'Changes made' : 'Export made'}</dt>
                                 <dd>
                                     <ul className="activity-detail-changes">
                                         {activityChanges(activityDetail).map((text, index) => (
@@ -942,11 +1503,58 @@ export default function Transactions() {
                 </Modal>
             )}
 
+            {emptyNotice && (
+                <MessageDialog
+                    tone="info"
+                    title={emptyNotice.title}
+                    description={emptyNotice.description}
+                    onClose={() => setEmptyNotice(null)}
+                />
+            )}
+
+            {refundTarget && (
+                <ConfirmDialog
+                    tone="warning"
+                    title={`Refund ${refundTarget.receipt_no}?`}
+                    description={`All ${refundTarget.items_count} item(s) will be returned to stock and show again in Stock Inventory, Products and POS Checkout. The sale will no longer count in sales totals.${refundTarget.payment_method === 'gcash' ? ' This was paid via GCash, so return the money to the customer through GCash/Xendit.' : ' Return the cash to the customer.'}`}
+                    confirmLabel="Refund"
+                    loadingLabel="Refunding…"
+                    loading={refunding}
+                    error={refundError}
+                    onConfirm={handleRefundConfirm}
+                    onCancel={() => {
+                        if (!refunding) {
+                            setRefundTarget(null);
+                            setRefundError(null);
+                        }
+                    }}
+                />
+            )}
+
+            {deleteAllConfirm && (
+                <ConfirmDialog
+                    tone="danger"
+                    title="Delete all transactions?"
+                    description={`This permanently deletes all ${data?.total ?? sortedRows.length} transaction(s) and their line items. This action cannot be undone.`}
+                    confirmLabel="Delete all"
+                    loadingLabel="Deleting…"
+                    loading={deletingAll}
+                    error={deleteAllError}
+                    onConfirm={handleDeleteAllConfirm}
+                    onCancel={() => {
+                        if (!deletingAll) {
+                            setDeleteAllConfirm(false);
+                            setDeleteAllError(null);
+                        }
+                    }}
+                />
+            )}
+
             {clearConfirm && (
                 <ConfirmDialog
                     tone="danger"
                     title="Clear activity list?"
-                    description="This permanently deletes the export activity history from the activity log. Exported CSV files are not affected. This action cannot be undone."
+                    description="This permanently deletes the transaction activity history from the activity log. Sales records and exported CSV files are not affected. This action cannot be undone."
                     confirmLabel="Clear"
                     loadingLabel="Clearing…"
                     loading={clearing}
@@ -958,6 +1566,29 @@ export default function Transactions() {
                             setClearError(null);
                         }
                     }}
+                />
+            )}
+
+            <SampleDataModal
+                open={seedModalOpen}
+                catalogKey="transactions"
+                loading={seeding}
+                error={seedError}
+                onConfirm={handleSeedTransactions}
+                onCancel={() => {
+                    if (!seeding) {
+                        setSeedModalOpen(false);
+                        setSeedError(null);
+                    }
+                }}
+            />
+
+            {exportModalError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot export sales records"
+                    description={exportModalError}
+                    onClose={() => setExportModalError(null)}
                 />
             )}
         </div>

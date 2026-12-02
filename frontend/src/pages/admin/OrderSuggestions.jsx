@@ -1,21 +1,46 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import Modal from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
+import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
 import Alert, { Toast } from '../../components/Feedback.jsx';
-import { downloadFile, del, get, post, validationMessages } from '../../lib/api.js';
+import { exportFile, del, get, post, validationMessages } from '../../lib/api.js';
 import { formatPeso } from '../../lib/format.js';
+import { clearConnectedNav, notifyConnectedNav } from '../../lib/navBadges.js';
 
 const TABS = [
-    { key: 'active', label: 'Active' },
-    { key: 'ordered', label: 'Ordered' },
-    { key: 'dismissed', label: 'Dismissed' },
-    { key: 'all', label: 'All' },
+    {
+        key: 'active',
+        label: 'Active',
+        title: 'Active Order Suggestions',
+        description: 'Items currently due for restocking based on sales demand.',
+    },
+    {
+        key: 'ordered',
+        label: 'Ordered',
+        title: 'Ordered Suggestions',
+        description: 'Restock suggestions already marked as ordered.',
+    },
+    {
+        key: 'dismissed',
+        label: 'Dismissed',
+        title: 'Dismissed Suggestions',
+        description: 'Restock suggestions reviewed and dismissed by an admin.',
+    },
+    {
+        key: 'all',
+        label: 'All',
+        title: 'All Order Suggestions',
+        description: 'Complete list of active, ordered, and dismissed restock suggestions.',
+    },
 ];
 
 const PER_PAGE = 6;
 
-// Urgency ranking matches the backend default order (critical first).
-const URGENCY_RANK = { critical: 0, high: 1, medium: 2, low: 3, watch: 4 };
+// Urgency ranking matches the backend / Jira SS-35 levels (critical first).
+const URGENCY_RANK = { critical: 0, low: 1 };
 
 // Column → row-field accessors for the client-side table sort.
 const SORT_FIELDS = {
@@ -32,8 +57,7 @@ const SORT_FIELDS = {
 
 function urgencyClass(urgency) {
     if (urgency === 'critical') return 'pill-danger';
-    if (urgency === 'medium' || urgency === 'high') return 'pill-warn';
-    return 'pill-ok';
+    return 'pill-warn';
 }
 
 function highlight(text, needle) {
@@ -111,6 +135,7 @@ export default function OrderSuggestions() {
 
     const [data, setData] = useState(null);
     const [loading, setLoading] = useState(true);
+    usePageLoadbar(loading);
     const hasLoadedRef = useRef(false);
 
     const [busyId, setBusyId] = useState(null);
@@ -121,6 +146,8 @@ export default function OrderSuggestions() {
     const [sortBy, setSortBy] = useState(null);
     const [sortDir, setSortDir] = useState(null);
     const [page, setPage] = useState(1);
+    const [viewingSuggestion, setViewingSuggestion] = useState(null);
+    const [actionConfirm, setActionConfirm] = useState(null);
 
     // Recent Activity
     const [activity, setActivity] = useState([]);
@@ -131,6 +158,23 @@ export default function OrderSuggestions() {
     const [clearError, setClearError] = useState(null);
     const [activityOptionsOpen, setActivityOptionsOpen] = useState(false);
     const activityOptionsRef = useRef(null);
+    const [suggestionsOptionsOpen, setSuggestionsOptionsOpen] = useState(false);
+    const suggestionsOptionsRef = useRef(null);
+    const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
+    const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
+    const [deletingAll, setDeletingAll] = useState(false);
+    const [deleteAllError, setDeleteAllError] = useState(null);
+    const [emptyNotice, setEmptyNotice] = useState(null);
+    const [exporting, setExporting] = useState(false);
+    const [exportModalOpen, setExportModalOpen] = useState(false);
+    const [exportStatus, setExportStatus] = useState('');
+    const [exportUrgency, setExportUrgency] = useState('');
+    const [exportRange, setExportRange] = useState('');
+    const [exportFrom, setExportFrom] = useState('');
+    const [exportTo, setExportTo] = useState('');
+    const [exportModalError, setExportModalError] = useState(null);
     const ACTIVITY_PER_PAGE = 3;
 
     const load = useCallback(async (silent = false) => {
@@ -139,7 +183,7 @@ export default function OrderSuggestions() {
 
         try {
             const [suggestions, feed] = await Promise.all([
-                get('/api/dashboard/order-suggestions', { status }),
+                get('/api/dashboard/order-suggestions', { status: 'all' }),
                 get('/api/activity/recent', {
                     limit: 12,
                     actions: 'suggestion_ordered,suggestion_dismissed',
@@ -153,7 +197,7 @@ export default function OrderSuggestions() {
         } finally {
             setLoading(false);
         }
-    }, [status]);
+    }, []);
 
     useEffect(() => {
         // Initial load paints the skeleton; tab changes update smoothly in place
@@ -162,10 +206,10 @@ export default function OrderSuggestions() {
 
     const refresh = useCallback(() => load(true), [load]);
 
-    // Options dropdown (kebab) on the Recent Activity card header: closes on
-    // outside click and Escape, same behaviour as the topbar menus.
+    // Options dropdowns (kebabs) on Order Suggestions and Recent Activity card
+    // headers: close on outside click and Escape, matching the other admin pages.
     useEffect(() => {
-        if (!activityOptionsOpen) {
+        if (!activityOptionsOpen && !suggestionsOptionsOpen) {
             return;
         }
 
@@ -173,11 +217,15 @@ export default function OrderSuggestions() {
             if (activityOptionsRef.current && !activityOptionsRef.current.contains(event.target)) {
                 setActivityOptionsOpen(false);
             }
+            if (suggestionsOptionsRef.current && !suggestionsOptionsRef.current.contains(event.target)) {
+                setSuggestionsOptionsOpen(false);
+            }
         };
 
         const onKey = (event) => {
             if (event.key === 'Escape') {
                 setActivityOptionsOpen(false);
+                setSuggestionsOptionsOpen(false);
             }
         };
 
@@ -188,7 +236,84 @@ export default function OrderSuggestions() {
             document.removeEventListener('mousedown', onDown);
             document.removeEventListener('keydown', onKey);
         };
-    }, [activityOptionsOpen]);
+    }, [activityOptionsOpen, suggestionsOptionsOpen]);
+
+    function formatIsoDate(date) {
+        const y = date.getFullYear();
+        const m = String(date.getMonth() + 1).padStart(2, '0');
+        const d = String(date.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    }
+
+    function openExportModal() {
+        setExportStatus('');
+        setExportUrgency('');
+        setExportRange('');
+        setExportFrom('');
+        setExportTo('');
+        setExportModalError(null);
+        setExportModalOpen(true);
+    }
+
+    async function handleExport(event) {
+        if (event) event.preventDefault();
+        if (exporting) return;
+
+        if (!exportStatus) {
+            setExportModalError('Please choose which order suggestions to export.');
+            return;
+        }
+        if (!exportUrgency) {
+            setExportModalError('Please choose an urgency level to export.');
+            return;
+        }
+        if (!exportRange) {
+            setExportModalError('Please choose a data range to export.');
+            return;
+        }
+        if (exportRange === 'custom') {
+            if (!exportFrom || !exportTo) {
+                setExportModalError('Please select both From and To dates.');
+                return;
+            }
+            if (exportFrom > exportTo) {
+                setExportModalError('From date cannot be later than To date.');
+                return;
+            }
+        }
+
+        const params = { status: exportStatus };
+        if (exportUrgency !== 'all') {
+            params.urgency = exportUrgency;
+        }
+        if (exportRange === '1d' || exportRange === '1w' || exportRange === '1m') {
+            const today = new Date();
+            const start = new Date(today);
+            if (exportRange === '1d') start.setDate(today.getDate() - 1);
+            if (exportRange === '1w') start.setDate(today.getDate() - 7);
+            if (exportRange === '1m') start.setDate(today.getDate() - 30);
+            params.date_from = formatIsoDate(start);
+            params.date_to = formatIsoDate(today);
+        } else if (exportRange === 'custom') {
+            params.date_from = exportFrom;
+            params.date_to = exportTo;
+        }
+
+        setExporting(true);
+        setExportModalError(null);
+
+        try {
+            await exportFile('/api/dashboard/order-suggestions/export', params, 'smart-stock-order-suggestions.csv');
+            setExportModalOpen(false);
+            setMessage('Order suggestions exported successfully.');
+        } catch (err) {
+            setExportModalError(
+                validationMessages(err)[0] ?? err.message ?? 'Could not export order suggestions.',
+            );
+        } finally {
+            setExporting(false);
+        }
+    }
 
     async function handleClearActivity() {
         setClearing(true);
@@ -201,6 +326,7 @@ export default function OrderSuggestions() {
 
             setClearConfirm(false);
             setActivity([]);
+            clearConnectedNav('suggestionAdded');
             setActivityPage(1);
             setMessage(response?.message ?? 'Activity list cleared.');
             await refresh();
@@ -208,6 +334,58 @@ export default function OrderSuggestions() {
             setClearError(validationMessages(err)[0] ?? err.message ?? 'Could not clear the activity list.');
         } finally {
             setClearing(false);
+        }
+    }
+
+    async function handleSeedSuggestions(indices) {
+        if (seeding) return;
+        setSeeding(true);
+        setSeedError(null);
+
+        try {
+            const response = await post('/api/dashboard/order-suggestions/seed', { indices });
+            setSeedModalOpen(false);
+            setMessage(response?.message ?? 'Sample order suggestions added.');
+            notifyConnectedNav('suggestionAdded', response?.created ?? indices.length);
+            if ((response?.created_products ?? 0) > 0) {
+                notifyConnectedNav('productAdded', response.created_products);
+            }
+            if ((response?.created_sales ?? 0) > 0) {
+                notifyConnectedNav('saleCompleted', response.created_sales);
+            }
+            if ((response?.created_categories ?? 0) > 0) {
+                notifyConnectedNav('categoriesSynced', response.created_categories);
+            }
+            if ((response?.created_suppliers ?? 0) > 0) {
+                notifyConnectedNav('suppliersSynced', response.created_suppliers);
+            }
+            await refresh();
+        } catch (err) {
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample suggestions.');
+        } finally {
+            setSeeding(false);
+        }
+    }
+
+    async function handleDeleteAllConfirm() {
+        if (deletingAll) return;
+        setDeletingAll(true);
+        setDeleteAllError(null);
+
+        try {
+            const response = await del('/api/dashboard/order-suggestions');
+            setDeleteAllConfirm(false);
+            const deleted = Number(response?.deleted) || 0;
+            clearConnectedNav('suggestionAdded');
+            if (deleted > 0) {
+                notifyConnectedNav('suggestionAdded', -deleted);
+            }
+            setMessage(response?.message ?? 'All order suggestions deleted.');
+            await refresh();
+        } catch (err) {
+            setDeleteAllError(validationMessages(err)[0] ?? err.message ?? 'Could not delete order suggestions.');
+        } finally {
+            setDeletingAll(false);
         }
     }
 
@@ -219,11 +397,16 @@ export default function OrderSuggestions() {
         try {
             const response = await post(`/api/dashboard/order-suggestions/${suggestion.id}/${action}`);
             setMessage(response.message);
+            notifyConnectedNav('suggestionAdded', -1);
+            if (action === 'ordered') {
+                notifyConnectedNav('suggestionOrdered', 1);
+            }
             await refresh();
         } catch (err) {
             setError(validationMessages(err)[0] ?? err.message);
         } finally {
             setBusyId(null);
+            setActionConfirm(null);
         }
     }
 
@@ -235,11 +418,31 @@ export default function OrderSuggestions() {
         try {
             const response = await post('/api/dashboard/order-suggestions/run');
             const stats = response.stats ?? {};
-            setMessage(
-                `Forecasts recomputed. ${stats.created ?? 0} created, ${stats.updated ?? 0} updated, ` +
-                    `${stats.preserved ?? 0} preserved, ${stats.skipped_fallback ?? 0} on static fallback.`,
-            );
-            setStatus('active');
+            const activeProducts = Number(stats.active_products ?? 0);
+            const created = Number(stats.created ?? 0);
+            const updated = Number(stats.updated ?? 0);
+            const preserved = Number(stats.preserved ?? 0);
+
+            if (activeProducts === 0) {
+                setEmptyNotice({
+                    title: 'Nothing to forecast',
+                    description: 'There are no active products in your inventory yet. Receive stock in Stock Inventory first before running a forecast.',
+                });
+            } else if (created === 0 && updated === 0 && preserved === 0) {
+                setEmptyNotice({
+                    title: 'No restock suggestions found',
+                    description: 'All active products currently have sufficient stock above their reorder point, so there is nothing to forecast right now.',
+                });
+            } else {
+                setMessage(
+                    `Forecasts recomputed. ${created} created, ${updated} updated, ` +
+                        `${preserved} preserved, ${stats.skipped_fallback ?? 0} on static fallback.`,
+                );
+                setStatus('active');
+                if (created > 0) {
+                    notifyConnectedNav('suggestionAdded', created);
+                }
+            }
             await load(true);
         } catch (err) {
             setError(err.message);
@@ -248,7 +451,11 @@ export default function OrderSuggestions() {
         }
     }
 
-    const suggestions = data?.suggestions ?? [];
+    const allSuggestions = data?.suggestions ?? [];
+    const suggestions = useMemo(
+        () => (status === 'all' ? allSuggestions : allSuggestions.filter((s) => s.status === status)),
+        [allSuggestions, status],
+    );
 
     const categories = useMemo(() => {
         const set = new Set();
@@ -359,8 +566,7 @@ export default function OrderSuggestions() {
         <>
         <div className="page">
             {/* Permanent hero header — never unmounts, provides loadbar indicator */}
-            <section className={`page-hero${loading ? ' is-loading' : ''}`}>
-                <div className="page-loadbar" aria-hidden="true" />
+            <section className="page-hero">
                 <header className="page-head">
                     <div>
                         <h2>Order Suggestions</h2>
@@ -432,7 +638,7 @@ export default function OrderSuggestions() {
                             <table className="table" aria-hidden="true">
                                 <thead>
                                     <tr>
-                                        {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => (
+                                        {[0, 1, 2, 3, 4, 5].map((i) => (
                                             <th key={i}>
                                                 <span className="skeleton skeleton-line skeleton-sm" style={{ width: '70%' }} />
                                             </th>
@@ -442,9 +648,9 @@ export default function OrderSuggestions() {
                                 <tbody>
                                     {[0, 1, 2, 3, 4, 5].map((r) => (
                                         <tr key={r}>
-                                            {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((c) => (
+                                            {[0, 1, 2, 3, 4, 5].map((c) => (
                                                 <td key={c}>
-                                                    <span className="skeleton skeleton-line" style={{ width: c === 8 ? '62%' : '85%' }} />
+                                                    <span className="skeleton skeleton-line" style={{ width: c === 4 ? '62%' : '85%' }} />
                                                 </td>
                                             ))}
                                         </tr>
@@ -502,7 +708,7 @@ export default function OrderSuggestions() {
                             <button
                                 type="button"
                                 className="btn btn-primary"
-                                onClick={() => downloadFile('/api/dashboard/order-suggestions/export', { status })}
+                                onClick={openExportModal}
                             >
                                 Export CSV
                             </button>
@@ -550,8 +756,6 @@ export default function OrderSuggestions() {
                                     >
                                         <option value="">All urgencies</option>
                                         <option value="critical">Critical</option>
-                                        <option value="high">High</option>
-                                        <option value="medium">Medium</option>
                                         <option value="low">Low</option>
                                     </select>
                                 </label>
@@ -590,17 +794,88 @@ export default function OrderSuggestions() {
                     <section className="card padded">
                         <div className="filter-head">
                             <div>
-                                <h3>Order Suggestions</h3>
-                                <p className="muted">Suggested restocks with demand, urgency and estimated cost.</p>
+                                <h3>{(TABS.find((t) => t.key === status) ?? TABS[0]).title}</h3>
+                                <p className="muted">{(TABS.find((t) => t.key === status) ?? TABS[0]).description}</p>
                             </div>
-                            <button
-                                type="button"
-                                className="btn btn-primary"
-                                onClick={runForecast}
-                                disabled={forecasting}
-                            >
-                                {forecasting ? 'Computing…' : 'Run forecast'}
-                            </button>
+                            <div className="head-actions">
+                                <button
+                                    type="button"
+                                    className="btn btn-primary"
+                                    onClick={runForecast}
+                                    disabled={forecasting}
+                                >
+                                    {forecasting ? 'Computing…' : 'Run forecast'}
+                                </button>
+                                <div className="activity-options" ref={suggestionsOptionsRef}>
+                                    <button
+                                        type="button"
+                                        className="icon-btn is-outlined"
+                                        onClick={() => setSuggestionsOptionsOpen((open) => !open)}
+                                        aria-haspopup="menu"
+                                        aria-expanded={suggestionsOptionsOpen}
+                                        aria-label="Order suggestion options"
+                                    >
+                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" aria-hidden="true">
+                                            <circle cx="12" cy="5" r="1.7" />
+                                            <circle cx="12" cy="12" r="1.7" />
+                                            <circle cx="12" cy="19" r="1.7" />
+                                        </svg>
+                                    </button>
+                                    {suggestionsOptionsOpen && (
+                                        <div className="activity-options-panel" role="menu" aria-label="Order suggestion options">
+                                            {status === 'active' && (
+                                                <DevOnly>
+                                                <button
+                                                    type="button"
+                                                    className="activity-options-item"
+                                                    role="menuitem"
+                                                    disabled={seeding || deletingAll}
+                                                    onClick={() => {
+                                                        setSuggestionsOptionsOpen(false);
+                                                        setSeedError(null);
+                                                        setSeedModalOpen(true);
+                                                    }}
+                                                >
+                                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                        <path d="M9 12h6m-6 3.75h6M9 4.5h6M6.75 6.75h10.5a1.5 1.5 0 011.5 1.5v10.5a1.5 1.5 0 01-1.5 1.5H6.75a1.5 1.5 0 01-1.5-1.5V8.25a1.5 1.5 0 011.5-1.5z" />
+                                                    </svg>
+                                                    <span>Add sample data</span>
+                                                </button>
+                                                </DevOnly>
+                                            )}
+                                            <button
+                                                type="button"
+                                                className="activity-options-item activity-options-danger"
+                                                role="menuitem"
+                                                disabled={seeding || deletingAll}
+                                                onClick={() => {
+                                                    setSuggestionsOptionsOpen(false);
+
+                                                    if (suggestions.length === 0) {
+                                                        setEmptyNotice({
+                                                            title: 'No suggestions to delete',
+                                                            description: 'The order suggestions list is already empty. Run a forecast on the Active tab first.',
+                                                        });
+                                                        return;
+                                                    }
+
+                                                    setDeleteAllError(null);
+                                                    setDeleteAllConfirm(true);
+                                                }}
+                                            >
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                    <path d="M3 6h18" />
+                                                    <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                                                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                                                    <path d="M10 11v6" />
+                                                    <path d="M14 11v6" />
+                                                </svg>
+                                                <span>Delete all suggestions</span>
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
                         </div>
 
                         <div className="table-shell">
@@ -609,42 +884,46 @@ export default function OrderSuggestions() {
                                     <thead>
                                         <tr>
                                             <th className="sort-header" onClick={() => toggleSort('name')}>
-                                                Product{sortBy === 'name' && sortDir === 'asc' ? ' ▲' : sortBy === 'name' ? ' ▼' : ''}
+                                                Product
+                                                <span className={`sort-indicator${sortBy === 'name' ? ' is-active' : ''}`} aria-hidden="true">
+                                                    {sortBy === 'name' && sortDir === 'desc' ? '▼' : '▲'}
+                                                </span>
                                             </th>
                                             <th className="sort-header" onClick={() => toggleSort('sku')} title="Stock Keeping Unit">
-                                                SKU{sortBy === 'sku' && sortDir === 'asc' ? ' ▲' : sortBy === 'sku' ? ' ▼' : ''}
+                                                SKU
+                                                <span className={`sort-indicator${sortBy === 'sku' ? ' is-active' : ''}`} aria-hidden="true">
+                                                    {sortBy === 'sku' && sortDir === 'desc' ? '▼' : '▲'}
+                                                </span>
                                                 <span className="th-sub">Stock Keeping Unit</span>
                                             </th>
                                             <th className="sort-header" onClick={() => toggleSort('stock')}>
-                                                Stock{sortBy === 'stock' && sortDir === 'asc' ? ' ▲' : sortBy === 'stock' ? ' ▼' : ''}
-                                            </th>
-                                            <th className="sort-header" onClick={() => toggleSort('avg_daily')} title="Average daily sales">
-                                                Avg Daily{sortBy === 'avg_daily' && sortDir === 'asc' ? ' ▲' : sortBy === 'avg_daily' ? ' ▼' : ''}
-                                                <span className="th-sub">Average daily sales</span>
-                                            </th>
-                                            <th className="sort-header" onClick={() => toggleSort('reorder_point')} title="Reorder threshold point">
-                                                Reorder pt{sortBy === 'reorder_point' && sortDir === 'asc' ? ' ▲' : sortBy === 'reorder_point' ? ' ▼' : ''}
-                                                <span className="th-sub">Reorder point</span>
+                                                Stock
+                                                <span className={`sort-indicator${sortBy === 'stock' ? ' is-active' : ''}`} aria-hidden="true">
+                                                    {sortBy === 'stock' && sortDir === 'desc' ? '▼' : '▲'}
+                                                </span>
                                             </th>
                                             <th className="sort-header" onClick={() => toggleSort('suggested_qty')} title="Suggested order quantity">
-                                                Suggested{sortBy === 'suggested_qty' && sortDir === 'asc' ? ' ▲' : sortBy === 'suggested_qty' ? ' ▼' : ''}
-                                            </th>
-                                            <th className="sort-header" onClick={() => toggleSort('est_cost')} title="Estimated restock cost">
-                                                Est. Cost{sortBy === 'est_cost' && sortDir === 'asc' ? ' ▲' : sortBy === 'est_cost' ? ' ▼' : ''}
-                                                <span className="th-sub">Estimated cost</span>
+                                                Suggested
+                                                <span className={`sort-indicator${sortBy === 'suggested_qty' ? ' is-active' : ''}`} aria-hidden="true">
+                                                    {sortBy === 'suggested_qty' && sortDir === 'desc' ? '▼' : '▲'}
+                                                </span>
                                             </th>
                                             <th className="sort-header" onClick={() => toggleSort('urgency')}>
-                                                Urgency{sortBy === 'urgency' && sortDir === 'asc' ? ' ▲' : sortBy === 'urgency' ? ' ▼' : ''}
-                                            </th>
-                                            <th className="sort-header" onClick={() => toggleSort('reason')}>
-                                                Reason{sortBy === 'reason' && sortDir === 'asc' ? ' ▲' : sortBy === 'reason' ? ' ▼' : ''}
+                                                Urgency
+                                                <span className={`sort-indicator${sortBy === 'urgency' ? ' is-active' : ''}`} aria-hidden="true">
+                                                    {sortBy === 'urgency' && sortDir === 'desc' ? '▼' : '▲'}
+                                                </span>
                                             </th>
                                             {status === 'active' && <th>Actions</th>}
                                         </tr>
                                     </thead>
                                     <tbody>
                                         {pagedSuggestions.map((suggestion) => (
-                                            <tr key={suggestion.id}>
+                                            <tr
+                                                key={suggestion.id}
+                                                className="row-clickable"
+                                                onClick={() => setViewingSuggestion(suggestion)}
+                                            >
                                                 <td>
                                                     <strong>{highlight(suggestion.name, search)}</strong>
                                                 </td>
@@ -652,39 +931,32 @@ export default function OrderSuggestions() {
                                                     {highlight(suggestion.sku, search)}
                                                 </td>
                                                 <td className="num-cell">{suggestion.current_stock}</td>
-                                                <td className="num-cell">{suggestion.avg_daily}</td>
-                                                <td className="num-cell">{suggestion.reorder_point}</td>
                                                 <td className="num-cell">
                                                     <strong>{suggestion.suggested_qty}</strong>
-                                                </td>
-                                                <td className="num-cell est-cost-cell">
-                                                    {suggestion.est_cost !== null ? formatPeso(suggestion.est_cost) : '—'}
                                                 </td>
                                                 <td>
                                                     <span className={`pill ${urgencyClass(suggestion.urgency)}`}>
                                                         {suggestion.urgency}
                                                     </span>
                                                 </td>
-                                                <td className="muted reason-cell">
-                                                    <span className="reason-text" title={suggestion.reason ?? undefined}>
-                                                        {suggestion.reason ?? '—'}
-                                                    </span>
-                                                </td>
                                                 {status === 'active' && (
-                                                    <td className="actions-cell">
+                                                    <td
+                                                        className="actions-cell"
+                                                        onClick={(e) => e.stopPropagation()}
+                                                    >
                                                         <button
                                                             type="button"
                                                             className="btn btn-primary btn-sm"
                                                             disabled={busyId === suggestion.id}
-                                                            onClick={() => act(suggestion, 'ordered')}
+                                                            onClick={() => setActionConfirm({ suggestion, action: 'ordered' })}
                                                         >
                                                             Ordered
                                                         </button>
                                                         <button
                                                             type="button"
-                                                            className="btn btn-ghost btn-sm"
+                                                            className="btn btn-danger btn-sm"
                                                             disabled={busyId === suggestion.id}
-                                                            onClick={() => act(suggestion, 'dismiss')}
+                                                            onClick={() => setActionConfirm({ suggestion, action: 'dismiss' })}
                                                         >
                                                             Dismiss
                                                         </button>
@@ -696,13 +968,25 @@ export default function OrderSuggestions() {
                                 </table>
 
                                 {sortedSuggestions.length === 0 && (
-                                    <p className="muted padded">
-                                        {hasActiveFilters
-                                            ? 'No suggestions match the selected filters.'
-                                            : status === 'active'
-                                                ? 'Nothing to reorder — every active product is above its reorder point.'
-                                                : 'No suggestions with this status.'}
-                                    </p>
+                                    <div className="table-empty table-empty-solid">
+                                        <span className="table-empty-icon" aria-hidden="true">
+                                            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                                                <circle cx="11" cy="11" r="8" />
+                                                <path d="M21 21l-4.35-4.35" />
+                                                <path d="M11 8v6M8 11h6" />
+                                            </svg>
+                                        </span>
+                                        <p className="table-empty-title">
+                                            {hasActiveFilters ? 'No results found' : 'No order suggestions yet'}
+                                        </p>
+                                        <p className="table-empty-sub">
+                                            {hasActiveFilters
+                                                ? 'Try adjusting your search or filters.'
+                                                : status === 'active'
+                                                    ? 'Run a forecast to populate this list.'
+                                                    : 'No suggestions with this status.'}
+                                        </p>
+                                    </div>
                                 )}
                             </div>
                         </div>
@@ -732,6 +1016,7 @@ export default function OrderSuggestions() {
                                         <path d="M9 18l6-6-6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                                     </svg>
                                 </button>
+                                <span className="page-detail">{Math.min(safePage * PER_PAGE, sortedSuggestions.length)} of {sortedSuggestions.length}</span>
                             </div>
                         )}
                     </section>
@@ -766,6 +1051,15 @@ export default function OrderSuggestions() {
                                             role="menuitem"
                                             onClick={() => {
                                                 setActivityOptionsOpen(false);
+
+                                                if (activity.length === 0) {
+                                                    setEmptyNotice({
+                                                        title: 'Nothing to clear',
+                                                        description: 'The activity list is already empty. Mark a suggestion as ordered or dismiss one and its activity will show up here.',
+                                                    });
+                                                    return;
+                                                }
+
                                                 setClearError(null);
                                                 setClearConfirm(true);
                                             }}
@@ -855,6 +1149,7 @@ export default function OrderSuggestions() {
                                                 <path d="M9 18l6-6-6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                                             </svg>
                                         </button>
+                                        <span className="page-detail">{Math.min(activitySafePage * ACTIVITY_PER_PAGE, activity.length)} of {activity.length}</span>
                                     </div>
                                 )}
                             </>
@@ -926,6 +1221,296 @@ export default function OrderSuggestions() {
             </Modal>
         )}
 
+        {viewingSuggestion && (
+            <Modal
+                title={(
+                    <span className="activity-detail-title">
+                        <span className="activity-detail-infoicon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <circle cx="12" cy="12" r="9" />
+                                <path d="M12 11v5M12 8h.01" />
+                            </svg>
+                        </span>
+                        Order suggestion details
+                    </span>
+                )}
+                className="modal-detail-wide"
+                noClose
+                onClose={() => setViewingSuggestion(null)}
+            >
+                <dl className="activity-detail-list detail-grid-2">
+                    <div className="activity-detail-item">
+                        <dt>Product</dt>
+                        <dd><strong>{viewingSuggestion.name}</strong></dd>
+                    </div>
+                    <div className="activity-detail-item">
+                        <dt>SKU</dt>
+                        <dd className="mono">{viewingSuggestion.sku}</dd>
+                    </div>
+                    {viewingSuggestion.category && viewingSuggestion.category !== '—' && (
+                        <div className="activity-detail-item">
+                            <dt>Category</dt>
+                            <dd>{viewingSuggestion.category}</dd>
+                        </div>
+                    )}
+                    <div className="activity-detail-item">
+                        <dt>Urgency</dt>
+                        <dd>
+                            <span className={`pill ${urgencyClass(viewingSuggestion.urgency)}`}>
+                                {viewingSuggestion.urgency}
+                            </span>
+                        </dd>
+                    </div>
+                    <div className="activity-detail-item">
+                        <dt>Status</dt>
+                        <dd>
+                            <span className={`pill ${viewingSuggestion.status === 'ordered' ? 'pill-ok' : viewingSuggestion.status === 'dismissed' ? 'pill-danger' : 'pill-info'}`}>
+                                {viewingSuggestion.status}
+                            </span>
+                        </dd>
+                    </div>
+                    <div className="activity-detail-item">
+                        <dt>Current Stock</dt>
+                        <dd>{viewingSuggestion.current_stock}</dd>
+                    </div>
+                    <div className="activity-detail-item">
+                        <dt>Avg Daily Sales</dt>
+                        <dd>{viewingSuggestion.avg_daily} / day</dd>
+                    </div>
+                    <div className="activity-detail-item">
+                        <dt>Reorder Point</dt>
+                        <dd>{viewingSuggestion.reorder_point}</dd>
+                    </div>
+                    <div className="activity-detail-item">
+                        <dt>Suggested Order Qty</dt>
+                        <dd><strong>{viewingSuggestion.suggested_qty}</strong></dd>
+                    </div>
+                    {viewingSuggestion.unit_price !== null && viewingSuggestion.unit_price !== undefined && (
+                        <div className="activity-detail-item">
+                            <dt>Unit Price</dt>
+                            <dd>{formatPeso(viewingSuggestion.unit_price)}</dd>
+                        </div>
+                    )}
+                    <div className="activity-detail-item">
+                        <dt>Est. Cost</dt>
+                        <dd>
+                            <strong>
+                                {viewingSuggestion.est_cost !== null ? formatPeso(viewingSuggestion.est_cost) : '—'}
+                            </strong>
+                        </dd>
+                    </div>
+                    {viewingSuggestion.days_until_out !== null && viewingSuggestion.days_until_out !== undefined && (
+                        <div className="activity-detail-item">
+                            <dt>Days Until Out</dt>
+                            <dd>{viewingSuggestion.days_until_out} day{viewingSuggestion.days_until_out === 1 ? '' : 's'}</dd>
+                        </div>
+                    )}
+                    {viewingSuggestion.generated_at && (
+                        <div className="activity-detail-item">
+                            <dt>Generated</dt>
+                            <dd>{viewingSuggestion.generated_at}</dd>
+                        </div>
+                    )}
+                    {viewingSuggestion.actioned_at && (
+                        <div className="activity-detail-item">
+                            <dt>Actioned</dt>
+                            <dd>{viewingSuggestion.actioned_at}</dd>
+                        </div>
+                    )}
+                    <div className="activity-detail-item detail-grid-full">
+                        <dt>Reason</dt>
+                        <dd>{viewingSuggestion.reason ?? '—'}</dd>
+                    </div>
+                </dl>
+                <div className="modal-actions modal-actions-center">
+                    <button type="button" className="btn btn-ghost" onClick={() => setViewingSuggestion(null)}>
+                        Close
+                    </button>
+                </div>
+            </Modal>
+        )}
+
+        {exportModalOpen && (
+            <Modal
+                title="Export Order Suggestions"
+                titleIcon={(
+                    <span className="modal-title-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                            <polyline points="7 10 12 15 17 10" />
+                            <line x1="12" y1="15" x2="12" y2="3" />
+                        </svg>
+                    </span>
+                )}
+                className="modal-user-form"
+                noClose
+                loading={exporting}
+                onClose={() => {
+                    if (!exporting) {
+                        setExportModalOpen(false);
+                        setExportModalError(null);
+                    }
+                }}
+            >
+                <form className="form" onSubmit={handleExport} noValidate>
+                    <div className="field">
+                        <label htmlFor="sug-export-status">Suggestions to export</label>
+                        <select
+                            id="sug-export-status"
+                            className="input"
+                            value={exportStatus}
+                            disabled={exporting}
+                            onChange={(event) => {
+                                setExportStatus(event.target.value);
+                                setExportModalError(null);
+                            }}
+                        >
+                            <option value="" disabled hidden>Select suggestions to export</option>
+                            <option value="active">Active</option>
+                            <option value="ordered">Ordered</option>
+                            <option value="dismissed">Dismissed</option>
+                            <option value="all">All suggestions (All tab)</option>
+                        </select>
+                    </div>
+
+                    <div className="field">
+                        <label htmlFor="sug-export-urgency">Urgency</label>
+                        <select
+                            id="sug-export-urgency"
+                            className="input"
+                            value={exportUrgency}
+                            disabled={exporting}
+                            onChange={(event) => {
+                                setExportUrgency(event.target.value);
+                                setExportModalError(null);
+                            }}
+                        >
+                            <option value="" disabled hidden>Select urgency</option>
+                            <option value="critical">Critical</option>
+                            <option value="low">Low</option>
+                            <option value="all">All urgencies</option>
+                        </select>
+                    </div>
+
+                    <div className="field">
+                        <label htmlFor="sug-export-range">Data range</label>
+                        <select
+                            id="sug-export-range"
+                            className="input"
+                            value={exportRange}
+                            disabled={exporting}
+                            onChange={(event) => {
+                                setExportRange(event.target.value);
+                                setExportModalError(null);
+                            }}
+                        >
+                            <option value="" disabled hidden>Select data range</option>
+                            <option value="1d">Per 1 day (Last 24 hours)</option>
+                            <option value="1w">Per 1 week (Last 7 days)</option>
+                            <option value="1m">Per 1 month (Last 30 days)</option>
+                            <option value="all">All data (No date limit)</option>
+                            <option value="custom">Custom date range</option>
+                        </select>
+                    </div>
+
+                    {exportRange === 'custom' && (
+                        <>
+                            <div className="field">
+                                <label htmlFor="sug-export-from">From date</label>
+                                <input
+                                    id="sug-export-from"
+                                    type="date"
+                                    value={exportFrom}
+                                    disabled={exporting}
+                                    onChange={(event) => {
+                                        setExportFrom(event.target.value);
+                                        setExportModalError(null);
+                                    }}
+                                />
+                            </div>
+                            <div className="field">
+                                <label htmlFor="sug-export-to">To date</label>
+                                <input
+                                    id="sug-export-to"
+                                    type="date"
+                                    value={exportTo}
+                                    disabled={exporting}
+                                    onChange={(event) => {
+                                        setExportTo(event.target.value);
+                                        setExportModalError(null);
+                                    }}
+                                />
+                            </div>
+                        </>
+                    )}
+
+                    {exportModalError && <Alert tone="error">{exportModalError}</Alert>}
+
+                    <div className="modal-actions modal-actions-end">
+                        <button
+                            type="button"
+                            className="btn btn-ghost"
+                            disabled={exporting}
+                            onClick={() => {
+                                setExportModalOpen(false);
+                                setExportModalError(null);
+                            }}
+                        >
+                            Cancel
+                        </button>
+                        <button type="submit" className="btn btn-primary" disabled={exporting}>
+                            {exporting ? 'Exporting…' : 'Export CSV'}
+                        </button>
+                    </div>
+                </form>
+            </Modal>
+        )}
+
+        {emptyNotice && (
+            <MessageDialog
+                tone="info"
+                title={emptyNotice.title}
+                description={emptyNotice.description}
+                onClose={() => setEmptyNotice(null)}
+            />
+        )}
+
+        {actionConfirm && (
+            <ConfirmDialog
+                tone={actionConfirm.action === 'dismiss' ? 'danger' : 'info'}
+                title={actionConfirm.action === 'dismiss' ? 'Dismiss this suggestion?' : 'Mark as ordered?'}
+                description={actionConfirm.action === 'dismiss'
+                    ? `Dismiss the restock suggestion for ${actionConfirm.suggestion.product_name ?? actionConfirm.suggestion.name ?? 'this product'}? It will move to the Dismissed tab.`
+                    : `Confirm that you already ordered stock for ${actionConfirm.suggestion.product_name ?? actionConfirm.suggestion.name ?? 'this product'}? It will move to the Ordered tab.`}
+                confirmLabel={actionConfirm.action === 'dismiss' ? 'Dismiss' : 'Ordered'}
+                loadingLabel="Saving…"
+                loading={busyId === actionConfirm.suggestion.id}
+                onConfirm={() => act(actionConfirm.suggestion, actionConfirm.action)}
+                onCancel={() => {
+                    if (busyId === null) setActionConfirm(null);
+                }}
+            />
+        )}
+
+        {deleteAllConfirm && (
+            <ConfirmDialog
+                tone="danger"
+                title="Delete all suggestions?"
+                description={`This permanently deletes all ${suggestions.length} order suggestion(s). Products and sales history are not affected. This action cannot be undone.`}
+                confirmLabel="Delete all"
+                loadingLabel="Deleting…"
+                loading={deletingAll}
+                error={deleteAllError}
+                onConfirm={handleDeleteAllConfirm}
+                onCancel={() => {
+                    if (!deletingAll) {
+                        setDeleteAllConfirm(false);
+                        setDeleteAllError(null);
+                    }
+                }}
+            />
+        )}
+
         {clearConfirm && (
             <ConfirmDialog
                 tone="danger"
@@ -944,6 +1529,20 @@ export default function OrderSuggestions() {
                 }}
             />
         )}
+
+        <SampleDataModal
+            open={seedModalOpen}
+            catalogKey="orderSuggestions"
+            loading={seeding}
+            error={seedError}
+            onConfirm={handleSeedSuggestions}
+            onCancel={() => {
+                if (!seeding) {
+                    setSeedModalOpen(false);
+                    setSeedError(null);
+                }
+            }}
+        />
         </>
     );
 }

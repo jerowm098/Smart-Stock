@@ -49,10 +49,14 @@ class Product extends Model
         'description',
         'sku',
         'category',
+        'category_id',
         'price',
         'current_stock',
         'reorder_threshold',
         'is_active',
+        'is_listed',
+        'is_queue_dismissed',
+        'is_defect',
         'receiving_unit',
         'pieces_per_receiving_unit',
     ];
@@ -69,6 +73,9 @@ class Product extends Model
             'current_stock' => 'integer',
             'reorder_threshold' => 'integer',
             'is_active' => 'boolean',
+            'is_listed' => 'boolean',
+            'is_queue_dismissed' => 'boolean',
+            'is_defect' => 'boolean',
             'pieces_per_receiving_unit' => 'integer',
         ];
     }
@@ -88,5 +95,13 @@ class Product extends Model
     public function owner(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id');
+    }
+
+    /**
+     * Get the linked hardware category record (SS-141).
+     */
+    public function categoryRecord(): BelongsTo
+    {
+        return $this->belongsTo(Category::class, 'category_id');
     }
 }

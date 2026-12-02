@@ -1,11 +1,77 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import Modal from '../../components/Modal.jsx';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
+import Modal, { MODAL_INFO_ICON } from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
+import InfoTip from '../../components/InfoTip.jsx';
+import Tooltip from '../../components/Tooltip.jsx';
 import Alert, { FieldError, Toast } from '../../components/Feedback.jsx';
-import { del, get, post, validationMessages } from '../../lib/api.js';
+import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
+import { del, get, post, put, validationMessages } from '../../lib/api.js';
+import { loadSavedPlaceholder, savePlaceholder } from '../../lib/placeholderStore.js';
 import { formatDate } from '../../lib/format.js';
+import { notifyConnectedNav } from '../../lib/navBadges.js';
 
-const EMPTY = { name: '', contact_person: '', phone: '', email: '' };
+const SUPPLIER_PLACEHOLDER_POOL = [
+    { name: 'e.g. Metro Steel & Hardware Supply', email: 'e.g. sales@metrosteel.ph', contact_person: 'e.g. Juan Dela Cruz', phone: 'e.g. 0917-123-4567' },
+    { name: 'e.g. Pacific Paint & Coatings Co.', email: 'e.g. orders@pacificpaint.ph', contact_person: 'e.g. Maria Santos', phone: 'e.g. 0918-445-8821' },
+    { name: 'e.g. Luzon Electrical Distributors', email: 'e.g. inquiry@luzonelectric.ph', contact_person: 'e.g. Carlo Mendoza', phone: 'e.g. 0919-772-3104' },
+    { name: 'e.g. Prime Plumbing & Pipe Corp.', email: 'e.g. supply@primepipe.ph', contact_person: 'e.g. Ana Reyes', phone: 'e.g. 0927-609-5518' },
+    { name: 'e.g. Apex Power Tools Trading', email: 'e.g. trade@apextools.ph', contact_person: 'e.g. Mark Villanueva', phone: 'e.g. 0915-883-2490' },
+];
+
+function normalizeSupPlaceholder(value) {
+    return String(value ?? '')
+        .replace(/^e\.g\.\s*/i, '')
+        .replace(/[^a-z0-9\s]/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+}
+
+function isSupPlaceholderTaken(sampleName, existingNames = []) {
+    const clean = normalizeSupPlaceholder(sampleName);
+    if (!clean) return false;
+    return existingNames.some((n) => {
+        const existing = normalizeSupPlaceholder(n);
+        if (!existing) return false;
+        return existing === clean
+            || (existing.length >= 3 && clean.includes(existing))
+            || (clean.length >= 3 && existing.includes(clean));
+    });
+}
+
+function pickRandomSupplierPlaceholder(excludeName = '', existingNames = []) {
+    const lower = normalizeSupPlaceholder(excludeName);
+    const candidates = SUPPLIER_PLACEHOLDER_POOL.filter((item) => {
+        const clean = normalizeSupPlaceholder(item.name);
+        return clean !== lower && !isSupPlaceholderTaken(item.name, existingNames);
+    });
+    const list = candidates.length > 0 ? candidates : SUPPLIER_PLACEHOLDER_POOL;
+    return list[Math.floor(Math.random() * list.length)];
+}
+
+const EMPTY = {
+    supplier_choice: '',
+    supplier_other: '',
+    email: '',
+    contact_person: '',
+    phone: '',
+};
+
+const SUPPLIER_PRESETS = [
+    { name: 'Metro Hardware Trading', email: 'sales@metrohardware.ph', contact_person: 'Ramon Reyes', phone: '0917-555-0101' },
+    { name: 'BuildRight Supply Corp.', email: 'orders@buildright.ph', contact_person: 'Elena Cruz', phone: '0918-555-0102' },
+    { name: 'PrimeCoat & Electrical Co.', email: 'dispatch@primecoat.ph', contact_person: 'Marco Santos', phone: '0919-555-0103' },
+    { name: 'FlowLine Plumbing Depot', email: 'supply@flowline.ph', contact_person: 'Liza Mendoza', phone: '0920-555-0104' },
+    { name: 'VoltEdge Electrical Supplies', email: 'sales@voltedge.ph', contact_person: 'Carlos Villanueva', phone: '0921-555-0105' },
+    { name: 'SteelGrip Fasteners Inc.', email: 'orders@steelgrip.ph', contact_person: 'Grace Bautista', phone: '0922-555-0106' },
+    { name: 'Apex Power Tools Distribution', email: 'support@apexpowertools.ph', contact_person: 'Dennis Aquino', phone: '0923-555-0107' },
+    { name: 'Pacific Paint & Coatings Co.', email: 'orders@pacificpaint.ph', contact_person: 'Maria Santos', phone: '0918-445-8821' },
+    { name: 'Luzon Electrical Distributors', email: 'inquiry@luzonelectric.ph', contact_person: 'Carlo Mendoza', phone: '0919-772-3104' },
+    { name: 'SolidBuild Lumber & Steel', email: 'sales@solidbuild.ph', contact_person: 'Paolo Navarro', phone: '0917-820-4412' },
+];
 const PER_PAGE = 6;
 
 // Column → row-field accessors for the client-side table sort.
@@ -20,11 +86,13 @@ const SORT_FIELDS = {
 // Recent Activity: action → colour tone + short verb, mirroring Products.
 const ACTIVITY_TONE = {
     supplier_created: 'ok',
+    supplier_updated: 'info',
     supplier_removed: 'danger',
 };
 
 const ACTIVITY_VERB = {
     supplier_created: 'Added',
+    supplier_updated: 'Updated',
     supplier_removed: 'Removed',
 };
 
@@ -32,6 +100,12 @@ const ACTIVITY_ICONS = {
     supplier_created: (
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M12 5v14M5 12h14" />
+        </svg>
+    ),
+    supplier_updated: (
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 20h9" />
+            <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
         </svg>
     ),
     supplier_removed: (
@@ -77,7 +151,7 @@ function activityChanges(item) {
             lines.push('Status Active');
             break;
         case 'supplier_removed':
-            lines.push('Status Active → Removed');
+            lines.push('Status Active to Removed');
             lines.push('Hidden from the Supplier List and Stock-In');
             break;
         default:
@@ -90,15 +164,35 @@ function activityChanges(item) {
 export default function Suppliers() {
     const [suppliers, setSuppliers] = useState([]);
     const [loading, setLoading] = useState(true);
+    usePageLoadbar(loading);
     const [error, setError] = useState(null);
-    const [message, setMessage] = useState(null);
+    const [toast, setToast] = useState(null);
 
     const [showAdd, setShowAdd] = useState(false);
     const [form, setForm] = useState(EMPTY);
     const [saving, setSaving] = useState(false);
     const [formError, setFormError] = useState(null);
     const [fieldErrors, setFieldErrors] = useState([]);
+
+    const [editSupplier, setEditSupplier] = useState(null);
+    const [editForm, setEditForm] = useState(null);
+    const [editing, setEditing] = useState(false);
+    const [editError, setEditError] = useState(null);
+
+    const [removeSupplier, setRemoveSupplier] = useState(null);
     const [deletingId, setDeletingId] = useState(null);
+    const [removeError, setRemoveError] = useState(null);
+
+    // Supplier List kebab (seed sample data / delete all) state.
+    const [suppliersOptionsOpen, setSuppliersOptionsOpen] = useState(false);
+    const suppliersOptionsRef = useRef(null);
+    const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
+    const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
+    const [deletingAll, setDeletingAll] = useState(false);
+    const [deleteAllError, setDeleteAllError] = useState(null);
+    const [emptyNotice, setEmptyNotice] = useState(null);
 
     // Recent Activity List state.
     const [activity, setActivity] = useState([]);
@@ -109,18 +203,16 @@ export default function Suppliers() {
     const [clearConfirm, setClearConfirm] = useState(false);
     const [clearing, setClearing] = useState(false);
     const [clearError, setClearError] = useState(null);
-    const [toast, setToast] = useState(null);
     const ACTIVITY_PER_PAGE = 3;
 
     const [sortBy, setSortBy] = useState(null);
     const [sortDir, setSortDir] = useState(null);
     const [page, setPage] = useState(1);
 
-    const tableRef = useRef(null);
-    const wrapRef = useRef(null);
-
-    const load = useCallback(async () => {
-        setLoading(true);
+    const load = useCallback(async (silent = false) => {
+        if (!silent) {
+            setLoading(true);
+        }
         setError(null);
 
         try {
@@ -129,7 +221,7 @@ export default function Suppliers() {
                 // Suppliers page owns its slice of the audit feed.
                 get('/api/activity/recent', {
                     limit: 12,
-                    actions: 'supplier_created,supplier_removed',
+                    actions: 'supplier_created,supplier_updated,supplier_removed',
                 }).catch(() => null),
             ]);
 
@@ -142,14 +234,16 @@ export default function Suppliers() {
         }
     }, []);
 
+    const refresh = useCallback(() => load(true), [load]);
+
     useEffect(() => {
         load();
     }, [load]);
 
-    // Options dropdown (kebab) on the Recent Activity card header: closes on
-    // outside click and Escape, same behaviour as the other admin pages.
+    // Options dropdowns (kebabs) on Supplier List and Recent Activity card
+    // headers: close on outside click and Escape, matching Users and Backups.
     useEffect(() => {
-        if (!activityOptionsOpen) {
+        if (!activityOptionsOpen && !suppliersOptionsOpen) {
             return;
         }
 
@@ -157,11 +251,15 @@ export default function Suppliers() {
             if (activityOptionsRef.current && !activityOptionsRef.current.contains(event.target)) {
                 setActivityOptionsOpen(false);
             }
+            if (suppliersOptionsRef.current && !suppliersOptionsRef.current.contains(event.target)) {
+                setSuppliersOptionsOpen(false);
+            }
         };
 
         const onKey = (event) => {
             if (event.key === 'Escape') {
                 setActivityOptionsOpen(false);
+                setSuppliersOptionsOpen(false);
             }
         };
 
@@ -172,7 +270,7 @@ export default function Suppliers() {
             document.removeEventListener('mousedown', onDown);
             document.removeEventListener('keydown', onKey);
         };
-    }, [activityOptionsOpen]);
+    }, [activityOptionsOpen, suppliersOptionsOpen]);
 
     /** Column sort: 1st click asc → 2nd desc → 3rd back to the default order. */
     function toggleSort(field) {
@@ -240,46 +338,79 @@ export default function Suppliers() {
         setActivityPage(1);
     }, [activity.length]);
 
-    // Reserve exactly one full page (6 rows) of height, mirroring Stock
-    // Inventory, Backups and Users. Measured from the rendered table so it
-    // stays accurate across fonts, zoom levels and button wrapping.
-    useLayoutEffect(() => {
-        const table = tableRef.current;
-        const wrap = wrapRef.current;
-        if (!table || !wrap) {
-            return;
+    const [supPlaceholder, setSupPlaceholder] = useState(() =>
+        loadSavedPlaceholder('smartstock.placeholder.supplier', SUPPLIER_PLACEHOLDER_POOL[0]),
+    );
+
+    const rotateSupPlaceholder = useCallback((excludeName, extraExisting = []) => {
+        const existingNames = [...suppliers.map((s) => s.name), ...extraExisting];
+        const fallback = pickRandomSupplierPlaceholder(excludeName, existingNames);
+        setSupPlaceholder(fallback);
+        savePlaceholder('smartstock.placeholder.supplier', fallback);
+        get('/api/inventory/placeholder-sample', { type: 'supplier', ...(excludeName ? { exclude: excludeName } : {}) })
+            .then((res) => {
+                if (res?.sample?.name && !isSupPlaceholderTaken(res.sample.name, existingNames)) {
+                    setSupPlaceholder(res.sample);
+                    savePlaceholder('smartstock.placeholder.supplier', res.sample);
+                }
+            })
+            .catch(() => {});
+    }, [suppliers]);
+
+    useEffect(() => {
+        if (suppliers.length === 0) return;
+        const existingNames = suppliers.map((s) => s.name);
+        if (isSupPlaceholderTaken(supPlaceholder.name, existingNames)) {
+            const next = pickRandomSupplierPlaceholder(supPlaceholder.name, existingNames);
+            setSupPlaceholder(next);
+            savePlaceholder('smartstock.placeholder.supplier', next);
         }
+    }, [suppliers, supPlaceholder.name]);
 
-        const head = table.querySelector('thead');
-        const row = table.querySelector('tbody tr');
-
-        // Nothing to measure (empty list / loading): let the wrap size itself.
-        if (!head || !row) {
-            wrap.style.minHeight = '';
-            return;
-        }
-
-        wrap.style.minHeight = `${head.getBoundingClientRect().height + row.getBoundingClientRect().height * PER_PAGE}px`;
-    }, [pagedSuppliers.length, loading]);
+    function closeAddModal() {
+        if (saving) return;
+        setShowAdd(false);
+        setForm(EMPTY);
+        setFormError(null);
+        setFieldErrors([]);
+    }
 
     async function handleSave(event) {
         event.preventDefault();
+        if (saving) return;
+
+        const resolvedName = form.supplier_choice === 'other'
+            ? form.supplier_other.trim()
+            : form.supplier_choice.trim();
+
+        if (!resolvedName) {
+            setFormError(
+                form.supplier_choice === 'other'
+                    ? 'Please enter a supplier name.'
+                    : 'Please select a supplier name.',
+            );
+            setFieldErrors([]);
+            return;
+        }
+
         setSaving(true);
         setFormError(null);
         setFieldErrors([]);
 
         try {
             const response = await post('/api/suppliers', {
-                ...form,
-                contact_person: form.contact_person || null,
-                phone: form.phone || null,
-                email: form.email || null,
+                name: resolvedName,
+                contact_person: form.contact_person.trim() || null,
+                phone: form.phone.trim() || null,
+                email: form.email.trim() || null,
             });
 
-            setMessage(response.message);
+            setToast(response.message ?? 'Supplier added successfully.');
             setForm(EMPTY);
             setShowAdd(false);
-            await load();
+            rotateSupPlaceholder(supPlaceholder.name, [resolvedName]);
+            notifyConnectedNav('supplierAdded', 1);
+            await refresh();
         } catch (err) {
             setFormError(err.message);
             setFieldErrors(validationMessages(err));
@@ -288,23 +419,99 @@ export default function Suppliers() {
         }
     }
 
-    async function handleDeactivate(supplier) {
-        if (!window.confirm(`Remove "${supplier.name}" from the active supplier list?`)) {
-            return;
-        }
+    function openEdit(supplier) {
+        setEditSupplier(supplier);
+        setEditForm({
+            name: supplier.name ?? '',
+            contact_person: supplier.contact_person ?? '',
+            phone: supplier.phone ?? '',
+            email: supplier.email ?? '',
+        });
+        setEditError(null);
+    }
 
-        setDeletingId(supplier.id);
-        setMessage(null);
-        setError(null);
+    async function handleEdit(event) {
+        event.preventDefault();
+        if (editing || !editSupplier) return;
+        setEditing(true);
+        setEditError(null);
 
         try {
-            const response = await del(`/api/suppliers/${supplier.id}`);
-            setMessage(response.message);
-            await load();
+            const response = await put(`/api/suppliers/${editSupplier.id}`, {
+                ...editForm,
+                contact_person: editForm.contact_person || null,
+                phone: editForm.phone || null,
+                email: editForm.email || null,
+            });
+            setToast(response?.message ?? 'Supplier updated successfully.');
+            setEditSupplier(null);
+            await refresh();
         } catch (err) {
-            setError(err.message);
+            setEditError(validationMessages(err)[0] ?? err.message ?? 'Could not update the supplier.');
+        } finally {
+            setEditing(false);
+        }
+    }
+
+    async function handleRemoveConfirm() {
+        const target = removeSupplier;
+        if (!target) return;
+
+        setDeletingId(target.id);
+        setRemoveError(null);
+
+        try {
+            const response = await del(`/api/suppliers/${target.id}`);
+            setRemoveSupplier(null);
+            const affected = Number(response?.affected_products) || 0;
+            if (affected > 0) {
+                notifyConnectedNav('supplierRemoved', -affected);
+            }
+            setToast(response.message ?? 'Supplier removed.');
+            await refresh();
+        } catch (err) {
+            setRemoveError(validationMessages(err)[0] ?? err.message ?? 'Could not remove the supplier.');
         } finally {
             setDeletingId(null);
+        }
+    }
+
+    async function handleSeedSuppliers(indices) {
+        if (seeding) return;
+        setSeeding(true);
+        setSeedError(null);
+
+        try {
+            const response = await post('/api/suppliers/seed', { indices });
+            setSeedModalOpen(false);
+            setToast(response?.message ?? 'Sample suppliers added.');
+            notifyConnectedNav('supplierAdded', response?.created ?? indices.length);
+            await refresh();
+        } catch (err) {
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample suppliers.');
+        } finally {
+            setSeeding(false);
+        }
+    }
+
+    async function handleDeleteAllConfirm() {
+        if (deletingAll) return;
+        setDeletingAll(true);
+        setDeleteAllError(null);
+
+        try {
+            const response = await del('/api/suppliers');
+            setDeleteAllConfirm(false);
+            const affected = Number(response?.affected_products) || 0;
+            if (affected > 0) {
+                notifyConnectedNav('supplierRemoved', -affected);
+            }
+            setToast(response?.message ?? 'All suppliers removed.');
+            await refresh();
+        } catch (err) {
+            setDeleteAllError(validationMessages(err)[0] ?? err.message ?? 'Could not delete suppliers.');
+        } finally {
+            setDeletingAll(false);
         }
     }
 
@@ -313,7 +520,7 @@ export default function Suppliers() {
         setClearError(null);
 
         try {
-            const response = await del('/api/activity/recent?actions=supplier_created,supplier_removed');
+            const response = await del('/api/activity/recent?actions=supplier_created,supplier_updated,supplier_removed');
 
             setClearConfirm(false);
             setActivity([]);
@@ -330,8 +537,7 @@ export default function Suppliers() {
 
     return (
         <div className="page">
-            <section className={`page-hero${loading ? ' is-loading' : ''}`}>
-                <div className="page-loadbar" aria-hidden="true" />
+            <section className="page-hero">
                 <header className="page-head">
                     <div>
                         <h2>Suppliers</h2>
@@ -340,7 +546,6 @@ export default function Suppliers() {
                 </header>
             </section>
 
-            {message && <Alert tone="success" onClose={() => setMessage(null)}>{message}</Alert>}
             {error && <Alert tone="error" onClose={() => setError(null)}>{error}</Alert>}
             {toast && <Toast tone="success" onClose={() => setToast(null)}>{toast}</Toast>}
 
@@ -398,6 +603,32 @@ export default function Suppliers() {
                             <span className="skeleton" style={{ width: 34, height: 34 }} />
                         </div>
                     </section>
+
+                    {/* Recent Activity skeleton */}
+                    <section className="card padded recent-activity">
+                        <div className="filter-head">
+                            <div>
+                                <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
+                                <span className="skeleton skeleton-line skeleton-sm" />
+                            </div>
+                        </div>
+                        <div className="activity-shell">
+                            <ul className="activity-list">
+                                {[0, 1, 2].map((i) => (
+                                    <li key={i}>
+                                        <div className="activity-row" aria-hidden="true">
+                                            <span className="skeleton" style={{ width: 32, height: 32, borderRadius: 9, flexShrink: 0 }} />
+                                            <div className="activity-body">
+                                                <span className="skeleton skeleton-line" style={{ width: '55%', marginBottom: 8 }} />
+                                                <span className="skeleton skeleton-line skeleton-sm" style={{ width: '35%' }} />
+                                            </div>
+                                            <span className="skeleton skeleton-line" style={{ width: 90, height: 10, flexShrink: 0 }} />
+                                        </div>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    </section>
                 </div>
             ) : (
             <>
@@ -407,7 +638,15 @@ export default function Suppliers() {
                         <h3>Add Supplier</h3>
                         <p className="muted">Add a new supplier to the directory for use in Stock-In.</p>
                     </div>
-                    <button type="button" className="btn btn-primary" onClick={() => setShowAdd(true)}>
+                    <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => {
+                            setFormError(null);
+                            setFieldErrors([]);
+                            setShowAdd(true);
+                        }}
+                    >
                         Add supplier
                     </button>
                 </header>
@@ -419,27 +658,114 @@ export default function Suppliers() {
                         <h3>Supplier List</h3>
                         <p className="muted">Every active supplier with its contact details and date added.</p>
                     </div>
+                    <div className="activity-options" ref={suppliersOptionsRef}>
+                        <button
+                            type="button"
+                            className="icon-btn is-outlined"
+                            onClick={() => setSuppliersOptionsOpen((open) => !open)}
+                            aria-haspopup="menu"
+                            aria-expanded={suppliersOptionsOpen}
+                            aria-label="Supplier options"
+                        >
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" aria-hidden="true">
+                                <circle cx="12" cy="5" r="1.7" />
+                                <circle cx="12" cy="12" r="1.7" />
+                                <circle cx="12" cy="19" r="1.7" />
+                            </svg>
+                        </button>
+                        {suppliersOptionsOpen && (
+                            <div className="activity-options-panel" role="menu" aria-label="Supplier options">
+                                <DevOnly>
+                                <button
+                                    type="button"
+                                    className="activity-options-item"
+                                    role="menuitem"
+                                    disabled={seeding || deletingAll}
+                                    onClick={() => {
+                                        setSuppliersOptionsOpen(false);
+                                        setSeedError(null);
+                                        setSeedModalOpen(true);
+                                    }}
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                        <path d="M3 7.5h11v9H3z" />
+                                        <path d="M14 10.5h4l3 3v3h-7z" />
+                                        <circle cx="7" cy="17.5" r="1.5" />
+                                        <circle cx="17.5" cy="17.5" r="1.5" />
+                                    </svg>
+                                    <span>Add sample data</span>
+                                </button>
+                                </DevOnly>
+                                <button
+                                    type="button"
+                                    className="activity-options-item activity-options-danger"
+                                    role="menuitem"
+                                    disabled={seeding || deletingAll}
+                                    onClick={() => {
+                                        setSuppliersOptionsOpen(false);
+
+                                        if (sortedSuppliers.length === 0) {
+                                            setEmptyNotice({
+                                                title: 'No suppliers to delete',
+                                                description: 'The supplier list is already empty. Add a supplier first.',
+                                            });
+                                            return;
+                                        }
+
+                                        setDeleteAllError(null);
+                                        setDeleteAllConfirm(true);
+                                    }}
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                        <path d="M3 6h18" />
+                                        <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                                        <path d="M10 11v6" />
+                                        <path d="M14 11v6" />
+                                    </svg>
+                                    <span>Delete all suppliers</span>
+                                </button>
+                            </div>
+                        )}
+                    </div>
                 </div>
                 {!loading && !error && (
                     <div className="table-shell">
-                        <div className="table-wrap data-rows-6" ref={wrapRef}>
-                            <table className="table" ref={tableRef}>
+                        <div className="table-wrap">
+                            <table className="table">
                                 <thead>
                                     <tr>
                                         <th className="sort-header" onClick={() => toggleSort('name')}>
-                                            Name{sortBy === 'name' && sortDir === 'asc' ? ' ▲' : sortBy === 'name' ? ' ▼' : ''}
+                                            Name
+                                            <span className={`sort-indicator${sortBy === 'name' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'name' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th className="sort-header" onClick={() => toggleSort('contact')}>
-                                            Contact person{sortBy === 'contact' && sortDir === 'asc' ? ' ▲' : sortBy === 'contact' ? ' ▼' : ''}
+                                            <span className="sort-header-inner">
+                                                <span>Contact<br />person</span>
+                                                <span className={`sort-indicator${sortBy === 'contact' ? ' is-active' : ''}`} aria-hidden="true">
+                                                    {sortBy === 'contact' && sortDir === 'desc' ? '▼' : '▲'}
+                                                </span>
+                                            </span>
                                         </th>
                                         <th className="sort-header" onClick={() => toggleSort('phone')}>
-                                            Phone{sortBy === 'phone' && sortDir === 'asc' ? ' ▲' : sortBy === 'phone' ? ' ▼' : ''}
+                                            Phone
+                                            <span className={`sort-indicator${sortBy === 'phone' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'phone' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th className="sort-header" onClick={() => toggleSort('email')}>
-                                            Email{sortBy === 'email' && sortDir === 'asc' ? ' ▲' : sortBy === 'email' ? ' ▼' : ''}
+                                            Email
+                                            <span className={`sort-indicator${sortBy === 'email' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'email' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th className="sort-header" onClick={() => toggleSort('added')}>
-                                            Added{sortBy === 'added' && sortDir === 'asc' ? ' ▲' : sortBy === 'added' ? ' ▼' : ''}
+                                            Added
+                                            <span className={`sort-indicator${sortBy === 'added' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'added' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th className="text-right">Actions</th>
                                     </tr>
@@ -453,14 +779,32 @@ export default function Suppliers() {
                                             <td>{supplier.email || '—'}</td>
                                             <td className="muted">{formatDate(supplier.created_at)}</td>
                                             <td className="text-right actions-cell">
-                                                <button
-                                                    type="button"
-                                                    className="btn btn-ghost btn-sm"
-                                                    disabled={deletingId === supplier.id}
-                                                    onClick={() => handleDeactivate(supplier)}
+                                                <Tooltip
+                                                    label="Edit"
+                                                    className="btn btn-ghost btn-sm action-icon-btn"
+                                                    onClick={() => openEdit(supplier)}
                                                 >
-                                                    Remove
-                                                </button>
+                                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                        <path d="M12 20h9" />
+                                                        <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                                                    </svg>
+                                                </Tooltip>
+                                                <Tooltip
+                                                    label="Remove"
+                                                    className="btn btn-ghost btn-sm btn-danger-text action-icon-btn"
+                                                    disabled={deletingId === supplier.id}
+                                                    onClick={() => {
+                                                        setRemoveError(null);
+                                                        setRemoveSupplier(supplier);
+                                                    }}
+                                                >
+                                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                        <path d="M3 6h18" />
+                                                        <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                                                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                                                        <path d="M10 11v6M14 11v6" />
+                                                    </svg>
+                                                </Tooltip>
                                             </td>
                                         </tr>
                                     ))}
@@ -468,7 +812,7 @@ export default function Suppliers() {
                             </table>
 
                             {sortedSuppliers.length === 0 && (
-                                <div className="table-empty">
+                                <div className="table-empty table-empty-solid">
                                     <span className="table-empty-icon" aria-hidden="true">
                                         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                                             <circle cx="11" cy="11" r="8" />
@@ -477,7 +821,7 @@ export default function Suppliers() {
                                         </svg>
                                     </span>
                                     <p className="table-empty-title">No suppliers yet</p>
-                                    <p className="table-empty-sub">Add a supplier to get started.</p>
+                                    <p className="table-empty-sub">Add a supplier to populate this list.</p>
                                 </div>
                             )}
                         </div>
@@ -509,6 +853,7 @@ export default function Suppliers() {
                                 <path d="M9 18l6-6-6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                             </svg>
                         </button>
+                        <span className="page-detail">{Math.min(safePage * PER_PAGE, sortedSuppliers.length)} of {sortedSuppliers.length}</span>
                     </div>
                 )}
             </section>
@@ -542,6 +887,15 @@ export default function Suppliers() {
                                     role="menuitem"
                                     onClick={() => {
                                         setActivityOptionsOpen(false);
+
+                                        if (activity.length === 0) {
+                                            setEmptyNotice({
+                                                title: 'Nothing to clear',
+                                                description: 'The activity list is already empty. Add or remove a supplier and its activity will show up here.',
+                                            });
+                                            return;
+                                        }
+
                                         setClearError(null);
                                         setClearConfirm(true);
                                     }}
@@ -646,40 +1000,235 @@ export default function Suppliers() {
             )}
 
             {showAdd && (
-                <Modal title="Add supplier" onClose={() => setShowAdd(false)}>
-                    <form className="form" onSubmit={handleSave}>
-                        <label className="field">
-                            <span>Supplier name *</span>
-                            <input type="text" required maxLength={255} value={form.name} onChange={setField('name')} autoFocus />
-                        </label>
-                        <div className="field-row">
-                            <label className="field">
-                                <span>Contact person</span>
-                                <input type="text" maxLength={255} value={form.contact_person} onChange={setField('contact_person')} />
-                            </label>
-                            <label className="field">
-                                <span>Phone</span>
-                                <input type="text" maxLength={50} value={form.phone} onChange={setField('phone')} />
-                            </label>
+                <Modal
+                    title="Add supplier"
+                    titleIcon={MODAL_INFO_ICON}
+                    noClose
+                    loading={saving}
+                    onClose={closeAddModal}
+                >
+                    <form className="form" onSubmit={handleSave} noValidate>
+                        <div className="field">
+                            <span className="field-label">
+                                Supplier name
+                                <InfoTip text="Choose a hardware supplier from the list, or select 'Other…' to specify a custom supplier." />
+                                <span className="text-danger">*</span>
+                            </span>
+                            {form.supplier_choice === 'other' ? (
+                                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                    <input
+                                        type="text"
+                                        className="input"
+                                        style={{ paddingRight: 36 }}
+                                        maxLength={255}
+                                        placeholder={supPlaceholder.name || 'Specify supplier…'}
+                                        autoFocus
+                                        disabled={saving}
+                                        value={form.supplier_other}
+                                        onChange={(e) => {
+                                            setForm((c) => ({ ...c, supplier_other: e.target.value }));
+                                            setFormError(null);
+                                        }}
+                                    />
+                                    <button
+                                        type="button"
+                                        disabled={saving}
+                                        onClick={() => {
+                                            setForm(EMPTY);
+                                            setFormError(null);
+                                        }}
+                                        title="Back to supplier list"
+                                        aria-label="Back to supplier list"
+                                        style={{
+                                            position: 'absolute',
+                                            right: 4,
+                                            top: '50%',
+                                            transform: 'translateY(-50%)',
+                                            width: 28,
+                                            height: 28,
+                                            border: 'none',
+                                            background: 'transparent',
+                                            color: 'var(--muted)',
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            borderRadius: 6,
+                                        }}
+                                    >
+                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                            <polyline points="6 9 12 15 18 9" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            ) : (
+                                <select
+                                    className="input"
+                                    disabled={saving}
+                                    value={form.supplier_choice}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        const preset = SUPPLIER_PRESETS.find((item) => item.name === val);
+                                        setForm({
+                                            supplier_choice: val,
+                                            supplier_other: '',
+                                            email: preset?.email ?? '',
+                                            contact_person: preset?.contact_person ?? '',
+                                            phone: preset?.phone ?? '',
+                                        });
+                                        setFormError(null);
+                                    }}
+                                >
+                                    <option value="" disabled hidden>Select supplier</option>
+                                    {SUPPLIER_PRESETS.map((preset) => (
+                                        <option key={preset.name} value={preset.name}>
+                                            {preset.name}
+                                        </option>
+                                    ))}
+                                    <option value="other">Other…</option>
+                                </select>
+                            )}
                         </div>
-                        <label className="field">
-                            <span>Email</span>
-                            <input type="email" maxLength={255} value={form.email} onChange={setField('email')} />
-                        </label>
 
-                        {formError && (
-                            <div className="alert alert-error" role="alert">
-                                <span>{formError}</span>
-                                <FieldError messages={fieldErrors} />
+                        {form.supplier_choice !== '' && (
+                            <div className="field">
+                                <span className="field-label">
+                                    Contact details
+                                    <InfoTip text="Auto-filled for directory suppliers and editable anytime. Enter custom details when adding a new supplier." />
+                                </span>
+
+                                <div className="table-shell sample-preview-shell">
+                                    <div className="table-wrap">
+                                        <table className="table sample-preview-table">
+                                            <tbody>
+                                                <tr>
+                                                    <td>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                                            <span className="muted" style={{ minWidth: 104, fontSize: 12.5, flexShrink: 0 }}>Email</span>
+                                                            <input
+                                                                type="email"
+                                                                className="choice-item-input"
+                                                                style={{ flex: 1 }}
+                                                                maxLength={255}
+                                                                disabled={saving}
+                                                                placeholder={supPlaceholder.email}
+                                                                value={form.email}
+                                                                onChange={setField('email')}
+                                                            />
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                                <tr>
+                                                    <td>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                                            <span className="muted" style={{ minWidth: 104, fontSize: 12.5, flexShrink: 0 }}>Contact person</span>
+                                                            <input
+                                                                type="text"
+                                                                className="choice-item-input"
+                                                                style={{ flex: 1 }}
+                                                                maxLength={255}
+                                                                disabled={saving}
+                                                                placeholder={supPlaceholder.contact_person}
+                                                                value={form.contact_person}
+                                                                onChange={setField('contact_person')}
+                                                            />
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                                <tr>
+                                                    <td>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                                            <span className="muted" style={{ minWidth: 104, fontSize: 12.5, flexShrink: 0 }}>Phone</span>
+                                                            <input
+                                                                type="text"
+                                                                className="choice-item-input"
+                                                                style={{ flex: 1 }}
+                                                                maxLength={50}
+                                                                disabled={saving}
+                                                                placeholder={supPlaceholder.phone}
+                                                                value={form.phone}
+                                                                onChange={setField('phone')}
+                                                            />
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
                             </div>
                         )}
 
-                        <div className="modal-actions">
-                            <button type="button" className="btn btn-ghost" onClick={() => setShowAdd(false)}>
+                        <div className="modal-actions modal-actions-center">
+                            <button type="button" className="btn btn-ghost" onClick={closeAddModal} disabled={saving}>
                                 Cancel
                             </button>
                             <button type="submit" className="btn btn-primary" disabled={saving}>
                                 {saving ? 'Saving…' : 'Save supplier'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
+            )}
+
+            {editSupplier && editForm && (
+                <Modal
+                    title="Edit Supplier"
+                    titleIcon={MODAL_INFO_ICON}
+                    className="modal-user-create"
+                    loading={editing}
+                    onClose={() => { if (!editing) setEditSupplier(null); }}
+                >
+                    <form className="form" onSubmit={handleEdit}>
+                        <div className="field-row">
+                            <label className="field">
+                                <span className="field-label">Supplier name <span className="text-danger">*</span></span>
+                                <input
+                                    type="text"
+                                    required
+                                    maxLength={255}
+                                    value={editForm.name}
+                                    onChange={(e) => setEditForm((c) => ({ ...c, name: e.target.value }))}
+                                    autoFocus
+                                />
+                            </label>
+                            <label className="field">
+                                <span className="field-label">Contact person</span>
+                                <input
+                                    type="text"
+                                    maxLength={255}
+                                    value={editForm.contact_person}
+                                    onChange={(e) => setEditForm((c) => ({ ...c, contact_person: e.target.value }))}
+                                />
+                            </label>
+                        </div>
+                        <div className="field-row">
+                            <label className="field">
+                                <span className="field-label">Email</span>
+                                <input
+                                    type="email"
+                                    maxLength={255}
+                                    value={editForm.email}
+                                    onChange={(e) => setEditForm((c) => ({ ...c, email: e.target.value }))}
+                                />
+                            </label>
+                            <label className="field">
+                                <span className="field-label">Phone</span>
+                                <input
+                                    type="text"
+                                    maxLength={50}
+                                    value={editForm.phone}
+                                    onChange={(e) => setEditForm((c) => ({ ...c, phone: e.target.value }))}
+                                />
+                            </label>
+                        </div>
+
+                        <div className="modal-actions modal-actions-center">
+                            <button type="button" className="btn btn-ghost" onClick={() => setEditSupplier(null)} disabled={editing}>
+                                Cancel
+                            </button>
+                            <button type="submit" className="btn btn-primary" disabled={editing}>
+                                {editing ? 'Saving…' : 'Save changes'}
                             </button>
                         </div>
                     </form>
@@ -749,6 +1298,53 @@ export default function Suppliers() {
                 </Modal>
             )}
 
+            {removeSupplier && (
+                <ConfirmDialog
+                    tone="danger"
+                    title={<>Remove <strong>{removeSupplier.name}</strong>?</>}
+                    description="This removes the supplier from the active Supplier List and Stock-In dropdown. Past delivery records stay intact."
+                    confirmLabel="Remove"
+                    loadingLabel="Removing…"
+                    loading={deletingId === removeSupplier?.id}
+                    error={removeError}
+                    onConfirm={handleRemoveConfirm}
+                    onCancel={() => {
+                        if (deletingId !== removeSupplier?.id) {
+                            setRemoveSupplier(null);
+                            setRemoveError(null);
+                        }
+                    }}
+                />
+            )}
+
+            {emptyNotice && (
+                <MessageDialog
+                    tone="info"
+                    title={emptyNotice.title}
+                    description={emptyNotice.description}
+                    onClose={() => setEmptyNotice(null)}
+                />
+            )}
+
+            {deleteAllConfirm && (
+                <ConfirmDialog
+                    tone="danger"
+                    title="Delete all suppliers?"
+                    description={`This removes all ${sortedSuppliers.length} active supplier(s) from the Supplier List and Stock-In dropdown. Past delivery records stay intact.`}
+                    confirmLabel="Delete all"
+                    loadingLabel="Deleting…"
+                    loading={deletingAll}
+                    error={deleteAllError}
+                    onConfirm={handleDeleteAllConfirm}
+                    onCancel={() => {
+                        if (!deletingAll) {
+                            setDeleteAllConfirm(false);
+                            setDeleteAllError(null);
+                        }
+                    }}
+                />
+            )}
+
             {clearConfirm && (
                 <ConfirmDialog
                     tone="danger"
@@ -765,6 +1361,40 @@ export default function Suppliers() {
                             setClearError(null);
                         }
                     }}
+                />
+            )}
+
+            <SampleDataModal
+                open={seedModalOpen}
+                catalogKey="suppliers"
+                loading={seeding}
+                error={seedError}
+                onConfirm={handleSeedSuppliers}
+                onCancel={() => {
+                    if (!seeding) {
+                        setSeedModalOpen(false);
+                        setSeedError(null);
+                    }
+                }}
+            />
+
+            {(formError || fieldErrors.length > 0) && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot add supplier"
+                    messages={[...new Set([formError, ...fieldErrors].filter(Boolean))]}
+                    onClose={() => {
+                        setFormError(null);
+                        setFieldErrors([]);
+                    }}
+                />
+            )}
+            {editError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot update supplier"
+                    description={editError}
+                    onClose={() => setEditError(null)}
                 />
             )}
         </div>

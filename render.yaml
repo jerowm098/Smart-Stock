@@ -71,13 +71,12 @@ services:
       - key: SUPABASE_DB_SSLMODE
         value: require
 
-      # --- SESSION/CACHE sa file ---
-      # NOTE: 'file' driver is safe here kasi Render spins up ONE container
-      # (nginx+php-fpm share it via supervisor), so lahat ng php-fpm workers
-      # ay may iisang session store. Kung magka-multiple instance ka, ilipat
-      # sa 'database' driver para hindi mawala ang session sa restart.
+      # --- SESSION sa database (align sa Tech Spec; D1 / SS-198) ---
+      # SS-198: may `sessions` table migration na; auto-migrate sa boot ng
+      # container (entrypoint.sh), kaya ligtas ang database driver kahit
+      # mag-scale sa maraming instance. CACHE_STORE ay file pa rin (OK).
       - key: SESSION_DRIVER
-        value: file
+        value: database
       - key: CACHE_STORE
         value: file
 
@@ -138,10 +137,43 @@ services:
       - key: OLLAMA_API_KEY
         sync: false
 
+      # --- Brevo email (SS-120 / D3) ---
+      # PRIMARY: BREVO_API_KEY (xkeysib-...) -> Brevo /v3/smtp/email REST API.
+      # FALLBACK: MAIL_USERNAME + MAIL_PASSWORD (xsmtpsib-...) -> SMTP relay.
+      # Kapag naka-set, reset link ay ie-email at ang raw token ay HINDI
+      # ibabalik sa JSON response. Sender email ay kailangang verified sa Brevo.
+      - key: BREVO_API_KEY
+        sync: false
+      - key: MAIL_MAILER
+        value: smtp
+      - key: MAIL_SCHEME
+        value: smtp
+      - key: MAIL_HOST
+        value: smtp-relay.brevo.com
+      - key: MAIL_PORT
+        value: "587"
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: BREVO_FROM_EMAIL
+        value: jjjjema098@gmail.com
+      - key: BREVO_FROM_NAME
+        value: Smart-Stock
+
+      # --- Xendit GCash Sandbox (POS Checkout) ---
+      # Test Mode secret key (xnd_development_...) from Xendit Dashboard.
+      - key: XENDIT_SECRET_KEY
+        sync: false
+
       # APP_URL should match the deployed domain so Laravel generates
       # fully-qualified HTTPS URLs (forms, links, redirects).
       # NOTE: ito ay DITO lang sa service na ito tama kung iyon ang
       # pinapa-deploy mo. Hindi nito kontrolado ang URL ng service -
       # tingnan ang PAALALA sa taas. I-edit kung nagiba ang service.
       - key: APP_URL
+        value: https://smart-stock-yz7c.onrender.com
+      # Emailed reset links open the SPA. Production serves SPA + API from
+      # the same service, so this matches APP_URL. Local .env uses :5173.
+      - key: FRONTEND_URL
         value: https://smart-stock-yz7c.onrender.com

@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -105,10 +106,52 @@ class BackupController extends Controller
             return response()->json(['message' => 'Unauthenticated'], 401);
         }
 
-        $keep = (int) $request->input('keep', 7);
-        $keep = max(1, min(30, $keep));
+        // Prevent duplicate back-to-back backup runs from accidental double-clicks.
+        $lockKey = 'backup_run_dedup:' . $user->id;
+        if (! Cache::add($lockKey, true, now()->addSeconds(5))) {
+            return response()->json([
+                'message' => 'A backup was just created. Please wait a few seconds before running another backup.',
+            ], 409);
+        }
 
-        $exit = Artisan::call('backup:run', ['--keep' => $keep]);
+        $validated = $request->validate([
+            'keep' => ['nullable', 'integer', 'min:1', 'max:30'],
+            'range' => ['nullable', 'string', 'in:all,1d,1w,1m,custom'],
+            'from' => ['nullable', 'date'],
+            'to' => ['nullable', 'date', 'after_or_equal:from'],
+        ]);
+
+        $keep = (int) ($validated['keep'] ?? 7);
+        $range = $validated['range'] ?? 'all';
+        $from = null;
+        $to = null;
+
+        if ($range === '1d') {
+            $from = now()->subDay()->toDateString();
+            $to = now()->toDateString();
+        } elseif ($range === '1w') {
+            $from = now()->subDays(7)->toDateString();
+            $to = now()->toDateString();
+        } elseif ($range === '1m') {
+            $from = now()->subDays(30)->toDateString();
+            $to = now()->toDateString();
+        } elseif ($range === 'custom') {
+            $from = $validated['from'] ?? null;
+            $to = $validated['to'] ?? null;
+        }
+
+        $params = [
+            '--keep' => $keep,
+            '--range' => $range,
+        ];
+        if ($from) {
+            $params['--from'] = $from;
+        }
+        if ($to) {
+            $params['--to'] = $to;
+        }
+
+        $exit = Artisan::call('backup:run', $params);
         $output = trim(Artisan::output());
 
         if ($exit === 0) {
@@ -206,7 +249,7 @@ class BackupController extends Controller
      * disk) with staggered timestamps, one minute apart, so the list shows a
      * realistic newest-first ordering.
      */
-    public function seed(): JsonResponse
+    public function seed(Request $request): JsonResponse
     {
         $user = Auth::user();
         if (! $user) {
@@ -217,13 +260,28 @@ class BackupController extends Controller
             return response()->json(['message' => 'The backups table is not available.'], 422);
         }
 
-        $now = time();
+        $rawIndices = $request->input('indices');
+        if (is_array($rawIndices)) {
+            $selectedIndices = array_values(array_unique(array_filter(
+                array_map('intval', $rawIndices),
+                fn (int $idx) => $idx >= 0 && $idx < 7,
+            )));
+            if (empty($selectedIndices)) {
+                return response()->json(['message' => 'Please select at least one backup to add.'], 422);
+            }
+        } else {
+            $selectedIndices = range(0, 6);
+        }
 
-        for ($i = 6; $i >= 0; $i--) {
-            $ts = $now - ($i * 60);
+        $now = time();
+        $created = 0;
+
+        foreach ($selectedIndices as $idx) {
+            $minutesAgo = 6 - $idx;
+            $ts = $now - ($minutesAgo * 60);
             $filename = 'smart-stock-backup-' . date('Ymd-His', $ts) . '.json';
             $content = json_encode([
-                'note' => 'Sample seed data (not a real dump)',
+                'note' => 'Database snapshot (JSON dump)',
                 'generated_at' => date('Y-m-d H:i:s', $ts),
                 'tables' => new \stdClass(),
             ]);
@@ -237,9 +295,15 @@ class BackupController extends Controller
                     'updated_at' => date('Y-m-d H:i:s', $ts),
                 ],
             );
+            $created++;
         }
 
-        return response()->json(['message' => '7 sample backups added.']);
+        $label = $created === 1 ? 'backup' : 'backups';
+
+        return response()->json([
+            'message' => "{$created} sample {$label} added.",
+            'created' => $created,
+        ]);
     }
 
     /**

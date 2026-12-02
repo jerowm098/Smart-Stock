@@ -1,14 +1,47 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import Modal from '../../components/Modal.jsx';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
+import Modal, { MODAL_INFO_ICON } from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import InfoTip from '../../components/InfoTip.jsx';
 import Tooltip from '../../components/Tooltip.jsx';
 import Alert, { Toast } from '../../components/Feedback.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
 import { del, get, post, put, validationMessages } from '../../lib/api.js';
+import { notifyConnectedNav } from '../../lib/navBadges.js';
+import { evaluatePassword } from '../../lib/passwordStrength.js';
 
 const EMPTY_CREATE = { name: '', username: '', email: '', role: 'cashier', password: '', password_confirmation: '' };
 const PER_PAGE = 6;
+
+function generateStrongPassword() {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghjkmnpqrstuvwxyz';
+    const digits = '23456789';
+    const all = upper + lower + digits;
+    const pick = (pool) => {
+        const buf = new Uint32Array(1);
+        window.crypto.getRandomValues(buf);
+        return pool[buf[0] % pool.length];
+    };
+    const chars = [pick(upper), pick(lower), pick(digits)];
+    while (chars.length < 12) {
+        chars.push(pick(all));
+    }
+    for (let i = chars.length - 1; i > 0; i -= 1) {
+        const buf = new Uint32Array(1);
+        window.crypto.getRandomValues(buf);
+        const j = buf[0] % (i + 1);
+        [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('');
+}
+
+function maskGeneratedPassword(password) {
+    if (!password) return '';
+    return `${password.slice(0, 4)}${'•'.repeat(Math.max(8, password.length - 4))}`;
+}
 
 // Recent Activity: action → colour tone + short verb, mirroring Products.
 const ACTIVITY_TONE = {
@@ -95,11 +128,11 @@ function activityChanges(item) {
             lines.push('Status Active');
             break;
         case 'user_deactivated':
-            lines.push('Status Active → Inactive');
+            lines.push('Status Active to Inactive');
             lines.push('Cannot sign in until reactivated');
             break;
         case 'user_reactivated':
-            lines.push('Status Inactive → Active');
+            lines.push('Status Inactive to Active');
             lines.push('Can sign in again');
             break;
         case 'user_password_reset':
@@ -117,6 +150,7 @@ export default function Users() {
     const [roles, setRoles] = useState(['admin', 'cashier']);
     const [me, setMe] = useState(null);
     const [loading, setLoading] = useState(true);
+    usePageLoadbar(loading);
     const [error, setError] = useState(null);
     const [message, setMessage] = useState(null);
     const [busyId, setBusyId] = useState(null);
@@ -131,6 +165,15 @@ export default function Users() {
     const [activityPage, setActivityPage] = useState(1);
     const [activityOptionsOpen, setActivityOptionsOpen] = useState(false);
     const activityOptionsRef = useRef(null);
+    const [usersOptionsOpen, setUsersOptionsOpen] = useState(false);
+    const usersOptionsRef = useRef(null);
+    const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
+    const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
+    const [deletingAll, setDeletingAll] = useState(false);
+    const [deleteAllError, setDeleteAllError] = useState(null);
+    const [emptyNotice, setEmptyNotice] = useState(null);
     const [clearConfirm, setClearConfirm] = useState(false);
     const [clearing, setClearing] = useState(false);
     const [clearError, setClearError] = useState(null);
@@ -138,15 +181,19 @@ export default function Users() {
     const ACTIVITY_PER_PAGE = 3;
 
     const [addOpen, setAddOpen] = useState(false);
+    const [viewingUser, setViewingUser] = useState(null);
     const [createForm, setCreateForm] = useState(EMPTY_CREATE);
+    const [genAnimKey, setGenAnimKey] = useState(0);
     const [creating, setCreating] = useState(false);
     const [formError, setFormError] = useState(null);
     const [fieldErrors, setFieldErrors] = useState([]);
     const [showCreatePassword, setShowCreatePassword] = useState(false);
     const [showCreateConfirm, setShowCreateConfirm] = useState(false);
+    const [createStrengthConfirm, setCreateStrengthConfirm] = useState(null);
 
     const [editUser, setEditUser] = useState(null);
     const [editForm, setEditForm] = useState(null);
+    const [editing, setEditing] = useState(false);
     const [editError, setEditError] = useState(null);
 
     const [resetUser, setResetUser] = useState(null);
@@ -160,11 +207,10 @@ export default function Users() {
     const [sortDir, setSortDir] = useState(null);
     const [page, setPage] = useState(1);
 
-    const tableRef = useRef(null);
-    const wrapRef = useRef(null);
-
-    const load = useCallback(async () => {
-        setLoading(true);
+    const load = useCallback(async (silent = false) => {
+        if (!silent) {
+            setLoading(true);
+        }
         setError(null);
 
         try {
@@ -188,6 +234,8 @@ export default function Users() {
         }
     }, []);
 
+    const refresh = useCallback(() => load(true), [load]);
+
     useEffect(() => {
         load();
     }, [load]);
@@ -195,7 +243,7 @@ export default function Users() {
     // Options dropdown (kebab) on the Recent Activity card header: closes on
     // outside click and Escape, same behaviour as the other admin pages.
     useEffect(() => {
-        if (!activityOptionsOpen) {
+        if (!activityOptionsOpen && !usersOptionsOpen) {
             return;
         }
 
@@ -203,11 +251,15 @@ export default function Users() {
             if (activityOptionsRef.current && !activityOptionsRef.current.contains(event.target)) {
                 setActivityOptionsOpen(false);
             }
+            if (usersOptionsRef.current && !usersOptionsRef.current.contains(event.target)) {
+                setUsersOptionsOpen(false);
+            }
         };
 
         const onKey = (event) => {
             if (event.key === 'Escape') {
                 setActivityOptionsOpen(false);
+                setUsersOptionsOpen(false);
             }
         };
 
@@ -218,7 +270,42 @@ export default function Users() {
             document.removeEventListener('mousedown', onDown);
             document.removeEventListener('keydown', onKey);
         };
-    }, [activityOptionsOpen]);
+    }, [activityOptionsOpen, usersOptionsOpen]);
+
+    async function handleSeedUsers(indices) {
+        if (seeding) return;
+        setSeeding(true);
+        setSeedError(null);
+
+        try {
+            const response = await post('/api/users/seed', { indices });
+            setSeedModalOpen(false);
+            setToast(response?.message ?? 'Sample users added.');
+            notifyConnectedNav('userAdded', response?.created ?? indices.length);
+            await refresh();
+        } catch (err) {
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample users.');
+        } finally {
+            setSeeding(false);
+        }
+    }
+
+    async function handleDeleteAllConfirm() {
+        if (deletingAll) return;
+        setDeletingAll(true);
+        setDeleteAllError(null);
+
+        try {
+            const response = await del('/api/users');
+            setDeleteAllConfirm(false);
+            setToast(response?.message ?? 'All other users deleted.');
+            await refresh();
+        } catch (err) {
+            setDeleteAllError(validationMessages(err)[0] ?? err.message ?? 'Could not delete users.');
+        } finally {
+            setDeletingAll(false);
+        }
+    }
 
     /** Column sort: 1st click asc → 2nd desc → 3rd back to the default order. */
     function toggleSort(field) {
@@ -302,30 +389,38 @@ export default function Users() {
         setActivityPage(1);
     }, [activity.length]);
 
-    // Reserve exactly one full page (6 rows) of height, mirroring Stock
-    // Inventory and Backups. Measured from the rendered table so it stays
-    // accurate across fonts, zoom levels and action-button wrapping.
-    useLayoutEffect(() => {
-        const table = tableRef.current;
-        const wrap = wrapRef.current;
-        if (!table || !wrap) {
-            return;
-        }
+    function openCreateModal() {
+        setCreateForm(EMPTY_CREATE);
+        setGenAnimKey(0);
+        setFormError(null);
+        setFieldErrors([]);
+        setAddOpen(true);
+    }
 
-        const head = table.querySelector('thead');
-        const row = table.querySelector('tbody tr');
+    function handleGeneratePassword() {
+        const generated = generateStrongPassword();
+        setCreateForm((current) => ({
+            ...current,
+            password: generated,
+            password_confirmation: generated,
+        }));
+        setGenAnimKey((k) => k + 1);
+        setFormError(null);
+    }
 
-        // Nothing to measure (empty list / loading): let the wrap size itself.
-        if (!head || !row) {
-            wrap.style.minHeight = '';
-            return;
-        }
+    function closeCreateModal() {
+        setAddOpen(false);
+        setCreateForm(EMPTY_CREATE);
+        setGenAnimKey(0);
+        setShowCreatePassword(false);
+        setShowCreateConfirm(false);
+        setFormError(null);
+        setFieldErrors([]);
+        setCreateStrengthConfirm(null);
+    }
 
-        wrap.style.minHeight = `${head.getBoundingClientRect().height + row.getBoundingClientRect().height * PER_PAGE}px`;
-    }, [pagedUsers.length, loading]);
-
-    async function handleCreate(event) {
-        event.preventDefault();
+    async function submitCreateAccount() {
+        setCreateStrengthConfirm(null);
         setCreating(true);
         setFormError(null);
         setFieldErrors([]);
@@ -333,15 +428,28 @@ export default function Users() {
         try {
             const response = await post('/api/users', createForm);
             setMessage(response.message);
-            setCreateForm(EMPTY_CREATE);
-            setAddOpen(false);
-            await load();
+            closeCreateModal();
+            notifyConnectedNav('userAdded', 1);
+            await refresh();
         } catch (err) {
             setFormError(err.message);
             setFieldErrors(validationMessages(err));
         } finally {
             setCreating(false);
         }
+    }
+
+    async function handleCreate(event) {
+        event.preventDefault();
+        setFormError(null);
+        setFieldErrors([]);
+
+        if (!createForm.password) {
+            setFormError('Please click "Generate strong password" before creating the account.');
+            return;
+        }
+
+        await submitCreateAccount();
     }
 
     function openEdit(user) {
@@ -352,15 +460,19 @@ export default function Users() {
 
     async function handleEdit(event) {
         event.preventDefault();
+        if (editing) return;
+        setEditing(true);
         setEditError(null);
 
         try {
             const response = await put(`/api/users/${editUser.id}`, editForm);
             setMessage(response.message);
             setEditUser(null);
-            await load();
+            await refresh();
         } catch (err) {
             setEditError(validationMessages(err)[0] ?? err.message);
+        } finally {
+            setEditing(false);
         }
     }
 
@@ -378,7 +490,7 @@ export default function Users() {
 
             setActivateUser(null);
             setMessage(response.message);
-            await load();
+            await refresh();
         } catch (err) {
             setActivateError(validationMessages(err)[0] ?? err.message ?? 'Could not activate the account.');
         } finally {
@@ -401,7 +513,7 @@ export default function Users() {
 
             setDeactivateUser(null);
             setMessage(response.message);
-            await load();
+            await refresh();
         } catch (err) {
             setDeactivateError(validationMessages(err)[0] ?? err.message ?? 'Could not deactivate the account.');
         } finally {
@@ -479,8 +591,7 @@ export default function Users() {
 
     return (
         <div className="page">
-            <section className={`page-hero${loading ? ' is-loading' : ''}`}>
-                <div className="page-loadbar" aria-hidden="true" />
+            <section className="page-hero">
                 <header className="page-head">
                     <div>
                         <h2>Users</h2>
@@ -547,6 +658,32 @@ export default function Users() {
                             <span className="skeleton" style={{ width: 34, height: 34 }} />
                         </div>
                     </section>
+
+                    {/* Recent Activity skeleton */}
+                    <section className="card padded recent-activity">
+                        <div className="filter-head">
+                            <div>
+                                <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
+                                <span className="skeleton skeleton-line skeleton-sm" />
+                            </div>
+                        </div>
+                        <div className="activity-shell">
+                            <ul className="activity-list">
+                                {[0, 1, 2].map((i) => (
+                                    <li key={i}>
+                                        <div className="activity-row" aria-hidden="true">
+                                            <span className="skeleton" style={{ width: 32, height: 32, borderRadius: 9, flexShrink: 0 }} />
+                                            <div className="activity-body">
+                                                <span className="skeleton skeleton-line" style={{ width: '55%', marginBottom: 8 }} />
+                                                <span className="skeleton skeleton-line skeleton-sm" style={{ width: '35%' }} />
+                                            </div>
+                                            <span className="skeleton skeleton-line" style={{ width: 90, height: 10, flexShrink: 0 }} />
+                                        </div>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    </section>
                 </div>
             ) : (
             <>
@@ -556,7 +693,7 @@ export default function Users() {
                         <h3>Add Account</h3>
                         <p className="muted">Create a new user account with a role and initial password.</p>
                     </div>
-                    <button type="button" className="btn btn-primary" onClick={() => setAddOpen(true)}>
+                    <button type="button" className="btn btn-primary" onClick={openCreateModal}>
                         Add account
                     </button>
                 </header>
@@ -568,43 +705,120 @@ export default function Users() {
                         <h3>User Accounts</h3>
                         <p className="muted">Every other account with its role, status and last update.</p>
                     </div>
-                </div>
-                {!loading && !error && sortedUsers.length === 0 && (
-                    <div className="table-empty">
-                        <span className="table-empty-icon" aria-hidden="true">
-                            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                                <circle cx="9" cy="8" r="4" />
-                                <path d="M2 21a7 7 0 0 1 14 0" />
-                                <path d="M19 8v6M16 11h6" />
+                    <div className="activity-options" ref={usersOptionsRef}>
+                        <button
+                            type="button"
+                            className="icon-btn is-outlined"
+                            onClick={() => setUsersOptionsOpen((open) => !open)}
+                            aria-haspopup="menu"
+                            aria-expanded={usersOptionsOpen}
+                            aria-label="User account options"
+                        >
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" aria-hidden="true">
+                                <circle cx="12" cy="5" r="1.7" />
+                                <circle cx="12" cy="12" r="1.7" />
+                                <circle cx="12" cy="19" r="1.7" />
                             </svg>
-                        </span>
-                        <p className="table-empty-title">No other accounts yet</p>
-                        <p className="table-empty-sub">Create an account with the Add Account panel above and it will show up here.</p>
+                        </button>
+                        {usersOptionsOpen && (
+                            <div className="activity-options-panel" role="menu" aria-label="User account options">
+                                <DevOnly>
+                                <button
+                                    type="button"
+                                    className="activity-options-item"
+                                    role="menuitem"
+                                    disabled={seeding || deletingAll}
+                                    onClick={() => {
+                                        setUsersOptionsOpen(false);
+                                        setSeedError(null);
+                                        setSeedModalOpen(true);
+                                    }}
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                                        <circle cx="9" cy="7" r="4" />
+                                        <line x1="19" y1="8" x2="19" y2="14" />
+                                        <line x1="22" y1="11" x2="16" y2="11" />
+                                    </svg>
+                                    <span>Add sample data</span>
+                                </button>
+                                </DevOnly>
+                                <button
+                                    type="button"
+                                    className="activity-options-item activity-options-danger"
+                                    role="menuitem"
+                                    disabled={seeding || deletingAll}
+                                    onClick={() => {
+                                        setUsersOptionsOpen(false);
+
+                                        if (sortedUsers.length === 0) {
+                                            setEmptyNotice({
+                                                title: 'No users to delete',
+                                                description: 'There are no other user accounts in the table. Create an account first.',
+                                            });
+                                            return;
+                                        }
+
+                                        setDeleteAllError(null);
+                                        setDeleteAllConfirm(true);
+                                    }}
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                        <path d="M3 6h18" />
+                                        <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                                        <path d="M10 11v6" />
+                                        <path d="M14 11v6" />
+                                    </svg>
+                                    <span>Delete all users</span>
+                                </button>
+                            </div>
+                        )}
                     </div>
-                )}
-                {!loading && !error && sortedUsers.length > 0 && (
+                </div>
+                {!loading && !error && (
                     <div className="table-shell">
-                        <div className="table-wrap data-rows-6" ref={wrapRef}>
-                            <table className="table" ref={tableRef}>
+                        <div className="table-wrap">
+                            <table className="table">
                                 <thead>
                                     <tr>
                                         <th className="sort-header" onClick={() => toggleSort('name')}>
-                                            Full name{sortBy === 'name' && sortDir === 'asc' ? ' ▲' : sortBy === 'name' ? ' ▼' : ''}
+                                            <span className="sort-header-inner">
+                                                <span>Full<br />name</span>
+                                                <span className={`sort-indicator${sortBy === 'name' ? ' is-active' : ''}`} aria-hidden="true">
+                                                    {sortBy === 'name' && sortDir === 'desc' ? '▼' : '▲'}
+                                                </span>
+                                            </span>
                                         </th>
                                         <th className="sort-header" onClick={() => toggleSort('username')}>
-                                            Username{sortBy === 'username' && sortDir === 'asc' ? ' ▲' : sortBy === 'username' ? ' ▼' : ''}
+                                            Username
+                                            <span className={`sort-indicator${sortBy === 'username' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'username' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th className="sort-header" onClick={() => toggleSort('email')}>
-                                            Email{sortBy === 'email' && sortDir === 'asc' ? ' ▲' : sortBy === 'email' ? ' ▼' : ''}
+                                            Email
+                                            <span className={`sort-indicator${sortBy === 'email' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'email' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th className="sort-header" onClick={() => toggleSort('role')}>
-                                            Role{sortBy === 'role' && sortDir === 'asc' ? ' ▲' : sortBy === 'role' ? ' ▼' : ''}
+                                            Role
+                                            <span className={`sort-indicator${sortBy === 'role' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'role' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th className="sort-header" onClick={() => toggleSort('status')}>
-                                            Status{sortBy === 'status' && sortDir === 'asc' ? ' ▲' : sortBy === 'status' ? ' ▼' : ''}
+                                            Status
+                                            <span className={`sort-indicator${sortBy === 'status' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'status' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th className="sort-header" onClick={() => toggleSort('updated')}>
-                                            Updated{sortBy === 'updated' && sortDir === 'asc' ? ' ▲' : sortBy === 'updated' ? ' ▼' : ''}
+                                            Updated
+                                            <span className={`sort-indicator${sortBy === 'updated' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'updated' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th className="text-right">Actions</th>
                                     </tr>
@@ -612,7 +826,11 @@ export default function Users() {
                                 <tbody>
                                     {pagedUsers.map((user) => {
                                         return (
-                                            <tr key={user.id} className={user.is_active ? undefined : 'row-inactive'}>
+                                            <tr
+                                                key={user.id}
+                                                className={`row-clickable${user.is_active ? '' : ' row-inactive'}`}
+                                                onClick={() => setViewingUser(user)}
+                                            >
                                                 <td>
                                                     <strong>{user.name}</strong>
                                                 </td>
@@ -629,7 +847,7 @@ export default function Users() {
                                                     </span>
                                                 </td>
                                                 <td className="muted">{user.updated_at}</td>
-                                                <td className="text-right actions-cell">
+                                                <td className="text-right actions-cell" onClick={(e) => e.stopPropagation()}>
                                                     <Tooltip
                                                         label={user.is_active ? 'Edit' : 'Reactivate first'}
                                                         className="btn btn-ghost btn-sm action-icon-btn"
@@ -689,6 +907,20 @@ export default function Users() {
                                     })}
                                 </tbody>
                             </table>
+
+                            {sortedUsers.length === 0 && (
+                                <div className="table-empty table-empty-solid">
+                                    <span className="table-empty-icon" aria-hidden="true">
+                                        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                                            <circle cx="11" cy="11" r="8" />
+                                            <path d="M21 21l-4.35-4.35" />
+                                            <path d="M11 8v6M8 11h6" />
+                                        </svg>
+                                    </span>
+                                    <p className="table-empty-title">No other accounts yet</p>
+                                    <p className="table-empty-sub">Create an account to populate this list.</p>
+                                </div>
+                            )}
                         </div>
                     </div>
                 )}
@@ -718,6 +950,7 @@ export default function Users() {
                                 <path d="M9 18l6-6-6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                             </svg>
                         </button>
+                        <span className="page-detail">{Math.min(safePage * PER_PAGE, sortedUsers.length)} of {sortedUsers.length}</span>
                     </div>
                 )}
             </section>
@@ -751,6 +984,15 @@ export default function Users() {
                                     role="menuitem"
                                     onClick={() => {
                                         setActivityOptionsOpen(false);
+
+                                        if (activity.length === 0) {
+                                            setEmptyNotice({
+                                                title: 'Nothing to clear',
+                                                description: 'The activity list is already empty. Create, edit or deactivate an account and its activity will show up here.',
+                                            });
+                                            return;
+                                        }
+
                                         setClearError(null);
                                         setClearConfirm(true);
                                     }}
@@ -853,43 +1095,106 @@ export default function Users() {
             </>
             )}
 
+            {viewingUser && (
+                <Modal
+                    title="User account details"
+                    titleIcon={MODAL_INFO_ICON}
+                    className="modal-detail-wide"
+                    noClose
+                    onClose={() => setViewingUser(null)}
+                >
+                    <dl className="activity-detail-list detail-grid-2">
+                        <div className="activity-detail-item">
+                            <dt>Full name</dt>
+                            <dd><strong>{viewingUser.name}</strong></dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Username</dt>
+                            <dd className="mono">{viewingUser.username}</dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Email</dt>
+                            <dd>{viewingUser.email}</dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Role</dt>
+                            <dd>{viewingUser.role === 'admin' ? 'Store Admin' : 'Cashier'}</dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Status</dt>
+                            <dd>{viewingUser.is_active ? 'Active' : 'Inactive'}</dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Default password</dt>
+                            <dd className="mono">
+                                {viewingUser.default_password_hint || '••••••••••••'}
+                            </dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Created</dt>
+                            <dd>
+                                {viewingUser.created_at_formatted ?? viewingUser.created_at ?? '—'}
+                                {viewingUser.created_at_formatted && viewingUser.created_at && (
+                                    <span className="muted"> ({viewingUser.created_at})</span>
+                                )}
+                            </dd>
+                        </div>
+                        <div className="activity-detail-item">
+                            <dt>Last updated</dt>
+                            <dd>
+                                {viewingUser.updated_at_formatted ?? viewingUser.updated_at ?? '—'}
+                                {viewingUser.updated_at_formatted && viewingUser.updated_at && (
+                                    <span className="muted"> ({viewingUser.updated_at})</span>
+                                )}
+                            </dd>
+                        </div>
+                    </dl>
+                    <div className="modal-actions modal-actions-center">
+                        <button type="button" className="btn btn-ghost" onClick={() => setViewingUser(null)}>
+                            Close
+                        </button>
+                    </div>
+                </Modal>
+            )}
+
             {addOpen && (
                 <Modal
                     title="Create account"
-                    className="modal-user-form"
+                    className="modal-user-create"
+                    noClose
                     onClose={() => {
-                        // Keep the form open while the nested error dialog is up,
+                        // Keep the form open while a nested dialog is up,
                         // otherwise one Escape press would close both dialogs.
-                        if (!createErrorOpen) {
-                            setAddOpen(false);
+                        if (!createErrorOpen && !createStrengthConfirm) {
+                            closeCreateModal();
                         }
                     }}
                 >
                     <form className="form" onSubmit={handleCreate}>
-                        <label className="field">
-                            <span className="field-label">
-                                Full name
-                                <InfoTip text="Letters and spaces only. Shown in activity logs and across the app." />*
-                            </span>
-                            <div className="input-prefix-wrap has-icon">
-                                <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <circle cx="12" cy="8" r="4" />
-                                        <path d="M4 21a8 8 0 0 1 16 0" />
-                                    </svg>
-                                </span>
-                                <input
-                                    type="text"
-                                    required
-                                    maxLength={100}
-                                    placeholder="e.g. Juan Dela Cruz"
-                                    value={createForm.name}
-                                    onChange={createSet('name')}
-                                    autoFocus
-                                />
-                            </div>
-                        </label>
                         <div className="field-row">
+                            <label className="field">
+                                <span className="field-label">
+                                    Full name
+                                    <InfoTip text="Letters and spaces only. Shown in activity logs and across the app." />*
+                                </span>
+                                <div className="input-prefix-wrap has-icon">
+                                    <span className="input-prefix input-prefix-icon" aria-hidden="true">
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                            <circle cx="12" cy="8" r="4" />
+                                            <path d="M4 21a8 8 0 0 1 16 0" />
+                                        </svg>
+                                    </span>
+                                    <input
+                                        type="text"
+                                        required
+                                        maxLength={100}
+                                        placeholder="e.g. Juan Dela Cruz"
+                                        value={createForm.name}
+                                        onChange={createSet('name')}
+                                        autoFocus
+                                    />
+                                </div>
+                            </label>
                             <label className="field">
                                 <span className="field-label">
                                     Username
@@ -915,6 +1220,30 @@ export default function Users() {
                                     />
                                 </div>
                             </label>
+                        </div>
+                        <div className="field-row">
+                            <label className="field">
+                                <span className="field-label">
+                                    Email
+                                    <InfoTip text="Contact address for the account. Each account needs a unique email." />*
+                                </span>
+                                <div className="input-prefix-wrap has-icon">
+                                    <span className="input-prefix input-prefix-icon" aria-hidden="true">
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                            <rect x="2" y="4" width="20" height="16" rx="2" />
+                                            <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                                        </svg>
+                                    </span>
+                                    <input
+                                        type="email"
+                                        required
+                                        maxLength={255}
+                                        placeholder="e.g. jdelacruz123@gmail.com"
+                                        value={createForm.email}
+                                        onChange={createSet('email')}
+                                    />
+                                </div>
+                            </label>
                             <label className="field">
                                 <span className="field-label">
                                     Role
@@ -927,81 +1256,49 @@ export default function Users() {
                                 </select>
                             </label>
                         </div>
-                        <label className="field">
+                        <div className="field field-password-fixed">
                             <span className="field-label">
-                                Email
-                                <InfoTip text="Contact address for the account. Each account needs a unique email." />*
+                                Default password
+                                <InfoTip text="Click 'Generate strong password' to create a 12-character password. Only the first 4 characters are shown here; the full password is emailed to the user and can be changed anytime." />
+                                <span className="text-danger">*</span>
                             </span>
-                            <div className="input-prefix-wrap has-icon">
-                                <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <rect x="2" y="4" width="20" height="16" rx="2" />
-                                        <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                                    </svg>
-                                </span>
-                                <input
-                                    type="email"
-                                    required
-                                    maxLength={255}
-                                    placeholder="e.g. jdelacruz123@example.com"
-                                    value={createForm.email}
-                                    onChange={createSet('email')}
-                                />
+                            <input
+                                type="text"
+                                readOnly
+                                disabled
+                                className="mono"
+                                placeholder="••••••••••••"
+                                value={maskGeneratedPassword(createForm.password)}
+                            />
+                            <div key={genAnimKey} className="pw-meter-row" aria-live="polite">
+                                <div className="pw-meter" aria-hidden="true">
+                                    {[0, 1, 2].map((idx) => (
+                                        <span
+                                            key={idx}
+                                            className={`pw-meter-seg${createForm.password ? ' is-crawling' : ''}`}
+                                            style={createForm.password ? { '--crawl-delay': `${idx * 200}ms` } : undefined}
+                                        />
+                                    ))}
+                                </div>
+                                {createForm.password && (
+                                    <span className="pw-meter-label is-strong is-crawling-label">
+                                        Strong
+                                    </span>
+                                )}
                             </div>
-                        </label>
-                        <div className="field-row">
-                            <label className="field">
-                                <span className="field-label">
-                                    Password
-                                    <InfoTip text="At least 6 characters. The user can change it after signing in." />*
-                                </span>
-                                <div className="input-with-action">
-                                    <input
-                                        type={showCreatePassword ? 'text' : 'password'}
-                                        required
-                                        minLength={6}
-                                        autoComplete="new-password"
-                                        placeholder="******"
-                                        value={createForm.password}
-                                        onChange={createSet('password')}
-                                    />
-                                    <button
-                                        type="button"
-                                        className="input-action"
-                                        onClick={() => setShowCreatePassword((visible) => !visible)}
-                                    >
-                                        {showCreatePassword ? 'Hide' : 'Show'}
-                                    </button>
-                                </div>
-                            </label>
-                            <label className="field">
-                                <span className="field-label">
-                                    Confirm password
-                                    <InfoTip text="Must exactly match the password above." />*
-                                </span>
-                                <div className="input-with-action">
-                                    <input
-                                        type={showCreateConfirm ? 'text' : 'password'}
-                                        required
-                                        minLength={6}
-                                        autoComplete="new-password"
-                                        placeholder="******"
-                                        value={createForm.password_confirmation}
-                                        onChange={createSet('password_confirmation')}
-                                    />
-                                    <button
-                                        type="button"
-                                        className="input-action"
-                                        onClick={() => setShowCreateConfirm((visible) => !visible)}
-                                    >
-                                        {showCreateConfirm ? 'Hide' : 'Show'}
-                                    </button>
-                                </div>
-                            </label>
+                            <button
+                                type="button"
+                                className="pw-gen-link"
+                                style={{ alignSelf: 'flex-start' }}
+                                disabled={creating}
+                                onClick={handleGeneratePassword}
+                            >
+                                Generate strong password
+                            </button>
                         </div>
 
-                        <div className="modal-actions">
-                            <button type="button" className="btn btn-ghost" onClick={() => setAddOpen(false)}>Cancel</button>
+                        <div className="modal-actions modal-actions-center">
+                            <button type="button" className="btn btn-ghost" onClick={closeCreateModal}>Cancel</button>
                             <button type="submit" className="btn btn-primary" disabled={creating}>
                                 {creating ? 'Creating…' : 'Create account'}
                             </button>
@@ -1021,10 +1318,20 @@ export default function Users() {
             )}
 
             {editUser && editForm && (
-                <Modal title="Edit Account" className="modal-user-form" onClose={() => setEditUser(null)}>
+                <Modal
+                    title="Edit Account"
+                    titleIcon={MODAL_INFO_ICON}
+                    className="modal-user-form"
+                    loading={editing}
+                    onClose={() => {
+                        if (!editing) {
+                            setEditUser(null);
+                        }
+                    }}
+                >
                     <form className="form" onSubmit={handleEdit}>
                         <label className="field">
-                            <span>Full name *</span>
+                            <span className="field-label">Full name *</span>
                             <div className="input-prefix-wrap has-icon">
                                 <span className="input-prefix input-prefix-icon" aria-hidden="true">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -1037,7 +1344,7 @@ export default function Users() {
                         </label>
                         <div className="field-row">
                             <label className="field">
-                                <span>Username *</span>
+                                <span className="field-label">Username *</span>
                                 <div className="input-prefix-wrap has-icon">
                                     <span className="input-prefix input-prefix-icon" aria-hidden="true">
                                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -1049,7 +1356,7 @@ export default function Users() {
                                 </div>
                             </label>
                             <label className="field">
-                                <span>Role *</span>
+                                <span className="field-label">Role *</span>
                                 <select
                                     className="input"
                                     value={editForm.role}
@@ -1064,7 +1371,7 @@ export default function Users() {
                             </label>
                         </div>
                         <label className="field">
-                            <span>Email *</span>
+                            <span className="field-label">Email *</span>
                             <div className="input-prefix-wrap has-icon">
                                 <span className="input-prefix input-prefix-icon" aria-hidden="true">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -1076,25 +1383,25 @@ export default function Users() {
                             </div>
                         </label>
 
-                        {editError && <div className="alert alert-error" role="alert"><span>{editError}</span></div>}
-
                         <div className="modal-actions">
-                            <button type="button" className="btn btn-ghost" onClick={() => setEditUser(null)}>Cancel</button>
-                            <button type="submit" className="btn btn-primary">Save changes</button>
+                            <button type="button" className="btn btn-ghost" onClick={() => setEditUser(null)} disabled={editing}>Cancel</button>
+                            <button type="submit" className="btn btn-primary" disabled={editing}>
+                                {editing ? 'Saving…' : 'Save changes'}
+                            </button>
                         </div>
                     </form>
                 </Modal>
             )}
 
             {resetUser && (
-                <Modal title="Reset password" className="modal-user-form modal-reset" onClose={() => setResetUser(null)}>
+                <Modal title="Reset password" titleIcon={MODAL_INFO_ICON} className="modal-user-form modal-reset" onClose={() => setResetUser(null)}>
                     <form className="form" onSubmit={handleReset}>
                         <div className="field">
                             <span className="field-label">Username</span>
                             <div className="readonly-field">{resetUser.username}</div>
                         </div>
                         <label className="field">
-                            <span>New password *</span>
+                            <span className="field-label">New password *</span>
                             <div className="input-with-action">
                                 <input
                                     type={showResetPassword ? 'text' : 'password'}
@@ -1115,7 +1422,7 @@ export default function Users() {
                             </div>
                         </label>
                         <label className="field">
-                            <span>Confirm new password *</span>
+                            <span className="field-label">Confirm new password *</span>
                             <div className="input-with-action">
                                 <input
                                     type={showResetConfirm ? 'text' : 'password'}
@@ -1134,8 +1441,6 @@ export default function Users() {
                                 </button>
                             </div>
                         </label>
-
-                        {resetError && <div className="alert alert-error" role="alert"><span>{resetError}</span></div>}
 
                         <div className="modal-actions">
                             <button type="button" className="btn btn-ghost" onClick={() => setResetUser(null)}>Cancel</button>
@@ -1248,6 +1553,34 @@ export default function Users() {
                 />
             )}
 
+            {emptyNotice && (
+                <MessageDialog
+                    tone="info"
+                    title={emptyNotice.title}
+                    description={emptyNotice.description}
+                    onClose={() => setEmptyNotice(null)}
+                />
+            )}
+
+            {deleteAllConfirm && (
+                <ConfirmDialog
+                    tone="danger"
+                    title="Delete all users?"
+                    description={`This permanently deletes all ${sortedUsers.length} other user account(s) in the table. Your currently signed-in account and any accounts linked to transaction history are kept. This action cannot be undone.`}
+                    confirmLabel="Delete all"
+                    loadingLabel="Deleting…"
+                    loading={deletingAll}
+                    error={deleteAllError}
+                    onConfirm={handleDeleteAllConfirm}
+                    onCancel={() => {
+                        if (!deletingAll) {
+                            setDeleteAllConfirm(false);
+                            setDeleteAllError(null);
+                        }
+                    }}
+                />
+            )}
+
             {clearConfirm && (
                 <ConfirmDialog
                     tone="danger"
@@ -1264,6 +1597,37 @@ export default function Users() {
                             setClearError(null);
                         }
                     }}
+                />
+            )}
+
+            <SampleDataModal
+                open={seedModalOpen}
+                catalogKey="users"
+                loading={seeding}
+                error={seedError}
+                onConfirm={handleSeedUsers}
+                onCancel={() => {
+                    if (!seeding) {
+                        setSeedModalOpen(false);
+                        setSeedError(null);
+                    }
+                }}
+            />
+
+            {editError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot update account"
+                    description={editError}
+                    onClose={() => setEditError(null)}
+                />
+            )}
+            {resetError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot reset password"
+                    description={resetError}
+                    onClose={() => setResetError(null)}
                 />
             )}
         </div>

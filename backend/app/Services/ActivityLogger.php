@@ -114,7 +114,7 @@ class ActivityLogger
             'subject_name' => $product->name,
             'meta' => [
                 'changes' => [
-                    ['field' => 'is_active', 'text' => 'Status Active → Deactivated'],
+                    ['field' => 'is_active', 'text' => 'Status Active to Deactivated'],
                     ['field' => 'visibility', 'text' => 'Hidden from Product List and POS catalog'],
                     ['field' => 'history', 'text' => 'Stock history kept, SKU stays reserved'],
                 ],
@@ -130,7 +130,7 @@ class ActivityLogger
             'subject_name' => $product->name,
             'meta' => [
                 'changes' => [
-                    ['field' => 'is_active', 'text' => 'Status Deactivated → Active'],
+                    ['field' => 'is_active', 'text' => 'Status Deactivated to Active'],
                     ['field' => 'visibility', 'text' => 'Back in Product List and POS catalog'],
                 ],
             ],
@@ -154,7 +154,7 @@ class ActivityLogger
                 'stock_after' => (int) $stockIn->stock_after,
                 'piece_delta' => (int) $stockIn->piece_delta,
                 'changes' => array_values(array_filter([
-                    ['field' => 'stock', 'text' => 'Stock '.$stockIn->stock_before.' → '.$stockIn->stock_after],
+                    ['field' => 'stock', 'text' => 'Stock '.$stockIn->stock_before.' to '.$stockIn->stock_after],
                     ['field' => 'received', 'text' => 'Received '.(int) $stockIn->quantity_received.' '.$unit],
                     $stockIn->piece_delta
                         ? ['field' => 'pieces', 'text' => 'Pieces '.($stockIn->piece_delta > 0 ? '+' : '').(int) $stockIn->piece_delta]
@@ -169,10 +169,10 @@ class ActivityLogger
         $name = $product?->name ?? $adjustment->product?->name ?? 'product';
         $reason = self::REASON_LABELS[$adjustment->reason] ?? ucfirst((string) $adjustment->reason);
         $sign = $adjustment->delta > 0 ? "+{$adjustment->delta}" : (string) $adjustment->delta;
-        $description = "Adjusted {$name}: {$adjustment->stock_before} → {$adjustment->stock_after} ({$reason}, {$sign})";
+        $description = "Adjusted {$name}: {$adjustment->stock_before} to {$adjustment->stock_after} ({$reason}, {$sign})";
 
         $changes = array_values(array_filter([
-            ['field' => 'stock', 'text' => 'Stock '.$adjustment->stock_before.' → '.$adjustment->stock_after],
+            ['field' => 'stock', 'text' => 'Stock '.$adjustment->stock_before.' to '.$adjustment->stock_after],
             ['field' => 'delta', 'text' => 'Delta '.$sign],
             ['field' => 'reason', 'text' => 'Reason '.$reason],
             $adjustment->reason_note
@@ -226,9 +226,10 @@ class ActivityLogger
 
         foreach ($items as $item) {
             $linePrice = number_format($item['unit_price'], 2);
+            $lineTotal = number_format($item['line_total'], 2);
             $changes[] = [
                 'field' => 'item',
-                'text'  => "{$item['quantity']}\u{00D7} {$item['name']} @ \u{20B1}{$linePrice}",
+                'text'  => "{$item['name']} (\u{20B1}{$linePrice}) \u{00D7} {$item['quantity']} = \u{20B1}{$lineTotal}",
             ];
         }
 
@@ -243,6 +244,41 @@ class ActivityLogger
                 'payment_amount' => (float) $sale->payment_amount,
                 'change_amount'  => (float) $sale->change_amount,
                 'items'          => $items,
+                'changes'        => $changes,
+            ],
+        ]);
+    }
+
+    /**
+     * Transactions feed: a completed sale was refunded and its items returned to stock.
+     */
+    public static function saleRefunded(User $user, Sale $sale, array $lines = []): void
+    {
+        $receipt = 'SS-' . str_pad((string) $sale->id, 6, '0', STR_PAD_LEFT);
+        $total   = number_format((float) $sale->total_amount, 2);
+        $method  = ($sale->payment_method ?? 'cash') === 'gcash' ? 'GCash' : 'Cash';
+
+        $changes = [
+            ['field' => 'receipt', 'text' => "Receipt {$receipt}"],
+            ['field' => 'payment', 'text' => "Payment method {$method}"],
+            ['field' => 'total', 'text' => "Refunded \u{20B1}{$total}"],
+        ];
+        foreach ($lines as $line) {
+            $changes[] = [
+                'field' => 'item',
+                'text'  => "Returned {$line['quantity']}\u{00D7} {$line['name']} to stock",
+            ];
+        }
+
+        self::log($user, 'sale_refunded', "Refunded sale #{$receipt} ({$method})", [
+            'subject_type' => 'sale',
+            'subject_id'   => $sale->id,
+            'subject_name' => $receipt,
+            'meta' => [
+                'receipt_no'     => $receipt,
+                'payment_method' => $sale->payment_method ?? 'cash',
+                'total_amount'   => (float) $sale->total_amount,
+                'items'          => $lines,
                 'changes'        => $changes,
             ],
         ]);
@@ -292,7 +328,7 @@ class ActivityLogger
             'subject_name' => $supplier->name,
             'meta' => [
                 'changes' => [
-                    ['field' => 'is_active', 'text' => 'Status Active → Removed'],
+                    ['field' => 'is_active', 'text' => 'Status Active to Removed'],
                     ['field' => 'visibility', 'text' => 'Hidden from the Supplier List and Stock-In'],
                     ['field' => 'history', 'text' => 'Past stock-in records keep this supplier'],
                 ],
@@ -340,7 +376,7 @@ class ActivityLogger
             if ($old !== null && (string) $old !== (string) $new) {
                 $changes[] = [
                     'field' => $field,
-                    'text' => ucfirst($field).' '.($old !== '' ? $old : '—').' → '.($new !== '' ? $new : '—'),
+                    'text' => ucfirst($field).' '.($old !== '' ? $old : '—').' to '.($new !== '' ? $new : '—'),
                 ];
             }
         }
@@ -374,7 +410,7 @@ class ActivityLogger
             'subject_name' => $account->name,
             'meta' => [
                 'changes' => [
-                    ['field' => 'is_active', 'text' => 'Status Active → Inactive'],
+                    ['field' => 'is_active', 'text' => 'Status Active to Inactive'],
                     ['field' => 'access', 'text' => 'Cannot sign in until reactivated'],
                     ['field' => 'history', 'text' => 'Past sales stay linked to this account'],
                 ],
@@ -393,7 +429,7 @@ class ActivityLogger
             'subject_name' => $account->name,
             'meta' => [
                 'changes' => [
-                    ['field' => 'is_active', 'text' => 'Status Inactive → Active'],
+                    ['field' => 'is_active', 'text' => 'Status Inactive to Active'],
                     ['field' => 'access', 'text' => 'Can sign in again'],
                 ],
             ],
@@ -416,6 +452,23 @@ class ActivityLogger
                     ['field' => 'password', 'text' => 'Password reset by Admin'],
                     ['field' => 'access', 'text' => 'Previous password no longer works'],
                 ],
+            ],
+        ]);
+    }
+
+    /**
+     * SS-120 / D3: a self-service password reset was requested.
+     *
+     * Only the fact of the request is logged — never the token or the link.
+     */
+    public static function passwordResetRequested(User $user, bool $viaEmail): void
+    {
+        self::log($user, 'password_reset_requested', "Password reset link requested for {$user->name}", [
+            'subject_type' => 'user',
+            'subject_id' => $user->id,
+            'subject_name' => $user->name,
+            'meta' => [
+                'delivery' => $viaEmail ? 'Brevo (API/SMTP)' : 'Local demo link (no mail provider)',
             ],
         ]);
     }
@@ -539,7 +592,7 @@ class ActivityLogger
                 'suggested_qty' => (int) ceil((float) $suggestion->suggested_qty),
                 'urgency'       => $suggestion->urgency,
                 'changes' => [
-                    ['field' => 'status', 'text' => 'Status Active → Ordered'],
+                    ['field' => 'status', 'text' => 'Status Active to Ordered'],
                     ['field' => 'product', 'text' => "Product {$name} ({$sku})"],
                     ['field' => 'qty', 'text' => 'Suggested qty '.(int) ceil((float) $suggestion->suggested_qty)],
                     ['field' => 'urgency', 'text' => 'Urgency '.ucfirst($suggestion->urgency)],
@@ -561,7 +614,7 @@ class ActivityLogger
                 'sku'     => $sku,
                 'urgency' => $suggestion->urgency,
                 'changes' => [
-                    ['field' => 'status', 'text' => 'Status Active → Dismissed'],
+                    ['field' => 'status', 'text' => 'Status Active to Dismissed'],
                     ['field' => 'product', 'text' => "Product {$name} ({$sku})"],
                     ['field' => 'urgency', 'text' => 'Urgency '.ucfirst($suggestion->urgency)],
                 ],
@@ -583,12 +636,12 @@ class ActivityLogger
         $oldName = (string) ($before['name'] ?? '');
         $newName = (string) $product->name;
         if ($oldName !== '' && $oldName !== $newName) {
-            $changes[] = ['field' => 'name', 'text' => "\"{$oldName}\" → \"{$newName}\""];
+            $changes[] = ['field' => 'name', 'text' => "\"{$oldName}\" to \"{$newName}\""];
         }
 
         $oldSku = (string) ($before['sku'] ?? '');
         if ($oldSku !== '' && $oldSku !== (string) $product->sku) {
-            $changes[] = ['field' => 'sku', 'text' => "SKU {$oldSku} → {$product->sku}"];
+            $changes[] = ['field' => 'sku', 'text' => "SKU {$oldSku} to {$product->sku}"];
         }
 
         $oldCat = (string) ($before['category'] ?? '');
@@ -596,7 +649,7 @@ class ActivityLogger
         if ($oldCat !== $newCat) {
             $changes[] = [
                 'field' => 'category',
-                'text' => 'Category '.($oldCat !== '' ? $oldCat : '—').' → '.($newCat !== '' ? $newCat : '—'),
+                'text' => 'Category '.($oldCat !== '' ? $oldCat : '—').' to '.($newCat !== '' ? $newCat : '—'),
             ];
         }
 
@@ -605,14 +658,14 @@ class ActivityLogger
         if (round($oldPrice, 2) !== round($newPrice, 2)) {
             $changes[] = [
                 'field' => 'price',
-                'text' => 'Price ₱'.number_format($oldPrice, 2).' → ₱'.number_format($newPrice, 2),
+                'text' => 'Price ₱'.number_format($oldPrice, 2).' to ₱'.number_format($newPrice, 2),
             ];
         }
 
         $oldUnit = (string) ($before['receiving_unit'] ?? '');
         $newUnit = (string) ($product->receiving_unit ?? '');
         if ($oldUnit !== $newUnit) {
-            $changes[] = ['field' => 'receiving_unit', 'text' => "Unit {$oldUnit} → {$newUnit}"];
+            $changes[] = ['field' => 'receiving_unit', 'text' => "Unit {$oldUnit} to {$newUnit}"];
         }
 
         $oldThreshold = (int) ($before['reorder_threshold'] ?? 0);
@@ -620,7 +673,7 @@ class ActivityLogger
         if ($oldThreshold !== $newThreshold) {
             $changes[] = [
                 'field' => 'reorder_threshold',
-                'text' => "Reorder threshold {$oldThreshold} → {$newThreshold}",
+                'text' => "Reorder threshold {$oldThreshold} to {$newThreshold}",
             ];
         }
 
@@ -629,5 +682,115 @@ class ActivityLogger
         // edit that only touches stock fields will not duplicate that here.
 
         return $changes;
+    }
+
+    /**
+     * Suppliers page feed: an Admin edited a supplier record (SS-124).
+     *
+     * @param  array<string,mixed>  $before
+     */
+    public static function supplierUpdated(User $actor, \App\Models\Supplier $supplier, array $before): void
+    {
+        $changes = [];
+        $labels = [
+            'name' => 'Name',
+            'contact_person' => 'Contact person',
+            'phone' => 'Phone',
+            'email' => 'Email',
+        ];
+
+        foreach ($labels as $field => $label) {
+            $old = trim((string) ($before[$field] ?? ''));
+            $new = trim((string) ($supplier->{$field} ?? ''));
+            if ($old !== $new) {
+                $changes[] = [
+                    'field' => $field,
+                    'text' => "{$label} ".($old !== '' ? $old : '—').' to '.($new !== '' ? $new : '—'),
+                ];
+            }
+        }
+
+        if ($changes === []) {
+            return;
+        }
+
+        $parts = array_map(fn (array $c) => $c['text'], $changes);
+
+        self::log($actor, 'supplier_updated', "Updated {$supplier->name}: ".implode('; ', $parts), [
+            'subject_type' => 'supplier',
+            'subject_id' => $supplier->id,
+            'subject_name' => $supplier->name,
+            'meta' => ['changes' => $changes],
+        ]);
+    }
+
+    /**
+     * Categories page feed: an Admin created a hardware category (SS-123).
+     */
+    public static function categoryCreated(User $actor, \App\Models\Category $category): void
+    {
+        $changes = [
+            ['field' => 'name', 'text' => "Name {$category->name}"],
+        ];
+        if ($category->description) {
+            $changes[] = ['field' => 'description', 'text' => "Description {$category->description}"];
+        }
+
+        self::log($actor, 'category_created', "Added category {$category->name}", [
+            'subject_type' => 'category',
+            'subject_id' => $category->id,
+            'subject_name' => $category->name,
+            'meta' => ['changes' => $changes],
+        ]);
+    }
+
+    /**
+     * Categories page feed: an Admin renamed or updated a category (SS-123).
+     *
+     * @param  array<string,mixed>  $before
+     */
+    public static function categoryUpdated(User $actor, \App\Models\Category $category, array $before): void
+    {
+        $changes = [];
+        foreach (['name' => 'Name', 'description' => 'Description'] as $field => $label) {
+            $old = trim((string) ($before[$field] ?? ''));
+            $new = trim((string) ($category->{$field} ?? ''));
+            if ($old !== $new) {
+                $changes[] = [
+                    'field' => $field,
+                    'text' => "{$label} ".($old !== '' ? $old : '—').' to '.($new !== '' ? $new : '—'),
+                ];
+            }
+        }
+
+        if ($changes === []) {
+            return;
+        }
+
+        $parts = array_map(fn (array $c) => $c['text'], $changes);
+
+        self::log($actor, 'category_updated', "Updated category {$category->name}: ".implode('; ', $parts), [
+            'subject_type' => 'category',
+            'subject_id' => $category->id,
+            'subject_name' => $category->name,
+            'meta' => ['changes' => $changes],
+        ]);
+    }
+
+    /**
+     * Categories page feed: an Admin deleted an unused category (SS-123).
+     */
+    public static function categoryDeleted(User $actor, string $name, int $id): void
+    {
+        self::log($actor, 'category_deleted', "Deleted category {$name}", [
+            'subject_type' => 'category',
+            'subject_id' => $id,
+            'subject_name' => $name,
+            'meta' => [
+                'changes' => [
+                    ['field' => 'deleted', 'text' => "Removed category {$name}"],
+                ],
+            ],
+        ]);
     }
 }

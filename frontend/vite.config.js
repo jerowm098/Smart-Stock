@@ -1,5 +1,16 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const certDir = path.resolve(__dirname, '.certs');
+const keyFile = path.join(certDir, 'localhost-key.pem');
+const certFile = path.join(certDir, 'localhost.pem');
+const localHttps = fs.existsSync(keyFile) && fs.existsSync(certFile)
+    ? { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) }
+    : undefined;
 
 /**
  * Standalone SPA frontend.
@@ -66,6 +77,7 @@ export default defineConfig(({ mode }) => {
             host: 'localhost',
             port: 5173,
             strictPort: true,
+            ...(localHttps ? { https: localHttps, hmr: { protocol: 'wss', host: 'localhost', port: 5173 } } : {}),
             proxy,
         },
         // Serves the production build (dist/) without Apache or nginx —
@@ -75,6 +87,7 @@ export default defineConfig(({ mode }) => {
         preview: {
             port: 4173,
             strictPort: true,
+            ...(localHttps ? { https: localHttps } : {}),
             // Default ng vite preview ay `Access-Control-Allow-Origin: *`
             // (ZAP 10098 Cross-Domain Misconfiguration) — kasama pa ang
             // proxied /api responses. Same-origin ang SPA kaya hindi kailangan.

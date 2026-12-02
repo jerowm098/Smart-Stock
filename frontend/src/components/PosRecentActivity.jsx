@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Modal from './Modal.jsx';
 import ConfirmDialog from './ConfirmDialog.jsx';
+import MessageDialog from './MessageDialog.jsx';
 import { Toast } from './Feedback.jsx';
 import { del, get, validationMessages } from '../lib/api.js';
 import { formatPeso } from '../lib/format.js';
+import { clearConnectedNav } from '../lib/navBadges.js';
 
 /**
  * Recent Activity List for the Admin POS Checkout page.
@@ -40,7 +42,8 @@ function channelLabel(item) {
     return item?.meta?.channel === 'admin' ? 'Admin POS' : 'Cashier POS';
 }
 
-export default function PosRecentActivity({ refreshKey = 0 }) {
+export default function PosRecentActivity({ refreshKey = 0, channel = 'admin' }) {
+    const isCashier = channel === 'cashier';
     const [activity, setActivity] = useState([]);
     const [detail, setDetail] = useState(null);
     const [page, setPage] = useState(1);
@@ -52,16 +55,18 @@ export default function PosRecentActivity({ refreshKey = 0 }) {
     const [clearConfirm, setClearConfirm] = useState(false);
     const [clearing, setClearing] = useState(false);
     const [clearError, setClearError] = useState(null);
+    const [emptyNotice, setEmptyNotice] = useState(null);
 
     const load = useCallback(async () => {
         try {
-            const feed = await get('/api/activity/recent', { limit: 12, actions: 'sale_completed' });
+            const endpoint = isCashier ? '/api/cashier/activity/recent' : '/api/activity/recent';
+            const feed = await get(endpoint, { limit: 12, actions: 'sale_completed' });
             setActivity(Array.isArray(feed) ? feed : []);
         } catch {
             // Silent: the terminal already surfaces checkout errors; a failed
             // activity fetch must never block selling.
         }
-    }, []);
+    }, [isCashier]);
 
     useEffect(() => {
         load();
@@ -115,6 +120,7 @@ export default function PosRecentActivity({ refreshKey = 0 }) {
 
             setClearConfirm(false);
             setActivity([]);
+            clearConnectedNav('saleCompleted');
             setPage(1);
             setToast(response?.message ?? 'Activity list cleared.');
             await load();
@@ -130,9 +136,12 @@ export default function PosRecentActivity({ refreshKey = 0 }) {
             <div className="filter-head">
                 <div>
                     <h3>Recent Activity List</h3>
-                    <p className="muted">See the sales completed recently.</p>
+                    <p className="muted">
+                        {isCashier ? 'See your recently completed Cashier POS sales.' : 'See the sales completed recently.'}
+                    </p>
                 </div>
-                <div className="activity-options" ref={optionsRef}>
+                {!isCashier && (
+                    <div className="activity-options" ref={optionsRef}>
                     <button
                         type="button"
                         className="icon-btn is-outlined"
@@ -155,6 +164,15 @@ export default function PosRecentActivity({ refreshKey = 0 }) {
                                 role="menuitem"
                                 onClick={() => {
                                     setOptionsOpen(false);
+
+                                    if (activity.length === 0) {
+                                        setEmptyNotice({
+                                            title: 'Nothing to clear',
+                                            description: 'The activity list is already empty. Complete a sale and its activity will show up here.',
+                                        });
+                                        return;
+                                    }
+
                                     setClearError(null);
                                     setClearConfirm(true);
                                 }}
@@ -170,7 +188,8 @@ export default function PosRecentActivity({ refreshKey = 0 }) {
                             </button>
                         </div>
                     )}
-                </div>
+                    </div>
+                )}
             </div>
 
             {activity.length === 0 ? (
@@ -296,6 +315,20 @@ export default function PosRecentActivity({ refreshKey = 0 }) {
                                 </span>
                             </dd>
                         </div>
+                        {itemLines(detail).length > 0 && (
+                            <div className="activity-detail-item">
+                                <dt>Items</dt>
+                                <dd>
+                                    <ul className="activity-detail-changes">
+                                        {itemLines(detail).map((line, index) => (
+                                            <li key={`${line.name}-${index}`}>
+                                                {line.name} ({formatPeso(line.unit_price)}) × {line.quantity} = {formatPeso(line.line_total)}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </dd>
+                            </div>
+                        )}
                         <div className="activity-detail-item">
                             <dt>Total</dt>
                             <dd>{formatPeso(detail.meta?.total_amount ?? 0)}</dd>
@@ -308,25 +341,20 @@ export default function PosRecentActivity({ refreshKey = 0 }) {
                             <dt>Change</dt>
                             <dd>{formatPeso(detail.meta?.change_amount ?? 0)}</dd>
                         </div>
-                        {itemLines(detail).length > 0 && (
-                            <div className="activity-detail-item">
-                                <dt>Items</dt>
-                                <dd>
-                                    <ul className="activity-detail-changes">
-                                        {itemLines(detail).map((line, index) => (
-                                            <li key={`${line.name}-${index}`}>
-                                                {line.quantity}× {line.name} @ {formatPeso(line.unit_price)} = {formatPeso(line.line_total)}
-                                            </li>
-                                        ))}
-                                    </ul>
-                                </dd>
-                            </div>
-                        )}
                     </dl>
                     <div className="modal-actions modal-actions-center">
                         <button type="button" className="btn btn-ghost" onClick={() => setDetail(null)}>Close</button>
                     </div>
                 </Modal>
+            )}
+
+            {emptyNotice && (
+                <MessageDialog
+                    tone="info"
+                    title={emptyNotice.title}
+                    description={emptyNotice.description}
+                    onClose={() => setEmptyNotice(null)}
+                />
             )}
 
             {clearConfirm && (

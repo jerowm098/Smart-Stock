@@ -2,9 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Category;
 use App\Models\Product;
 use App\Models\StockAdjustment;
 use App\Models\StockIn;
+use App\Models\Supplier;
 use App\Services\ActivityLogger;
 use App\Services\SkuGenerator;
 use Illuminate\Http\JsonResponse;
@@ -28,6 +30,16 @@ class InventoryController extends Controller
     protected function generateSku(string $name): string
     {
         return SkuGenerator::next($name);
+    }
+
+    protected function resolveCategoryId(?string $categoryName): ?int
+    {
+        $name = trim((string) $categoryName);
+        if ($name === '' || strcasecmp($name, 'Uncategorized') === 0) {
+            return null;
+        }
+
+        return Category::whereRaw('LOWER(TRIM(name)) = LOWER(TRIM(?))', [$name])->value('id');
     }
 
     /**
@@ -54,6 +66,8 @@ class InventoryController extends Controller
             // Optional category for a NEW product; defaults to Uncategorized.
             'custom_category' => ['nullable', 'string', 'max:100'],
             'supplier_id' => ['nullable', 'integer', 'exists:suppliers,id'],
+            'current_stock' => ['nullable', 'integer', 'min:0'],
+            'reorder_threshold' => ['nullable', 'integer', 'min:0'],
             'quantity_received' => ['required', 'integer', 'min:1'],
             // The Receiving Unit dropdown pre-selects the product's configured
             // unit, so this is normally automatic. An override is a deliberate
@@ -75,7 +89,7 @@ class InventoryController extends Controller
 
         // A hand-typed SKU must be free before we start the transaction;
         // otherwise the unique constraint would abort the whole receive.
-        $customSku = strtoupper(trim((string) ($validated['custom_sku'] ?? '')));
+        $customSku = trim((string) ($validated['custom_sku'] ?? ''));
         if ($customSku !== '') {
             $skuQuery = Product::where('sku', $customSku);
             if ($hasProductId) {
@@ -126,6 +140,27 @@ class InventoryController extends Controller
                 if ($customSku !== '' && $customSku !== (string) $product->sku) {
                     $product->sku = $customSku;
                 }
+                if (array_key_exists('current_stock', $validated) && $validated['current_stock'] !== null) {
+                    $editedOnHand = (int) $validated['current_stock'];
+                    if ($editedOnHand !== (int) $product->current_stock) {
+                        $product->current_stock = $editedOnHand;
+                    }
+                }
+                if (array_key_exists('reorder_threshold', $validated) && $validated['reorder_threshold'] !== null) {
+                    $editedReorder = (int) $validated['reorder_threshold'];
+                    if ($editedReorder !== (int) $product->reorder_threshold) {
+                        $product->reorder_threshold = $editedReorder;
+                    }
+                }
+                $editedCategory = trim((string) ($validated['custom_category'] ?? ''));
+                if ($editedCategory !== '' && $editedCategory !== (string) $product->category) {
+                    $product->category = $editedCategory;
+                    $product->category_id = $this->resolveCategoryId($editedCategory);
+                }
+                $editedUnit = trim((string) ($validated['unit_of_measure'] ?? ''));
+                if ($editedUnit !== '' && $editedUnit !== (string) $product->receiving_unit) {
+                    $product->receiving_unit = $editedUnit;
+                }
                 if ($product->isDirty()) {
                     $product->save();
                 }
@@ -135,15 +170,33 @@ class InventoryController extends Controller
                 // 0 with a single-piece conversion; both are editable on the
                 // Products page afterwards. The chosen Receiving Unit becomes
                 // the new product's configured receiving unit.
+                $catName = trim((string) ($validated['custom_category'] ?? '')) ?: 'Uncategorized';
+                $dupErrors = [];
+                $dupName = Product::where('is_defect', false)
+                    ->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($newProductName))])
+                    ->exists();
+                if ($dupName) {
+                    $dupErrors['new_product_name'] = 'A product with this name already exists.';
+                }
+                $resolvedSku = $customSku !== '' ? strtoupper(trim($customSku)) : $this->generateSku($newProductName);
+                if (Product::whereRaw('LOWER(TRIM(sku)) = ?', [strtolower($resolvedSku)])->exists()) {
+                    $dupErrors['custom_sku'] = "SKU \"{$resolvedSku}\" is already in use.";
+                }
+                if (! empty($dupErrors)) {
+                    throw ValidationException::withMessages($dupErrors);
+                }
+
                 $product = Product::create([
                     'name' => $newProductName,
-                    'sku' => $customSku !== '' ? $customSku : $this->generateSku($newProductName),
-                    'category' => trim((string) ($validated['custom_category'] ?? '')) ?: 'Uncategorized',
+                    'sku' => $resolvedSku,
+                    'category' => $catName,
+                    'category_id' => $this->resolveCategoryId($catName),
                     'price' => 0,
                     'current_stock' => 0,
-                    'reorder_threshold' => 0,
+                    'reorder_threshold' => (int) ($validated['reorder_threshold'] ?? 0),
                     'user_id' => $user->id,
                     'is_active' => true,
+                    'is_listed' => true,
                     'receiving_unit' => trim((string) ($validated['unit_of_measure'] ?? '')) ?: 'piece',
                     'pieces_per_receiving_unit' => 1,
                 ]);
@@ -259,6 +312,17 @@ class InventoryController extends Controller
             ? strtoupper(trim($validated['sku']))
             : $this->generateSku($validated['name']);
 
+        $dupErrors = [];
+        if (Product::where('is_defect', false)->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {
+            $dupErrors['name'] = 'A product with this name already exists.';
+        }
+        if (Product::whereRaw('LOWER(TRIM(sku)) = ?', [strtolower(trim($validated['sku']))])->exists()) {
+            $dupErrors['sku'] = 'A product with this SKU already exists.';
+        }
+        if (! empty($dupErrors)) {
+            throw ValidationException::withMessages($dupErrors);
+        }
+
         // user_id is kept purely as a "created by" audit trail; the catalogue
         // itself is shared store-wide across every account.
         $validated['user_id'] = $user->id;
@@ -306,15 +370,19 @@ class InventoryController extends Controller
             return response()->json(['message' => 'Authentication required.'], 401);
         }
 
+        $publishing = $request->boolean('is_listed');
+
         $validated = $request->validate([
             'id' => ['required', 'integer'],
             'name' => 'required|string|max:255',
             'sku' => ['required', 'string', 'max:50', Rule::unique('products', 'sku')->ignore($request->input('id'))],
-            'category' => 'nullable|string',
-            'price' => 'required|numeric|min:0',
+            'category' => $publishing ? 'required|string|max:100' : 'nullable|string',
+            'price' => $publishing ? 'required|numeric|gt:0' : 'required|numeric|min:0',
             'current_stock' => 'required|integer|min:0',
             'reorder_threshold' => 'required|integer|min:0',
-            'receiving_unit' => 'nullable|string|max:20',
+            'receiving_unit' => $publishing ? 'required|string|max:20' : 'nullable|string|max:20',
+            'supplier_id' => ['nullable', 'integer', 'exists:suppliers,id'],
+            'is_listed' => ['sometimes', 'boolean'],
         ]);
 
         $product = Product::find($validated['id']);
@@ -323,11 +391,28 @@ class InventoryController extends Controller
             return response()->json(['message' => 'Product not found.'], 404);
         }
 
+        $dupErrors = [];
+        if (! $product->is_defect && Product::where('id', '!=', $product->id)->where('is_defect', false)->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {
+            $dupErrors['name'] = 'A product with this name already exists.';
+        }
+        if (Product::where('id', '!=', $product->id)->whereRaw('LOWER(TRIM(sku)) = ?', [strtolower(trim($validated['sku']))])->exists()) {
+            $dupErrors['sku'] = 'A product with this SKU already exists.';
+        }
+        if (! empty($dupErrors)) {
+            throw ValidationException::withMessages($dupErrors);
+        }
+
+        $wasUnlisted = ! $product->is_listed;
+
         // SS-85: Execute SQL UPDATE query for the selected product ID.
         $updateData = collect($validated)
-            ->except(['id'])
+            ->except(['id', 'supplier_id'])
             ->filter(fn ($value) => $value !== null)
             ->toArray();
+
+        if (array_key_exists('category', $validated)) {
+            $updateData['category_id'] = $this->resolveCategoryId($validated['category']);
+        }
 
         // Snapshot the editable fields BEFORE the update so the activity feed
         // can describe exactly what changed (e.g. a rename or price change).
@@ -337,11 +422,42 @@ class InventoryController extends Controller
 
         $updatedRows = Product::where('id', $product->id)->update($updateData);
 
+        if ($request->has('supplier_id')) {
+            $supplierId = $validated['supplier_id'] ?? null;
+            $latestStockIn = StockIn::where('product_id', $product->id)
+                ->orderByDesc('created_at')
+                ->orderByDesc('id')
+                ->first();
+
+            if ($latestStockIn) {
+                $latestStockIn->update(['supplier_id' => $supplierId]);
+            } elseif ($supplierId !== null) {
+                StockIn::create([
+                    'product_id' => $product->id,
+                    'user_id' => $user->id,
+                    'supplier_id' => $supplierId,
+                    'quantity_received' => 0,
+                    'unit_of_measure' => $validated['receiving_unit'] ?? $product->receiving_unit ?? 'piece',
+                    'unit_conversion' => 1,
+                    'piece_delta' => 0,
+                    'stock_before' => (int) ($validated['current_stock'] ?? $product->current_stock),
+                    'stock_after' => (int) ($validated['current_stock'] ?? $product->current_stock),
+                    'note' => 'Supplier assigned',
+                ]);
+            }
+        }
+
         $fresh = $product->fresh();
-        ActivityLogger::safe(fn () => ActivityLogger::productUpdated($user, $fresh, $before));
+        if ($wasUnlisted && $fresh->is_listed) {
+            ActivityLogger::safe(fn () => ActivityLogger::productCreated($user, $fresh));
+        } else {
+            ActivityLogger::safe(fn () => ActivityLogger::productUpdated($user, $fresh, $before));
+        }
 
         return response()->json([
-            'message' => 'Product updated successfully',
+            'message' => ($wasUnlisted && $fresh->is_listed)
+                ? 'Product added to Product List.'
+                : 'Product updated successfully',
             'product' => $fresh,
             'updated_rows' => $updatedRows,
         ]);
@@ -418,12 +534,30 @@ public function getProducts(Request $request): JsonResponse
         ->when(! $request->boolean('include_inactive', true),
             fn ($q) => $q->where('is_active', true))
         ->addSelect([
+            'last_supplier_id' => function ($query) {
+                $query->select('stock_ins.supplier_id')
+                    ->from('stock_ins')
+                    ->whereColumn('stock_ins.product_id', 'products.id')
+                    ->orderByDesc('stock_ins.created_at')
+                    ->orderByDesc('stock_ins.id')
+                    ->limit(1);
+            },
             'last_supplier_name' => function ($query) {
                 $query->select('suppliers.name')
                     ->from('stock_ins')
-                    ->join('suppliers', 'stock_ins.supplier_id', '=', 'suppliers.id')
+                    ->leftJoin('suppliers', 'stock_ins.supplier_id', '=', 'suppliers.id')
                     ->whereColumn('stock_ins.product_id', 'products.id')
                     ->orderByDesc('stock_ins.created_at')
+                    ->orderByDesc('stock_ins.id')
+                    ->limit(1);
+            },
+            'last_supplier_active' => function ($query) {
+                $query->select('suppliers.is_active')
+                    ->from('stock_ins')
+                    ->leftJoin('suppliers', 'stock_ins.supplier_id', '=', 'suppliers.id')
+                    ->whereColumn('stock_ins.product_id', 'products.id')
+                    ->orderByDesc('stock_ins.created_at')
+                    ->orderByDesc('stock_ins.id')
                     ->limit(1);
             },
             'last_received_at' => function ($query) {
@@ -431,24 +565,105 @@ public function getProducts(Request $request): JsonResponse
                     ->from('stock_ins')
                     ->whereColumn('stock_ins.product_id', 'products.id')
                     ->orderByDesc('stock_ins.created_at')
+                    ->orderByDesc('stock_ins.id')
                     ->limit(1);
-            }
+            },
+            'last_received_qty' => function ($query) {
+                $query->select('stock_ins.quantity_received')
+                    ->from('stock_ins')
+                    ->whereColumn('stock_ins.product_id', 'products.id')
+                    ->orderByDesc('stock_ins.created_at')
+                    ->orderByDesc('stock_ins.id')
+                    ->limit(1);
+            },
+            'last_received_by' => function ($query) {
+                $query->select('users.name')
+                    ->from('stock_ins')
+                    ->leftJoin('users', 'stock_ins.user_id', '=', 'users.id')
+                    ->whereColumn('stock_ins.product_id', 'products.id')
+                    ->orderByDesc('stock_ins.created_at')
+                    ->orderByDesc('stock_ins.id')
+                    ->limit(1);
+            },
+            'last_stock_in_note' => function ($query) {
+                $query->select('stock_ins.note')
+                    ->from('stock_ins')
+                    ->whereColumn('stock_ins.product_id', 'products.id')
+                    ->orderByDesc('stock_ins.created_at')
+                    ->orderByDesc('stock_ins.id')
+                    ->limit(1);
+            },
+            'last_adjustment_note' => function ($query) {
+                $query->select('stock_adjustments.reason_note')
+                    ->from('stock_adjustments')
+                    ->whereColumn('stock_adjustments.product_id', 'products.id')
+                    ->orderByDesc('stock_adjustments.created_at')
+                    ->orderByDesc('stock_adjustments.id')
+                    ->limit(1);
+            },
+            'last_adjustment_reason' => function ($query) {
+                $query->select('stock_adjustments.reason')
+                    ->from('stock_adjustments')
+                    ->whereColumn('stock_adjustments.product_id', 'products.id')
+                    ->orderByDesc('stock_adjustments.created_at')
+                    ->orderByDesc('stock_adjustments.id')
+                    ->limit(1);
+            },
+            'last_adjusted_at' => function ($query) {
+                $query->select('stock_adjustments.created_at')
+                    ->from('stock_adjustments')
+                    ->whereColumn('stock_adjustments.product_id', 'products.id')
+                    ->orderByDesc('stock_adjustments.created_at')
+                    ->orderByDesc('stock_adjustments.id')
+                    ->limit(1);
+            },
         ])
         // Most recently added-or-updated products float to the top of the
         // Products and Stock-In tables. updated_at is bumped by every flow:
         // add, edit, price change, stock adjustment and stock-in receive.
         ->latest('updated_at')->get();
 
+    $reasonLabels = [
+        'damaged' => 'Damaged',
+        'lost' => 'Lost / shrinkage',
+        'internal_transfer' => 'Internal transfer',
+        'correction' => 'Stock count correction',
+    ];
+
     // The last_received_at subselect returns a naive "YYYY-MM-DD HH:MM:SS"
     // string straight from Postgres. Without a timezone marker the browser's
     // Date() parses it as LOCAL time, shifting every "Latest Received" label
     // by the UTC offset (e.g. +8 hrs in Manila). Normalize to ISO-8601 UTC.
-    $products->each(function ($product) {
-        if (! empty($product->last_received_at)) {
-            $product->last_received_at = \Carbon\Carbon::parse($product->last_received_at)
-                ->timezone('UTC')
-                ->toISOString();
+    $products->each(function ($product) use ($reasonLabels) {
+        $receivedCarbon = ! empty($product->last_received_at)
+            ? \Carbon\Carbon::parse($product->last_received_at)
+            : null;
+        $adjustedCarbon = ! empty($product->last_adjusted_at)
+            ? \Carbon\Carbon::parse($product->last_adjusted_at)
+            : null;
+
+        $stockInNote = trim((string) ($product->last_stock_in_note ?? ''));
+        $adjustNote = trim((string) ($product->last_adjustment_note ?? ''));
+        $adjustReason = $reasonLabels[$product->last_adjustment_reason ?? ''] ?? trim((string) ($product->last_adjustment_reason ?? ''));
+
+        // Unified latest note: Receive Stock note initially, superseded by
+        // Adjust Stock note whenever a stock adjustment is newer.
+        if ($adjustedCarbon && (! $receivedCarbon || $adjustedCarbon->greaterThanOrEqualTo($receivedCarbon))) {
+            $product->latest_note = $adjustNote !== ''
+                ? $adjustNote
+                : ($adjustReason !== '' ? $adjustReason : ($stockInNote !== '' ? $stockInNote : null));
+        } else {
+            $product->latest_note = $stockInNote !== ''
+                ? $stockInNote
+                : ($adjustNote !== '' ? $adjustNote : null);
         }
+
+        if ($receivedCarbon) {
+            $product->last_received_at = $receivedCarbon->timezone('UTC')->toISOString();
+        }
+        $product->last_supplier_active = $product->last_supplier_active !== null
+            ? (bool) $product->last_supplier_active
+            : null;
     });
 
     return response()->json($products);
@@ -471,9 +686,32 @@ public function getProducts(Request $request): JsonResponse
             return response()->json(['message' => 'Authentication required.'], 401);
         }
 
+        // ?discontinue_queue=1 removes a blocked/deactivated item from the Product Queue List
+        // while keeping it listed in Stock Inventory with its status.
+        if ($request->boolean('discontinue_queue')) {
+            $product->update([
+                'is_active' => false,
+                'is_queue_dismissed' => true,
+            ]);
+
+            return response()->json([
+                'message' => 'Product marked as discontinued and removed from queue.',
+                'product' => $product->fresh(),
+            ]);
+        }
+
         // ?reactivate=1 brings a discontinued item back into the catalogue.
         if ($request->boolean('reactivate')) {
-            $product->update(['is_active' => true]);
+            $wasDefect = (bool) $product->is_defect;
+            $updates = [
+                'is_active' => true,
+                'is_queue_dismissed' => false,
+                'is_defect' => false,
+            ];
+            if ($wasDefect) {
+                $updates['is_listed'] = true;
+            }
+            $product->update($updates);
 
             ActivityLogger::safe(fn () => ActivityLogger::productReactivated($user, $product));
 
@@ -532,7 +770,9 @@ public function getProducts(Request $request): JsonResponse
             ]);
         }
 
-        DB::transaction(function () use ($product, $user, $validated, $delta, $stockBefore, $stockAfter, &$adjustment) {
+        $defectProduct = null;
+
+        DB::transaction(function () use ($product, $user, $validated, $delta, $stockBefore, $stockAfter, &$adjustment, &$defectProduct) {
             Product::where('id', $product->id)->update([
                 'current_stock' => $stockAfter,
             ]);
@@ -546,6 +786,70 @@ public function getProducts(Request $request): JsonResponse
                 'stock_before' => $stockBefore,
                 'stock_after' => $stockAfter,
             ]);
+
+            // Deducted damaged items stay visible in Stock Inventory as a deactivated "Defect items" row.
+            if ($validated['reason'] === 'damaged' && $delta < 0) {
+                $defectQty = abs($delta);
+                $baseDefectSku = substr((string) $product->sku, 0, 44) . '-DEF';
+
+                $existingDefect = Product::where('is_defect', true)
+                    ->where('sku', $baseDefectSku)
+                    ->first();
+
+                if ($existingDefect) {
+                    $existingDefect->update([
+                        'current_stock' => (int) $existingDefect->current_stock + $defectQty,
+                        'is_active' => false,
+                        'is_listed' => false,
+                        'is_queue_dismissed' => true,
+                        'is_defect' => true,
+                    ]);
+                    $defectProduct = $existingDefect->fresh();
+                } else {
+                    $defectSku = $baseDefectSku;
+                    $suffix = 2;
+                    while (Product::where('sku', $defectSku)->exists()) {
+                        $defectSku = substr((string) $product->sku, 0, 41) . '-DEF' . $suffix;
+                        $suffix++;
+                    }
+
+                    $defectProduct = Product::create([
+                        'user_id' => $user->id,
+                        'name' => $product->name,
+                        'sku' => $defectSku,
+                        'category' => $product->category,
+                        'category_id' => $product->category_id,
+                        'price' => $product->price,
+                        'current_stock' => $defectQty,
+                        'reorder_threshold' => 0,
+                        'receiving_unit' => $product->receiving_unit,
+                        'pieces_per_receiving_unit' => $product->pieces_per_receiving_unit ?? 1,
+                        'is_active' => false,
+                        'is_listed' => false,
+                        'is_queue_dismissed' => true,
+                        'is_defect' => true,
+                    ]);
+
+                    // Preserve the source product's supplier link on the defect row
+                    // (quantity_received = 0 so total received-unit stats stay accurate).
+                    $latestSourceStockIn = StockIn::where('product_id', $product->id)
+                        ->whereNotNull('supplier_id')
+                        ->orderByDesc('created_at')
+                        ->orderByDesc('id')
+                        ->first();
+
+                    if ($latestSourceStockIn) {
+                        StockIn::create([
+                            'product_id' => $defectProduct->id,
+                            'supplier_id' => $latestSourceStockIn->supplier_id,
+                            'user_id' => $user->id,
+                            'quantity_received' => 0,
+                            'unit_of_measure' => $product->receiving_unit ?: 'piece',
+                            'note' => 'Defect items from ' . $product->sku,
+                        ]);
+                    }
+                }
+            }
         });
 
         ActivityLogger::safe(fn () => ActivityLogger::stockAdjusted($user, $adjustment, $product));
@@ -553,12 +857,240 @@ public function getProducts(Request $request): JsonResponse
         return response()->json([
             'message' => 'Stock adjusted successfully',
             'product' => $product->fresh(),
+            'defect_product' => $defectProduct,
             'adjustment' => [
                 'reason' => $validated['reason'],
                 'delta' => $delta,
                 'stock_before' => $stockBefore,
                 'stock_after' => $stockAfter,
             ],
+        ]);
+    }
+
+    /**
+     * Seed 7 sample hardware products for quick pagination / table testing.
+     */
+    public function seed(Request $request): JsonResponse
+    {
+        $user = $this->currentUser();
+        if (! $user) {
+            return response()->json(['message' => 'Authentication required.'], 401);
+        }
+
+        $queued = $request->boolean('queued');
+
+        $samples = [
+            ['name' => 'Claw Hammer 16oz', 'category' => 'Hand Tools', 'category_desc' => 'Manual carpentry and workshop hand tools.', 'price' => 245, 'current_stock' => 24, 'reorder_threshold' => 10, 'receiving_unit' => 'piece', 'note' => 'Received — DR #1041'],
+            ['name' => 'Portland Cement 40kg', 'category' => 'Building Materials', 'category_desc' => 'Cement, lumber, aggregates, and structural supplies.', 'price' => 260, 'current_stock' => 45, 'reorder_threshold' => 15, 'receiving_unit' => 'sack', 'note' => 'Supplier delivery — verified'],
+            ['name' => 'Latex Paint White 4L', 'category' => 'Paints & Coatings', 'category_desc' => 'Interior and exterior paints, primers, rollers, and brushes.', 'price' => 680, 'current_stock' => 4, 'reorder_threshold' => 8, 'receiving_unit' => 'gallon', 'note' => 'Received — batch checked'],
+            ['name' => 'PVC Pipe 1/2in 3m', 'category' => 'Plumbing', 'category_desc' => 'PVC pipes, fittings, valves, and sealants.', 'price' => 95, 'current_stock' => 0, 'reorder_threshold' => 12, 'receiving_unit' => 'piece', 'note' => 'Initial stock entry — awaiting restock'],
+            ['name' => 'THHN Wire 12 AWG', 'category' => 'Electrical', 'category_desc' => 'Wires, conduits, switches, breakers, and lighting.', 'price' => 38, 'current_stock' => 80, 'reorder_threshold' => 25, 'receiving_unit' => 'meter', 'note' => 'Supplier delivery — DR #1045'],
+            ['name' => 'Common Wire Nails 2in', 'category' => 'Fasteners', 'category_desc' => 'Nails, screws, bolts, anchors, and washers.', 'price' => 85, 'current_stock' => 0, 'reorder_threshold' => 10, 'receiving_unit' => 'kilogram', 'note' => 'Initial stock entry — awaiting restock'],
+            ['name' => 'Cordless Drill 18V', 'category' => 'Power Tools', 'category_desc' => 'Cordless drills, grinders, saws, and electric equipment.', 'price' => 1850, 'current_stock' => 3, 'reorder_threshold' => 5, 'receiving_unit' => 'piece', 'note' => 'Received — warranty sealed'],
+            ['name' => 'Angle Grinder 4in', 'category' => 'Power Tools', 'category_desc' => 'Cordless drills, grinders, saws, and electric equipment.', 'price' => 1450, 'current_stock' => 2, 'reorder_threshold' => 0, 'receiving_unit' => 'piece', 'note' => 'Damaged casing reported during inspection', 'is_defect' => true, 'is_active' => false],
+            ['name' => 'Steel Measuring Tape 5m', 'category' => 'Hand Tools', 'category_desc' => 'Manual carpentry and workshop hand tools.', 'price' => 185, 'current_stock' => 12, 'reorder_threshold' => 6, 'receiving_unit' => 'piece', 'note' => 'Deactivated from active catalog', 'is_active' => false],
+            ['name' => 'Marine Plywood 1/2in', 'category' => 'Building Materials', 'category_desc' => 'Cement, lumber, aggregates, and structural supplies.', 'price' => 920, 'current_stock' => 18, 'reorder_threshold' => 8, 'receiving_unit' => 'piece', 'note' => 'Supplier deactivated — awaiting new vendor', 'is_active' => false, 'inactive_supplier' => true],
+        ];
+
+        $createdSuppliers = 0;
+        $suppliers = Supplier::active()->orderBy('id')->get();
+        if ($suppliers->isEmpty()) {
+            $defaultSuppliers = [
+                ['name' => 'Metro Hardware Trading', 'contact_person' => 'Ramon Reyes', 'phone' => '0917-555-0101', 'email' => 'sales@metrohardware.ph'],
+                ['name' => 'BuildRight Supply Corp.', 'contact_person' => 'Elena Cruz', 'phone' => '0918-555-0102', 'email' => 'orders@buildright.ph'],
+                ['name' => 'PrimeCoat & Electrical Co.', 'contact_person' => 'Marco Santos', 'phone' => '0919-555-0103', 'email' => 'dispatch@primecoat.ph'],
+                ['name' => 'FlowLine Plumbing Depot', 'contact_person' => 'Liza Mendoza', 'phone' => '0920-555-0104', 'email' => 'supply@flowline.ph'],
+                ['name' => 'VoltEdge Electrical Supplies', 'contact_person' => 'Carlos Villanueva', 'phone' => '0921-555-0105', 'email' => 'sales@voltedge.ph'],
+                ['name' => 'SteelGrip Fasteners Inc.', 'contact_person' => 'Grace Bautista', 'phone' => '0922-555-0106', 'email' => 'orders@steelgrip.ph'],
+                ['name' => 'Apex Power Tools Distribution', 'contact_person' => 'Dennis Aquino', 'phone' => '0923-555-0107', 'email' => 'support@apexpowertools.ph'],
+            ];
+            foreach ($defaultSuppliers as $row) {
+                $existing = Supplier::where('name', $row['name'])->first();
+                if ($existing) {
+                    if (! $existing->is_active) {
+                        $existing->update([
+                            'contact_person' => $row['contact_person'],
+                            'phone' => $row['phone'],
+                            'email' => $row['email'],
+                            'is_active' => true,
+                        ]);
+                        $createdSuppliers++;
+                    }
+                } else {
+                    Supplier::create([
+                        'name' => $row['name'],
+                        'contact_person' => $row['contact_person'],
+                        'phone' => $row['phone'],
+                        'email' => $row['email'],
+                        'is_active' => true,
+                    ]);
+                    $createdSuppliers++;
+                }
+            }
+            $suppliers = Supplier::active()->orderBy('id')->get();
+        }
+
+        $rawIndices = $request->input('indices');
+        if (is_array($rawIndices)) {
+            $selectedIndices = array_values(array_unique(array_filter(
+                array_map('intval', $rawIndices),
+                fn (int $idx) => $idx >= 0 && $idx < count($samples),
+            )));
+            if (empty($selectedIndices)) {
+                return response()->json(['message' => 'Please select at least one product to add.'], 422);
+            }
+        } else {
+            $selectedIndices = range(0, count($samples) - 1);
+        }
+
+        $created = 0;
+        $createdCategories = 0;
+
+        foreach ($selectedIndices as $index) {
+            $sample = $samples[$index];
+            $baseName = $sample['name'];
+            $name = $baseName;
+            $suffix = 2;
+
+            while (Product::where('name', $name)->exists()) {
+                $name = "{$baseName} ({$suffix})";
+                $suffix++;
+            }
+
+            $categoryId = $this->resolveCategoryId($sample['category']);
+            if ($categoryId === null) {
+                $cat = Category::create([
+                    'name' => $sample['category'],
+                    'description' => $sample['category_desc'],
+                ]);
+                $categoryId = $cat->id;
+                $createdCategories++;
+            }
+
+            $isDefect = (bool) ($sample['is_defect'] ?? false);
+            $isActive = array_key_exists('is_active', $sample) ? (bool) $sample['is_active'] : true;
+            $needsInactiveSupplier = (bool) ($sample['inactive_supplier'] ?? false);
+
+            $sku = $this->generateSku($name);
+            if ($isDefect) {
+                $baseDefSku = $sku . '-DEF';
+                $sku = $baseDefSku;
+                $defSuffix = 2;
+                while (Product::where('sku', $sku)->exists()) {
+                    $sku = "{$baseDefSku}-{$defSuffix}";
+                    $defSuffix++;
+                }
+            }
+
+            $product = Product::create([
+                'name' => $name,
+                'sku' => $sku,
+                'category' => $sample['category'],
+                'category_id' => $categoryId,
+                'price' => $sample['price'],
+                'current_stock' => $sample['current_stock'],
+                'reorder_threshold' => $sample['reorder_threshold'],
+                'receiving_unit' => $sample['receiving_unit'],
+                'is_active' => $isActive,
+                'is_listed' => true,
+                'is_queue_dismissed' => $isDefect,
+                'is_defect' => $isDefect,
+            ]);
+
+            if ($needsInactiveSupplier) {
+                $inactiveSupplier = Supplier::where('is_active', false)->orderBy('id')->first();
+                if (! $inactiveSupplier) {
+                    $inactiveSupplier = Supplier::create([
+                        'name' => 'Legacy Timber & Hardware Corp.',
+                        'contact_person' => 'Victor Soriano',
+                        'phone' => '0924-555-0199',
+                        'email' => 'archive@legacytimber.ph',
+                        'is_active' => false,
+                    ]);
+                }
+                $supplier = $inactiveSupplier;
+            } else {
+                $supplier = $suppliers->isNotEmpty()
+                    ? $suppliers[$index % $suppliers->count()]
+                    : null;
+            }
+
+            if ($supplier) {
+                $receivedQty = $isDefect ? 0 : $sample['current_stock'];
+                StockIn::create([
+                    'product_id' => $product->id,
+                    'user_id' => $user->id,
+                    'supplier_id' => $supplier->id,
+                    'quantity_received' => $receivedQty,
+                    'unit_of_measure' => $sample['receiving_unit'],
+                    'unit_conversion' => 1,
+                    'piece_delta' => $receivedQty,
+                    'stock_before' => 0,
+                    'stock_after' => $sample['current_stock'],
+                    'note' => $sample['note'] ?? 'Received',
+                ]);
+            }
+
+            $created++;
+        }
+
+        $label = $created === 1 ? 'product' : 'products';
+
+        return response()->json([
+            'message' => "{$created} sample {$label} added.",
+            'created' => $created,
+            'created_categories' => $createdCategories,
+            'created_suppliers' => $createdSuppliers,
+        ], 201);
+    }
+
+    /**
+     * Delete all products, gracefully preserving any linked to sales or stock history.
+     */
+    public function destroyAll(): JsonResponse
+    {
+        $user = $this->currentUser();
+        if (! $user) {
+            return response()->json(['message' => 'Authentication required.'], 401);
+        }
+
+        $products = Product::all();
+
+        if ($products->isEmpty()) {
+            return response()->json(['message' => 'No products to delete.', 'deleted' => 0, 'deleted_listed' => 0]);
+        }
+
+        $deleted = 0;
+        $deletedListed = 0;
+        $skipped = 0;
+
+        foreach ($products as $product) {
+            $wasListed = (bool) $product->is_listed || (bool) $product->is_defect;
+            try {
+                $product->delete();
+                $deleted++;
+                if ($wasListed) {
+                    $deletedListed++;
+                }
+            } catch (\Illuminate\Database\QueryException) {
+                $skipped++;
+            }
+        }
+
+        if ($deleted === 0 && $skipped > 0) {
+            return response()->json([
+                'message' => "Could not delete {$skipped} product(s) because they have linked transaction or stock history.",
+            ], 422);
+        }
+
+        $msg = $skipped > 0
+            ? "Deleted {$deleted} product(s) ({$skipped} kept due to linked transaction or stock history)."
+            : "All products deleted ({$deleted}).";
+
+        return response()->json([
+            'message' => $msg,
+            'deleted' => $deleted,
+            'deleted_listed' => $deletedListed,
         ]);
     }
 }

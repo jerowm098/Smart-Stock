@@ -3,11 +3,13 @@
 use App\Http\Controllers\AccountController;
 use App\Http\Controllers\ActivityLogController;
 use App\Http\Controllers\BackupController;
+use App\Http\Controllers\CategoryController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\InventoryController;
 use App\Http\Controllers\PosCheckoutController;
 use App\Http\Controllers\ProductSuggestionController;
 use App\Http\Controllers\SupplierController;
+use App\Http\Controllers\SystemResetController;
 use App\Http\Controllers\TransactionSuggestionController;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\Auth\AuthController;
@@ -62,6 +64,12 @@ Route::get('/login', fn () => response()->json(['message' => 'Unauthenticated.']
 Route::post('/api/auth/login', [AuthController::class, 'apiLogin'])
     ->name('api.auth.login')
     ->middleware('throttle:login');
+Route::post('/api/auth/forgot-password', [AuthController::class, 'apiForgotPassword'])
+    ->name('api.auth.forgot-password')
+    ->middleware('throttle:login');
+Route::post('/api/auth/reset-password', [AuthController::class, 'apiResetPassword'])
+    ->name('api.auth.reset-password')
+    ->middleware('throttle:login');
 Route::post('/api/auth/logout', [AuthController::class, 'apiLogout'])->name('api.auth.logout')->middleware('auth');
 
 // SPA bootstrap: returns the signed-in user (or null) and sets the
@@ -97,6 +105,11 @@ Route::middleware('auth')->group(function () {
     Route::post('/api/inventory/suggest', [ProductSuggestionController::class, 'suggest'])
         ->name('inventory.suggest')
         ->middleware(EnsureUserIsAdmin::class);
+    Route::get('/api/inventory/placeholder-sample', [ProductSuggestionController::class, 'placeholderSample'])
+        ->name('inventory.placeholderSample')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/inventory/seed', [InventoryController::class, 'seed'])->name('inventory.seed')->middleware(EnsureUserIsAdmin::class);
+    Route::delete('/api/inventory', [InventoryController::class, 'destroyAll'])->name('inventory.destroyAll')->middleware(EnsureUserIsAdmin::class);
     Route::delete('/api/inventory/{product}', [InventoryController::class, 'destroy'])->name('inventory.destroy')->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/inventory/adjust', [InventoryController::class, 'adjustStock'])
         ->name('inventory.adjust')
@@ -106,6 +119,10 @@ Route::middleware('auth')->group(function () {
     // Admin-only: it surfaces staff activity + inventory movements.
     Route::get('/api/activity/recent', [ActivityLogController::class, 'recent'])
         ->name('activity.recent')
+        ->middleware(EnsureUserIsAdmin::class);
+    // SS-24 / SS-107: centralized Audit Logs table with date-range & module filters
+    Route::get('/api/activity/logs', [ActivityLogController::class, 'logs'])
+        ->name('activity.logs')
         ->middleware(EnsureUserIsAdmin::class);
     // Destructive: clears a page-scoped slice of the feed (?actions=...).
     Route::delete('/api/activity/recent', [ActivityLogController::class, 'clear'])
@@ -122,6 +139,14 @@ Route::middleware('auth')->group(function () {
         ->name('pos.checkout')
         ->middleware(EnsureUserIsCashier::class);
 
+    // Xendit GCash Sandbox QR checkout endpoints
+    Route::post('/api/pos/gcash/initiate', [PosCheckoutController::class, 'initiateGcash'])
+        ->name('pos.gcash.initiate')
+        ->middleware(EnsureUserIsCashier::class);
+    Route::get('/api/pos/gcash/{invoiceId}/status', [PosCheckoutController::class, 'gcashStatus'])
+        ->name('pos.gcash.status')
+        ->middleware(EnsureUserIsCashier::class);
+
     // Cashier-safe product catalog for the POS screen.
     // BRD (POS): Staff may "browse or search for available hardware items".
     // This intentionally exposes only the fields a cashier needs (no cost data,
@@ -130,14 +155,54 @@ Route::middleware('auth')->group(function () {
         ->name('pos.products')
         ->middleware(EnsureUserIsCashier::class);
 
+    // Cashier-scoped Activity, Transactions & Audit Logs (own cashier activity only;
+    // Admin endpoints remain strictly Admin-only).
+    Route::get('/api/cashier/activity/recent', [ActivityLogController::class, 'cashierRecent'])
+        ->name('cashier.activity.recent')
+        ->middleware(EnsureUserIsCashier::class);
+    Route::get('/api/cashier/activity/logs', [ActivityLogController::class, 'cashierLogs'])
+        ->name('cashier.activity.logs')
+        ->middleware(EnsureUserIsCashier::class);
+    Route::get('/api/cashier/transactions', [DashboardController::class, 'cashierTransactionHistory'])
+        ->name('cashier.transactions')
+        ->middleware(EnsureUserIsCashier::class);
+    Route::get('/api/cashier/transactions/export', [DashboardController::class, 'cashierExportTransactions'])
+        ->name('cashier.transactions.export')
+        ->middleware(EnsureUserIsCashier::class);
+
     // Self-service account settings for the signed-in user (Admin or Cashier).
     // The header account menu edits the "Currently Using" account from here;
     // /api/users remains the Admin-only surface for every OTHER account.
     Route::put('/api/account', [AccountController::class, 'update'])->name('account.update');
+    Route::get('/api/account/default-cashier', [AccountController::class, 'defaultCashier'])
+        ->name('account.defaultCashier')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::put('/api/account/default-cashier', [AccountController::class, 'updateDefaultCashier'])
+        ->name('account.defaultCashier.update')
+        ->middleware(EnsureUserIsAdmin::class);
+
+    // Overall system data reset (Admin only, password-confirmed).
+    Route::post('/api/system/clear-all', [SystemResetController::class, 'clearAll'])
+        ->name('system.clearAll')
+        ->middleware(EnsureUserIsAdmin::class);
+
+    // Dev Mode unlock (Admin only, password-confirmed).
+    Route::post('/api/system/restore-backup', [SystemResetController::class, 'restoreBackup'])
+        ->name('system.restoreBackup')
+        ->middleware(EnsureUserIsAdmin::class);
+
+    Route::post('/api/system/dev-mode/verify', [SystemResetController::class, 'verifyDevMode'])
+        ->name('system.devMode.verify')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/system/seed-all', [SystemResetController::class, 'seedAll'])
+        ->name('system.seedAll')
+        ->middleware(EnsureUserIsAdmin::class);
 
     // User management API (Admin only) — BRD (Account Management)
     Route::get('/api/users', [UserController::class, 'list'])->name('users.index')->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/users', [UserController::class, 'store'])->name('users.store')->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/users/seed', [UserController::class, 'seed'])->name('users.seed')->middleware(EnsureUserIsAdmin::class);
+    Route::delete('/api/users', [UserController::class, 'destroyAll'])->name('users.destroyAll')->middleware(EnsureUserIsAdmin::class);
     Route::put('/api/users/{user}', [UserController::class, 'update'])->name('users.update')->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/users/{user}/deactivate', [UserController::class, 'deactivate'])->name('users.deactivate')->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/users/{user}/activate', [UserController::class, 'activate'])->name('users.activate')->middleware(EnsureUserIsAdmin::class);
@@ -150,6 +215,12 @@ Route::middleware('auth')->group(function () {
     // without a valid Admin session token shall result in a 403 Forbidden."
     Route::get('/api/dashboard/order-suggestions', [TransactionSuggestionController::class, 'index'])
         ->name('dashboard.orderSuggestions')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/dashboard/order-suggestions/seed', [TransactionSuggestionController::class, 'seed'])
+        ->name('dashboard.orderSuggestions.seed')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::delete('/api/dashboard/order-suggestions', [TransactionSuggestionController::class, 'destroyAll'])
+        ->name('dashboard.orderSuggestions.destroyAll')
         ->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/dashboard/order-suggestions/{id}/ordered', [TransactionSuggestionController::class, 'markOrdered'])
         ->name('dashboard.orderSuggestions.ordered')
@@ -168,8 +239,37 @@ Route::middleware('auth')->group(function () {
     Route::post('/api/suppliers', [SupplierController::class, 'store'])
         ->name('suppliers.store')
         ->middleware(EnsureUserIsAdmin::class);
+    Route::put('/api/suppliers/{id}', [SupplierController::class, 'update'])
+        ->name('suppliers.update')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/suppliers/seed', [SupplierController::class, 'seed'])
+        ->name('suppliers.seed')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::delete('/api/suppliers', [SupplierController::class, 'destroyAll'])
+        ->name('suppliers.destroyAll')
+        ->middleware(EnsureUserIsAdmin::class);
     Route::delete('/api/suppliers/{id}', [SupplierController::class, 'destroy'])
         ->name('suppliers.destroy')
+        ->middleware(EnsureUserIsAdmin::class);
+
+    // Hardware Categories CRUD API (SS-123 / SS-140)
+    Route::get('/api/categories', [CategoryController::class, 'index'])
+        ->name('categories.index')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/categories', [CategoryController::class, 'store'])
+        ->name('categories.store')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/categories/seed', [CategoryController::class, 'seed'])
+        ->name('categories.seed')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::delete('/api/categories', [CategoryController::class, 'destroyAll'])
+        ->name('categories.destroyAll')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::put('/api/categories/{id}', [CategoryController::class, 'update'])
+        ->name('categories.update')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::delete('/api/categories/{id}', [CategoryController::class, 'destroy'])
+        ->name('categories.destroy')
         ->middleware(EnsureUserIsAdmin::class);
 
     // Dashboard API endpoints (admin overview)
@@ -180,6 +280,16 @@ Route::middleware('auth')->group(function () {
     // SS-24: paginated transaction history with staff name (Admin only)
     Route::get('/api/dashboard/transactions', [DashboardController::class, 'transactionHistory'])
         ->name('dashboard.transactions')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/dashboard/transactions/seed', [DashboardController::class, 'seedTransactions'])
+        ->name('dashboard.transactions.seed')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::delete('/api/dashboard/transactions', [DashboardController::class, 'destroyAllTransactions'])
+        ->name('dashboard.transactions.destroyAll')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/dashboard/transactions/{sale}/refund', [DashboardController::class, 'refundTransaction'])
+        ->whereNumber('sale')
+        ->name('dashboard.transactions.refund')
         ->middleware(EnsureUserIsAdmin::class);
     // SS-25 / SS-34: downloadable transaction summary CSV (Admin only)
     Route::get('/api/dashboard/transactions/export', [DashboardController::class, 'exportTransactions'])

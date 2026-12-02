@@ -1,11 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import Modal from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import InfoTip from '../../components/InfoTip.jsx';
 import Tooltip from '../../components/Tooltip.jsx';
 import { FieldError, Toast } from '../../components/Feedback.jsx';
+import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
+import { useDevMode } from '../../lib/devMode.js';
 import { del, get, post, put, validationMessages } from '../../lib/api.js';
-import { formatPeso } from '../../lib/format.js';
+import { formatPeso, timeAgo } from '../../lib/format.js';
+import { clearConnectedNav, notifyConnectedNav } from '../../lib/navBadges.js';
+import { clearPriceHint, getPriceHint, prefetchPriceHint } from '../../lib/priceHints.js';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import * as XLSX from 'xlsx';
 
 const EMPTY_PRODUCT = {
     name: '',
@@ -106,23 +116,23 @@ function activityChanges(item) {
             if (meta.stock != null) lines.push(`Starting stock ${meta.stock}`);
             break;
         case 'product_deactivated':
-            lines.push('Status Active → Deactivated');
+            lines.push('Status Active to Deactivated');
             lines.push('Hidden from Product List and POS catalog');
             break;
         case 'product_reactivated':
-            lines.push('Status Deactivated → Active');
+            lines.push('Status Deactivated to Active');
             lines.push('Back in Product List and POS catalog');
             break;
         case 'stock_received':
             if (meta.stock_before != null && meta.stock_after != null) {
-                lines.push(`Stock ${meta.stock_before} → ${meta.stock_after}`);
+                lines.push(`Stock ${meta.stock_before} to ${meta.stock_after}`);
             }
             if (meta.quantity != null) lines.push(`Received ${meta.quantity} ${meta.unit ?? 'unit'}`);
             if (meta.piece_delta) lines.push(`Pieces ${meta.piece_delta > 0 ? '+' : ''}${meta.piece_delta}`);
             break;
         case 'stock_adjusted':
             if (meta.stock_before != null && meta.stock_after != null) {
-                lines.push(`Stock ${meta.stock_before} → ${meta.stock_after}`);
+                lines.push(`Stock ${meta.stock_before} to ${meta.stock_after}`);
             }
             if (meta.delta != null) lines.push(`Delta ${meta.delta > 0 ? '+' : ''}${meta.delta}`);
             if (meta.reason_label || meta.reason) lines.push(`Reason ${meta.reason_label ?? meta.reason}`);
@@ -206,39 +216,164 @@ function formatPriceInput(value) {
     return num.toFixed(2);
 }
 
+const PRODUCT_TABS = [
+    {
+        key: 'all',
+        label: 'Active Products',
+        title: 'Active Products',
+        description: 'Overview of all active registered products and their current stock levels.',
+        emptyTitle: 'No active products yet',
+        emptySub: 'Receive stock in Stock Inventory to populate this list.',
+    },
+    {
+        key: 'in',
+        label: 'In Stock',
+        title: 'In Stock Products',
+        description: 'Active products currently above their reorder threshold.',
+        emptyTitle: 'No in-stock products',
+        emptySub: 'Active products with stock above their reorder threshold will appear here.',
+    },
+    {
+        key: 'low',
+        label: 'Low Stock',
+        title: 'Low Stock Products',
+        description: 'Active products at or below their reorder threshold.',
+        emptyTitle: 'No low-stock products',
+        emptySub: 'Products that drop to or below their reorder threshold will appear here.',
+    },
+    {
+        key: 'out',
+        label: 'Out of Stock',
+        title: 'Out of Stock Products',
+        description: 'Active products with zero stock on hand.',
+        emptyTitle: 'No out-of-stock products',
+        emptySub: 'Active products that reach zero stock will appear here.',
+    },
+    {
+        key: 'deactivated',
+        label: 'Deactivated',
+        title: 'Deactivated Products',
+        description: 'Products manually deactivated from the active catalogue.',
+        emptyTitle: 'No deactivated products',
+        emptySub: 'Deactivated products will appear here and can be reactivated anytime.',
+    },
+    {
+        key: 'inactive_supplier',
+        label: 'Inactive Supplier',
+        title: 'Inactive Supplier Products',
+        description: 'Products deactivated because their linked supplier was removed.',
+        emptyTitle: 'No inactive-supplier products',
+        emptySub: 'Products whose supplier was removed will appear here.',
+    },
+    {
+        key: 'defect',
+        label: 'Defect Items',
+        title: 'Defect Items',
+        description: 'Damaged items deducted via stock adjustments, marked as discontinued.',
+        emptyTitle: 'No defect items yet',
+        emptySub: 'Damaged items deducted via stock adjustments will appear here.',
+    },
+    {
+        key: 'no_price',
+        label: 'No Price',
+        title: 'Unpriced Products',
+        description: 'Products without a selling price set yet (₱0.00).',
+        emptyTitle: 'No unpriced products',
+        emptySub: 'Products waiting for a selling price will appear here.',
+    },
+    {
+        key: 'all_products',
+        label: 'All',
+        title: 'All Products',
+        description: 'Overview of all products across every status.',
+        emptyTitle: 'No products yet',
+        emptySub: 'Receive stock in Stock Inventory to populate this list.',
+    },
+];
+
 function stockState(product) {
+    if (product.is_defect) {
+        return { label: 'Discontinued', className: 'pill-danger', key: 'deactivated' };
+    }
+
+    if (product.is_active === false || product.is_active === 0) {
+        if (product.last_supplier_active === false) {
+            return { label: 'Inactive supplier', className: 'pill-danger', key: 'deactivated' };
+        }
+        return { label: 'Deactivated', className: 'pill-danger', key: 'deactivated' };
+    }
+
     if (Number(product.current_stock) <= 0) {
-        return { label: 'Out of stock', className: 'pill-danger' };
+        return { label: 'Out of stock', className: 'pill-danger', key: 'out' };
     }
 
     if (Number(product.current_stock) <= Number(product.reorder_threshold)) {
-        return { label: 'Low stock', className: 'pill-warn' };
+        return { label: 'Low stock', className: 'pill-warn', key: 'low' };
     }
 
-    return { label: 'In stock', className: 'pill-ok' };
+    return { label: 'In stock', className: 'pill-ok', key: 'in' };
 }
 
 export default function Products() {
     const [products, setProducts] = useState([]);
+    const [suppliers, setSuppliers] = useState([]);
+    const [categoriesList, setCategoriesList] = useState([]);
     const [defectCount, setDefectCount] = useState(null);
     const [activity, setActivity] = useState([]);
     // The activity row whose detail popup is currently open (null = closed).
     const [activityDetail, setActivityDetail] = useState(null);
-    // Recent Activity pagination (3 rows per page).
+    // Recent Activity & Product Queue pagination (3 rows per page).
     const [activityPage, setActivityPage] = useState(1);
+    const [queuePage, setQueuePage] = useState(1);
+    const [editFromQueue, setEditFromQueue] = useState(false);
+    const QUEUE_PER_PAGE = 3;
     const [clearConfirm, setClearConfirm] = useState(false);
     const [clearing, setClearing] = useState(false);
     const [clearError, setClearError] = useState(null);
     const [activityOptionsOpen, setActivityOptionsOpen] = useState(false);
     const activityOptionsRef = useRef(null);
+    const [productsOptionsOpen, setProductsOptionsOpen] = useState(false);
+    const productsOptionsRef = useRef(null);
+    const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
+    const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
+    const [deletingAll, setDeletingAll] = useState(false);
+    const [deleteAllError, setDeleteAllError] = useState(null);
+    const [emptyNotice, setEmptyNotice] = useState(null);
+    const [viewingProduct, setViewingProduct] = useState(null);
     const ACTIVITY_PER_PAGE = 3;
     const [loading, setLoading] = useState(true);
+    usePageLoadbar(loading);
     const [error, setError] = useState(null);
     const [message, setMessage] = useState(null);
     const [search, setSearch] = useState('');
     const [categoryFilter, setCategoryFilter] = useState('');
     const [statusFilter, setStatusFilter] = useState('');
     const [activeFilter, setActiveFilter] = useState('');
+    const [productTab, setProductTab] = useState('all');
+    const [activeStat, setActiveStat] = useState(null);
+    const statGridRef = useRef(null);
+    const productTableRef = useRef(null);
+
+    // Export Products modal state (mirrors Run Backup Now modal)
+    const [exportModalOpen, setExportModalOpen] = useState(false);
+    const [exportFormat, setExportFormat] = useState('');
+    const [exportScope, setExportScope] = useState('');
+    const [exportRange, setExportRange] = useState('');
+    const [exportFrom, setExportFrom] = useState('');
+    const [exportTo, setExportTo] = useState('');
+    const [exportModalError, setExportModalError] = useState(null);
+
+    // Focused Set Price modal state
+    const devMode = useDevMode();
+    const [priceProduct, setPriceProduct] = useState(null);
+    const [priceValue, setPriceValue] = useState('');
+    const [priceHint, setPriceHint] = useState('');
+    const [priceHintLoading, setPriceHintLoading] = useState(false);
+    const [priceSaving, setPriceSaving] = useState(false);
+    const [priceError, setPriceError] = useState(null);
+    const priceSuggestReqRef = useRef(0);
     const [sortBy, setSortBy] = useState(null);
     const [sortDir, setSortDir] = useState(null);
     const [page, setPage] = useState(1);
@@ -284,7 +419,7 @@ export default function Products() {
     const [editError, setEditError] = useState(null);
 
     const [adjustProduct, setAdjustProduct] = useState(null);
-    const [adjustForm, setAdjustForm] = useState({ delta: '', reason: 'correction', reason_note: '' });
+    const [adjustForm, setAdjustForm] = useState({ delta: '', reason: 'damaged', reason_note: '' });
     const [adjustSaving, setAdjustSaving] = useState(false);
     const [adjustError, setAdjustError] = useState(null);
 
@@ -310,17 +445,19 @@ export default function Products() {
         // times before surfacing the error, so a transient hiccup never flashes.
         const fetchProducts = async (attempt = 0) => {
             try {
-                const [rows, defects, feed] = await Promise.all([
+                const [rows, defects, feed, supplierRows, categoryRes] = await Promise.all([
                     get('/api/inventory/products'),
                     get('/api/inventory/defects').catch(() => null),
                     // Products page feed is scoped to product actions only —
                     // stock receipts live on Stock Inventory, sales on Transactions.
                     get('/api/activity/recent', {
                         limit: 12,
-                        actions: 'product_created,product_updated,product_deactivated,product_reactivated,stock_adjusted',
+                        actions: 'product_created,product_updated',
                     }).catch(() => null),
+                    get('/api/suppliers/active').catch(() => []),
+                    get('/api/categories').catch(() => null),
                 ]);
-                return { rows, defects, feed };
+                return { rows, defects, feed, supplierRows, categoryRes };
             } catch (err) {
                 const retryable = !err.status || err.status >= 500;
                 if (retryable && attempt < 2) {
@@ -332,8 +469,11 @@ export default function Products() {
         };
 
         try {
-            const { rows, defects, feed } = await fetchProducts();
+            const { rows, defects, feed, supplierRows, categoryRes } = await fetchProducts();
             setProducts(Array.isArray(rows) ? rows : []);
+            setSuppliers(Array.isArray(supplierRows) ? supplierRows : []);
+            const rawCats = categoryRes?.categories ?? categoryRes;
+            setCategoriesList(Array.isArray(rawCats) ? rawCats : []);
             if (defects && typeof defects.defect_count === 'number') {
                 setDefectCount(defects.defect_count);
             }
@@ -355,7 +495,7 @@ export default function Products() {
     // Options dropdown (kebab) on the Recent Activity card header: closes on
     // outside click and Escape, same behaviour as the topbar menus.
     useEffect(() => {
-        if (!activityOptionsOpen) {
+        if (!activityOptionsOpen && !productsOptionsOpen) {
             return;
         }
 
@@ -363,11 +503,15 @@ export default function Products() {
             if (activityOptionsRef.current && !activityOptionsRef.current.contains(event.target)) {
                 setActivityOptionsOpen(false);
             }
+            if (productsOptionsRef.current && !productsOptionsRef.current.contains(event.target)) {
+                setProductsOptionsOpen(false);
+            }
         };
 
         const onKey = (event) => {
             if (event.key === 'Escape') {
                 setActivityOptionsOpen(false);
+                setProductsOptionsOpen(false);
             }
         };
 
@@ -378,7 +522,7 @@ export default function Products() {
             document.removeEventListener('mousedown', onDown);
             document.removeEventListener('keydown', onKey);
         };
-    }, [activityOptionsOpen]);
+    }, [activityOptionsOpen, productsOptionsOpen]);
 
     // After each successful load, diff current stock against the previous
     // snapshot to surface a transient "+N" / "-N" badge on rows that changed.
@@ -416,20 +560,85 @@ export default function Products() {
         stockDeltaTimer.current = setTimeout(() => setStockDeltas({}), 2600);
     }, [products, loading]);
 
+    const queuedProducts = useMemo(
+        () => products.filter((product) => product.is_listed === false && !product.is_queue_dismissed),
+        [products],
+    );
+
+    const listedProducts = useMemo(
+        () => products.filter((product) => !product.is_defect),
+        [products],
+    );
+
+    const defectProducts = useMemo(
+        () => products.filter((product) => Boolean(product.is_defect)),
+        [products],
+    );
+
+    const activeTabMeta = PRODUCT_TABS.find((tab) => tab.key === productTab) ?? PRODUCT_TABS[0];
+
+    const tabProducts = useMemo(() => {
+        switch (productTab) {
+            case 'all_products':
+                return [...listedProducts, ...defectProducts];
+            case 'defect':
+                return defectProducts;
+            case 'in':
+                return listedProducts.filter((p) => stockState(p).key === 'in');
+            case 'low':
+                return listedProducts.filter((p) => stockState(p).key === 'low');
+            case 'out':
+                return listedProducts.filter((p) => stockState(p).key === 'out');
+            case 'deactivated':
+                return listedProducts.filter((p) => !p.is_active && p.last_supplier_active !== false);
+            case 'inactive_supplier':
+                return listedProducts.filter((p) => !p.is_active && p.last_supplier_active === false);
+            case 'no_price':
+                return listedProducts.filter((p) => Number(p.price ?? 0) <= 0);
+            case 'all':
+            default:
+                return listedProducts.filter((p) => Boolean(p.is_active));
+        }
+    }, [productTab, listedProducts, defectProducts]);
+
+    const queueLastPage = Math.max(1, Math.ceil(queuedProducts.length / QUEUE_PER_PAGE));
+    const queueSafePage = Math.min(queuePage, queueLastPage);
+    const pagedQueue = useMemo(
+        () => queuedProducts.slice((queueSafePage - 1) * QUEUE_PER_PAGE, queueSafePage * QUEUE_PER_PAGE),
+        [queuedProducts, queueSafePage],
+    );
+
+    useEffect(() => {
+        setQueuePage(1);
+    }, [queuedProducts.length]);
+
     const categories = useMemo(() => {
         const set = new Set();
-        products.forEach((product) => {
+        listedProducts.forEach((product) => {
             if (product.category) {
                 set.add(product.category);
             }
         });
         return Array.from(set).sort((a, b) => a.localeCompare(b));
-    }, [products]);
+    }, [listedProducts]);
+
+    const dropdownCategories = useMemo(() => {
+        const set = new Set();
+        categoriesList.forEach((cat) => {
+            if (cat?.name) set.add(cat.name);
+        });
+        listedProducts.forEach((product) => {
+            if (product?.category && product.category !== 'Uncategorized') {
+                set.add(product.category);
+            }
+        });
+        return Array.from(set).sort((a, b) => a.localeCompare(b));
+    }, [categoriesList, listedProducts]);
 
     const filtered = useMemo(() => {
         const needle = search.trim().toLowerCase();
 
-        return products.filter((product) => {
+        return tabProducts.filter((product) => {
             if (needle) {
                 const matches = [product.name, product.sku, product.category]
                     .filter(Boolean)
@@ -452,19 +661,25 @@ export default function Products() {
 
             if (statusFilter) {
                 const state = stockState(product);
-                const key = state.className === 'pill-danger'
-                    ? 'out'
-                    : state.className === 'pill-warn'
-                        ? 'low'
-                        : 'in';
-                if (key !== statusFilter) {
+                if (state.key !== statusFilter) {
                     return false;
                 }
             }
 
             return true;
         });
-    }, [products, search, categoryFilter, activeFilter, statusFilter]);
+    }, [tabProducts, search, categoryFilter, activeFilter, statusFilter]);
+
+    useEffect(() => {
+        if (!activeStat) return undefined;
+        const onMouseDown = (event) => {
+            if (!statGridRef.current?.contains(event.target)) {
+                setActiveStat(null);
+            }
+        };
+        document.addEventListener('mousedown', onMouseDown);
+        return () => document.removeEventListener('mousedown', onMouseDown);
+    }, [activeStat]);
 
     const hasActiveFilters = Boolean(search.trim() || categoryFilter || statusFilter || activeFilter);
 
@@ -484,6 +699,18 @@ export default function Products() {
         return [...filtered].sort((a, b) => {
             let av = a[sortBy];
             let bv = b[sortBy];
+
+            // Status comparison: Deactivated (0) -> Out of stock (1) -> Low stock (2) -> In stock (3)
+            if (sortBy === 'status') {
+                const rank = (p) => {
+                    const key = stockState(p).key;
+                    if (key === 'deactivated') return 0;
+                    if (key === 'out') return 1;
+                    if (key === 'low') return 2;
+                    return 3;
+                };
+                return (rank(a) - rank(b)) * dir;
+            }
 
             // Numeric comparison for stock, price, reorder_threshold
             if (sortBy === 'current_stock' || sortBy === 'price' || sortBy === 'reorder_threshold') {
@@ -596,7 +823,7 @@ export default function Products() {
     }, [activity.length]);
 
     const stats = useMemo(() => {
-        const active = products.filter((product) => product.is_active);
+        const active = listedProducts.filter((product) => product.is_active);
         const out = active.filter((product) => Number(product.current_stock) <= 0);
         const low = active.filter(
             (product) =>
@@ -605,7 +832,7 @@ export default function Products() {
         );
 
         return { total: active.length, low: low.length, out: out.length };
-    }, [products]);
+    }, [listedProducts]);
 
     // Fetch AI suggestions for the given name. These are shown ONLY as ghost
     // placeholder text — they are never committed to the form fields, so they
@@ -931,6 +1158,7 @@ export default function Products() {
             // flash-highlight its row.
             setHighlightId(response.product?.id ?? null);
             setAddOpen(false);
+            notifyConnectedNav('productAdded', 1);
             await refresh();
         } catch (err) {
             setFormError(err.message);
@@ -957,39 +1185,84 @@ export default function Products() {
         lastAutoSuggestedName.current = '';
     }
 
-    function openEdit(product) {
+    function openEdit(product, fromQueue = false) {
         setEditProduct(product);
+        setEditFromQueue(fromQueue);
+        const rawCategory = product.category ?? '';
         setEditForm({
-            name: product.name,
-            sku: product.sku,
-            category: product.category ?? '',
-            price: product.price,
+            name: product.name ?? '',
+            sku: product.sku ?? '',
+            category: fromQueue && rawCategory === 'Uncategorized' ? '' : rawCategory,
+            price: fromQueue && Number(product.price) <= 0 ? '' : product.price,
             current_stock: product.current_stock,
-            reorder_threshold: product.reorder_threshold,
+            reorder_threshold: fromQueue && Number(product.reorder_threshold) <= 0 ? '' : product.reorder_threshold,
             receiving_unit: product.receiving_unit ?? 'piece',
+            supplier_id: product.last_supplier_id && product.last_supplier_active !== false
+                ? String(product.last_supplier_id)
+                : '',
         });
         setEditError(null);
     }
 
     async function handleEdit(event) {
         event.preventDefault();
+
+        if (editFromQueue) {
+            const nameVal = String(editForm.name ?? '').trim();
+            const skuVal = String(editForm.sku ?? '').trim();
+            const categoryVal = String(editForm.category ?? '').trim();
+            const unitVal = String(editForm.receiving_unit ?? '').trim();
+            const priceVal = Number(editForm.price);
+            const stockVal = editForm.current_stock === '' ? NaN : Number(editForm.current_stock);
+            const reorderVal = editForm.reorder_threshold === '' ? NaN : Number(editForm.reorder_threshold);
+
+            if (!nameVal || !skuVal || !categoryVal || !unitVal) {
+                setEditError('Please fill in all required fields before adding this product to the Product List.');
+                return;
+            }
+            if (!Number.isFinite(priceVal) || priceVal <= 0) {
+                setEditError('Please enter a valid selling price greater than ₱0.00.');
+                return;
+            }
+            if (!Number.isFinite(stockVal) || stockVal < 0) {
+                setEditError('Please enter a valid current stock count.');
+                return;
+            }
+            if (!Number.isFinite(reorderVal) || reorderVal < 0) {
+                setEditError('Please enter a valid reorder threshold.');
+                return;
+            }
+        }
+
         setEditSaving(true);
         setEditError(null);
 
         try {
-            const response = await put('/api/inventory/update', {
+            const payload = {
                 id: editProduct.id,
-                name: editForm.name,
-                sku: editForm.sku,
-                category: editForm.category || null,
+                name: String(editForm.name ?? '').trim(),
+                sku: String(editForm.sku ?? '').trim(),
+                category: String(editForm.category ?? '').trim() || null,
                 price: Number(editForm.price),
                 current_stock: Number(editForm.current_stock),
                 reorder_threshold: Number(editForm.reorder_threshold),
                 receiving_unit: editForm.receiving_unit || 'piece',
-            });
+                supplier_id: editForm.supplier_id ? Number(editForm.supplier_id) : null,
+            };
+            if (editFromQueue) {
+                payload.is_listed = true;
+            }
+
+            const response = await put('/api/inventory/update', payload);
 
             setMessage(response.message);
+            const listedId = editFromQueue ? (response.product?.id ?? editProduct.id) : null;
             setEditProduct(null);
+            setEditFromQueue(false);
+            if (listedId) {
+                setHighlightId(listedId);
+                notifyConnectedNav('productListed', 1);
+            }
             await refresh();
         } catch (err) {
             setEditError(validationMessages(err)[0] ?? err.message);
@@ -997,6 +1270,45 @@ export default function Products() {
             setEditSaving(false);
         }
     }
+
+    async function handleDiscontinueQueue() {
+        if (!editProduct || editSaving) return;
+        setEditSaving(true);
+        setEditError(null);
+
+        try {
+            const response = await del(`/api/inventory/${editProduct.id}?discontinue_queue=1`);
+            setMessage(response?.message ?? 'Product marked as discontinued and removed from queue.');
+            setEditProduct(null);
+            setEditFromQueue(false);
+            await refresh();
+        } catch (err) {
+            setEditError(validationMessages(err)[0] ?? err.message ?? 'Could not discontinue product.');
+        } finally {
+            setEditSaving(false);
+        }
+    }
+
+    const getQueueBlockReason = useCallback((product) => {
+        if (!product) return null;
+        if (product.last_supplier_active === false) return 'Inactive supplier';
+        if (product.is_active === false || product.is_active === 0) return 'Deactivated';
+        const cat = String(product.category ?? '').trim();
+        if (
+            cat &&
+            cat.toLowerCase() !== 'uncategorized' &&
+            categoriesList.length > 0 &&
+            !categoriesList.some((c) => String(c?.name ?? '').trim().toLowerCase() === cat.toLowerCase())
+        ) {
+            return 'Removed category';
+        }
+        return null;
+    }, [categoriesList]);
+
+    const queueBlockReason = useMemo(
+        () => (editFromQueue ? getQueueBlockReason(editProduct) : null),
+        [editFromQueue, editProduct, getQueueBlockReason],
+    );
 
     function toggleSort(field) {
         if (sortBy === field) {
@@ -1026,8 +1338,14 @@ export default function Products() {
             });
 
             setMessage(
-                `${response.message}: ${response.adjustment.stock_before} → ${response.adjustment.stock_after}.`,
+                `${response.message}: ${response.adjustment.stock_before} to ${response.adjustment.stock_after}.`,
             );
+            const adjustedDelta = Number(response.adjustment?.delta ?? adjustForm.delta);
+            if (adjustedDelta < 0) {
+                notifyConnectedNav('productDeactivated', adjustedDelta);
+            } else if (adjustedDelta > 0) {
+                notifyConnectedNav('productReactivated', adjustedDelta);
+            }
             setAdjustProduct(null);
             await refresh();
         } catch (err) {
@@ -1051,6 +1369,7 @@ export default function Products() {
             const response = await del(`/api/inventory/${product.id}`);
             setMessage(response.message);
             setDeactivateProduct(null);
+            notifyConnectedNav('productDeactivated', -1);
             await refresh();
         } catch (err) {
             setDeactivateError(err.message);
@@ -1065,11 +1384,12 @@ export default function Products() {
 
         try {
             const response = await del(
-                '/api/activity/recent?actions=product_created,product_updated,product_deactivated,product_reactivated,stock_adjusted',
+                '/api/activity/recent?actions=product_created,product_updated',
             );
 
             setClearConfirm(false);
             setActivity([]);
+            clearConnectedNav('productAdded');
             setActivityPage(1);
             setMessage(response?.message ?? 'Activity list cleared.');
             await refresh();
@@ -1078,6 +1398,307 @@ export default function Products() {
         } finally {
             setClearing(false);
         }
+    }
+
+    async function handleSeedProducts(indices) {
+        if (seeding) return;
+        setSeeding(true);
+        setSeedError(null);
+
+        try {
+            const response = await post('/api/inventory/seed', { indices });
+            setSeedModalOpen(false);
+            setMessage(response?.message ?? 'Sample products added.');
+            notifyConnectedNav('productAdded', response?.created ?? indices.length);
+            if (Number(response?.created_categories) > 0) {
+                notifyConnectedNav('categoriesSynced', Number(response.created_categories));
+            }
+            if (Number(response?.created_suppliers) > 0) {
+                notifyConnectedNav('suppliersSynced', Number(response.created_suppliers));
+            }
+            await refresh();
+        } catch (err) {
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample products.');
+        } finally {
+            setSeeding(false);
+        }
+    }
+
+    async function handleDeleteAllConfirm() {
+        if (deletingAll) return;
+        setDeletingAll(true);
+        setDeleteAllError(null);
+
+        try {
+            const response = await del('/api/inventory');
+            setDeleteAllConfirm(false);
+            const deleted = Number(response?.deleted) || 0;
+            clearConnectedNav('productAdded');
+            if (deleted > 0) {
+                notifyConnectedNav('productAdded', -deleted, '/products');
+            }
+            setMessage(response?.message ?? 'All products deleted.');
+            await refresh();
+        } catch (err) {
+            setDeleteAllError(validationMessages(err)[0] ?? err.message ?? 'Could not delete products.');
+        } finally {
+            setDeletingAll(false);
+        }
+    }
+
+    // SS-25 / SS-110 / SS-111: Export Inventory Catalogue to PDF & Excel
+    function openPriceModal(product) {
+        setPriceProduct(product);
+        const current = Number(product.price ?? 0);
+        setPriceValue(current > 0 ? current.toFixed(2) : '');
+        setPriceError(null);
+
+        const cached = getPriceHint(product.id);
+        if (cached) {
+            setPriceHint(cached);
+            setPriceHintLoading(false);
+            return;
+        }
+
+        setPriceHint('');
+        const reqId = ++priceSuggestReqRef.current;
+        const unit = product.receiving_unit || 'piece';
+        if (product.name && product.name.trim().length >= 2) {
+            setPriceHintLoading(true);
+            prefetchPriceHint(product.id, product.name.trim(), unit)
+                .then((formatted) => {
+                    if (priceSuggestReqRef.current === reqId && formatted) {
+                        setPriceHint(formatted);
+                    }
+                })
+                .finally(() => {
+                    if (priceSuggestReqRef.current === reqId) {
+                        setPriceHintLoading(false);
+                    }
+                });
+        } else {
+            setPriceHintLoading(false);
+        }
+    }
+
+    async function handleSavePrice(event) {
+        event.preventDefault();
+        if (!priceProduct) return;
+
+        const rawInput = String(priceValue).trim();
+        const effectivePrice = rawInput !== '' ? rawInput : (devMode ? '0' : priceHint);
+        const numericPrice = Number(String(effectivePrice).replace(/[^0-9.]/g, ''));
+        if (!Number.isFinite(numericPrice) || (devMode ? numericPrice < 0 : numericPrice <= 0)) {
+            setPriceError(
+                devMode
+                    ? 'Please enter a valid price of ₱0.00 or higher.'
+                    : 'Please enter a valid price greater than ₱0.00.',
+            );
+            return;
+        }
+
+        setPriceSaving(true);
+        setPriceError(null);
+
+        try {
+            const response = await put('/api/inventory/update', {
+                id: priceProduct.id,
+                name: priceProduct.name,
+                sku: priceProduct.sku,
+                category: priceProduct.category || null,
+                price: numericPrice,
+                current_stock: Number(priceProduct.current_stock ?? 0),
+                reorder_threshold: Number(priceProduct.reorder_threshold ?? 0),
+                receiving_unit: priceProduct.receiving_unit || 'piece',
+                supplier_id: priceProduct.last_supplier_id && priceProduct.last_supplier_active !== false
+                    ? Number(priceProduct.last_supplier_id)
+                    : null,
+            });
+
+            const wasUnpriced = Number(priceProduct.price ?? 0) <= 0;
+            clearPriceHint(priceProduct.id);
+            setMessage(response?.message ? `Price updated for ${priceProduct.name} (${formatPeso(numericPrice)}).` : 'Price updated successfully.');
+            setPriceProduct(null);
+            if (wasUnpriced) {
+                notifyConnectedNav('productPriced', 1);
+            }
+            await refresh();
+        } catch (err) {
+            setPriceError(validationMessages(err)[0] ?? err.message ?? 'Could not update price.');
+        } finally {
+            setPriceSaving(false);
+        }
+    }
+
+    function openExportModal() {
+        setExportFormat('');
+        setExportScope('');
+        setExportRange('');
+        setExportFrom('');
+        setExportTo('');
+        setExportModalError(null);
+        setExportModalOpen(true);
+    }
+
+    function filterProductsByScope(scope) {
+        switch (scope) {
+            case 'all_products':
+                return [...listedProducts, ...defectProducts];
+            case 'defect':
+                return defectProducts;
+            case 'in':
+                return listedProducts.filter((p) => stockState(p).key === 'in');
+            case 'low':
+                return listedProducts.filter((p) => stockState(p).key === 'low');
+            case 'out':
+                return listedProducts.filter((p) => stockState(p).key === 'out');
+            case 'deactivated':
+                return listedProducts.filter((p) => !p.is_active && p.last_supplier_active !== false);
+            case 'inactive_supplier':
+                return listedProducts.filter((p) => !p.is_active && p.last_supplier_active === false);
+            case 'no_price':
+                return listedProducts.filter((p) => Number(p.price ?? 0) <= 0);
+            case 'all':
+            default:
+                return listedProducts.filter((p) => Boolean(p.is_active));
+        }
+    }
+
+    function filterProductsByDateRange(items, range, fromDate, toDate) {
+        if (range === 'all') {
+            return items;
+        }
+
+        const now = Date.now();
+        let minMs = null;
+        let maxMs = null;
+
+        if (range === '1d') {
+            minMs = now - 24 * 60 * 60 * 1000;
+        } else if (range === '1w') {
+            minMs = now - 7 * 24 * 60 * 60 * 1000;
+        } else if (range === '1m') {
+            minMs = now - 30 * 24 * 60 * 60 * 1000;
+        } else if (range === 'custom') {
+            minMs = new Date(`${fromDate}T00:00:00`).getTime();
+            maxMs = new Date(`${toDate}T23:59:59.999`).getTime();
+        }
+
+        return items.filter((item) => {
+            const rawDate = item.updated_at || item.created_at;
+            if (!rawDate) return false;
+            const ts = new Date(rawDate).getTime();
+            if (!Number.isFinite(ts)) return false;
+            if (minMs != null && ts < minMs) return false;
+            if (maxMs != null && ts > maxMs) return false;
+            return true;
+        });
+    }
+
+    function exportProductsToPdf(items, scopeLabel) {
+        const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+        const generatedAt = new Date().toLocaleString();
+
+        doc.setFontSize(16);
+        doc.text(`Smart-Stock — Inventory Catalogue Report (${scopeLabel})`, 40, 42);
+        doc.setFontSize(9.5);
+        doc.setTextColor(100);
+        doc.text(`Generated: ${generatedAt}  |  Total items: ${items.length}`, 40, 58);
+
+        autoTable(doc, {
+            startY: 72,
+            head: [['SKU', 'Product', 'Category', 'Unit', 'Price (PHP)', 'Stock', 'Reorder At', 'Status']],
+            body: items.map((p) => [
+                p.sku ?? '—',
+                p.name ?? '—',
+                p.category || '—',
+                p.receiving_unit || 'piece',
+                Number(p.price ?? 0).toFixed(2),
+                String(p.current_stock ?? 0),
+                String(p.reorder_threshold ?? 0),
+                stockState(p).label,
+            ]),
+            styles: { fontSize: 9, cellPadding: 6 },
+            headStyles: { fillColor: [37, 99, 235] },
+        });
+
+        const stamp = new Date().toISOString().slice(0, 10);
+        doc.save(`smart-stock-products-${stamp}.pdf`);
+        setMessage(`Exported ${items.length} product(s) to PDF.`);
+    }
+
+    function exportProductsToExcel(items, scopeLabel) {
+        const rows = items.map((p) => ({
+            SKU: p.sku ?? '',
+            Product: p.name ?? '',
+            Category: p.category || '',
+            Unit: p.receiving_unit || 'piece',
+            'Price (PHP)': Number(p.price ?? 0),
+            'Current Stock': Number(p.current_stock ?? 0),
+            'Reorder Threshold': Number(p.reorder_threshold ?? 0),
+            Status: stockState(p).label,
+            Active: p.is_active ? 'Active' : 'Inactive',
+        }));
+
+        const worksheet = XLSX.utils.json_to_sheet(rows);
+        worksheet['!cols'] = [
+            { wch: 16 }, { wch: 30 }, { wch: 20 }, { wch: 12 },
+            { wch: 14 }, { wch: 14 }, { wch: 18 }, { wch: 14 }, { wch: 10 },
+        ];
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, worksheet, scopeLabel.slice(0, 31) || 'Inventory');
+        const stamp = new Date().toISOString().slice(0, 10);
+        XLSX.writeFile(workbook, `smart-stock-products-${stamp}.xlsx`);
+        setMessage(`Exported ${items.length} product(s) to Excel.`);
+    }
+
+    function handleExportSubmit(event) {
+        event.preventDefault();
+        setExportModalError(null);
+
+        if (!exportFormat) {
+            setExportModalError('Please select a file format.');
+            return;
+        }
+        if (!exportScope) {
+            setExportModalError('Please select which products to export.');
+            return;
+        }
+        if (!exportRange) {
+            setExportModalError('Please select a data range.');
+            return;
+        }
+
+        if (exportRange === 'custom') {
+            if (!exportFrom || !exportTo) {
+                setExportModalError('Please select both From and To dates.');
+                return;
+            }
+            if (exportFrom > exportTo) {
+                setExportModalError('The "From" date cannot be later than the "To" date.');
+                return;
+            }
+        }
+
+        const scoped = filterProductsByScope(exportScope);
+        const rows = filterProductsByDateRange(scoped, exportRange, exportFrom, exportTo);
+
+        if (rows.length === 0) {
+            setExportModalError('No products match the selected tab and date range.');
+            return;
+        }
+
+        const scopeLabel = exportScope === 'all_products'
+            ? 'All Products'
+            : (PRODUCT_TABS.find((t) => t.key === exportScope)?.label ?? 'Products');
+
+        if (exportFormat === 'excel') {
+            exportProductsToExcel(rows, scopeLabel);
+        } else {
+            exportProductsToPdf(rows, scopeLabel);
+        }
+
+        setExportModalOpen(false);
     }
 
     async function handleReactivate(event) {
@@ -1095,6 +1716,7 @@ export default function Products() {
             const response = await del(`/api/inventory/${product.id}?reactivate=1`);
             setMessage(response.message);
             setReactivateProduct(null);
+            notifyConnectedNav('productReactivated', 1);
             await refresh();
         } catch (err) {
             setReactivateError(err.message);
@@ -1105,8 +1727,7 @@ export default function Products() {
 
     return (
         <div className="page">
-            <section className={`page-hero${loading ? ' is-loading' : ''}`}>
-                <div className="page-loadbar" aria-hidden="true" />
+            <section className="page-hero">
                 <header className="page-head">
                     <div>
                         <h2>Products</h2>
@@ -1133,17 +1754,6 @@ export default function Products() {
                         ))}
                     </div>
 
-                    {/* Add New Product panel */}
-                    <section className="card panel panel-add">
-                        <div className="panel-head">
-                            <div>
-                                <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
-                                <span className="skeleton skeleton-line skeleton-sm" />
-                            </div>
-                            <span className="skeleton" style={{ width: 118, height: 38, borderRadius: 8 }} />
-                        </div>
-                    </section>
-
                     {/* Search & Filter Options */}
                     <section className="card padded">
                         <div className="filter-head">
@@ -1168,6 +1778,15 @@ export default function Products() {
                         </div>
                     </section>
 
+                    {/* Inner tabs skeleton */}
+                    <section className="card padded tabs-card">
+                        <div className="mode-tabs" aria-hidden="true">
+                            {PRODUCT_TABS.map((tab) => (
+                                <span key={tab.key} className="skeleton" style={{ width: 92, height: 32, borderRadius: 8 }} />
+                            ))}
+                        </div>
+                    </section>
+
                     {/* Product List table + pagination */}
                     <section className="card padded">
                         <div className="filter-head">
@@ -1180,8 +1799,8 @@ export default function Products() {
                             <table className="table" aria-hidden="true">
                                 <thead>
                                     <tr>
-                                        {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
-                                            <th key={i} className={i === 4 || i === 5 || i === 7 ? 'text-right' : undefined}>
+                                        {[0, 1, 2, 3, 4, 5].map((i) => (
+                                            <th key={i} className={i === 2 || i === 4 || i === 5 ? 'text-right' : undefined}>
                                                 <span className="skeleton skeleton-line skeleton-sm" style={{ width: '70%' }} />
                                             </th>
                                         ))}
@@ -1190,9 +1809,9 @@ export default function Products() {
                                 <tbody>
                                     {[0, 1, 2, 3, 4, 5].map((r) => (
                                         <tr key={r}>
-                                            {[0, 1, 2, 3, 4, 5, 6, 7].map((c) => (
-                                                <td key={c} className={c === 4 || c === 5 || c === 7 ? 'text-right' : undefined}>
-                                                    <span className="skeleton skeleton-line" style={{ width: c === 7 ? '62%' : '85%' }} />
+                                            {[0, 1, 2, 3, 4, 5].map((c) => (
+                                                <td key={c} className={c === 2 || c === 4 || c === 5 ? 'text-right' : undefined}>
+                                                    <span className="skeleton skeleton-line" style={{ width: c === 5 ? '62%' : '85%' }} />
                                                 </td>
                                             ))}
                                         </tr>
@@ -1242,40 +1861,71 @@ export default function Products() {
 
             {!loading && !error && (
                 <div className="page-body">
-                    <div className="stat-grid">
-                        <article className="card stat">
-                            <span>Active products</span>
-                            <strong>{stats.total}</strong>
-                            <small className="stat-hint">Items currently in the catalogue.</small>
-                        </article>
-                        <article className="card stat">
+                    <div className="stat-grid" ref={statGridRef}>
+                        <button
+                            type="button"
+                            className={`card stat stat-clickable${activeStat === 'active' ? ' is-active' : ''}`}
+                            onClick={() => {
+                                setActiveStat('active');
+                                setProductTab('all_products');
+                                clearFilters();
+                                setPage(1);
+                                productTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }}
+                        >
+                            <span>Overall products</span>
+                            <strong>{listedProducts.length + defectProducts.length}</strong>
+                            <small className="stat-hint">All products across every status.</small>
+                        </button>
+                        <button
+                            type="button"
+                            className={`card stat stat-clickable${activeStat === 'low' ? ' is-active' : ''}`}
+                            onClick={() => {
+                                const next = productTab === 'low' ? 'all' : 'low';
+                                setActiveStat(next === 'low' ? 'low' : null);
+                                setProductTab(next);
+                                clearFilters();
+                                setPage(1);
+                                productTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }}
+                        >
                             <span>Low stock</span>
                             <strong className={stats.low > 0 ? 'text-warn' : ''}>{stats.low}</strong>
                             <small className="stat-hint">At or below reorder threshold.</small>
-                        </article>
-                        <article className="card stat">
+                        </button>
+                        <button
+                            type="button"
+                            className={`card stat stat-clickable${activeStat === 'out' ? ' is-active' : ''}`}
+                            onClick={() => {
+                                const next = productTab === 'out' ? 'all' : 'out';
+                                setActiveStat(next === 'out' ? 'out' : null);
+                                setProductTab(next);
+                                clearFilters();
+                                setPage(1);
+                                productTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }}
+                        >
                             <span>Out of stock</span>
                             <strong className={stats.out > 0 ? 'text-danger' : ''}>{stats.out}</strong>
                             <small className="stat-hint">Zero units on hand.</small>
-                        </article>
-                        <article className="card stat">
+                        </button>
+                        <button
+                            type="button"
+                            className={`card stat stat-clickable${activeStat === 'defect' ? ' is-active' : ''}`}
+                            onClick={() => {
+                                const next = productTab === 'defect' ? 'all' : 'defect';
+                                setActiveStat(next === 'defect' ? 'defect' : null);
+                                setProductTab(next);
+                                clearFilters();
+                                setPage(1);
+                                productTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }}
+                        >
                             <span>Defect Items</span>
-                            <strong className={defectCount > 0 ? 'text-danger' : ''}>{defectCount ?? 0}</strong>
+                            <strong className={defectProducts.length > 0 ? 'text-danger' : ''}>{defectProducts.length}</strong>
                             <small className="stat-hint">Damage recorded in stock adjustments.</small>
-                        </article>
+                        </button>
                     </div>
-
-                    <section className="card panel panel-add">
-                        <div className="panel-head">
-                            <div>
-                                <h3>Add New Product</h3>
-                                <p className="muted">Create a product catalogue entry.</p>
-                            </div>
-                            <button type="button" className="btn btn-primary" onClick={() => { resetAdd(); setAddOpen(true); }}>
-                                Add product
-                            </button>
-                        </div>
-                    </section>
 
                     <section className="card padded">
                         <div className="filter-head">
@@ -1319,6 +1969,7 @@ export default function Products() {
                                         <option value="in">In stock</option>
                                         <option value="low">Low stock</option>
                                         <option value="out">Out of stock</option>
+                                        <option value="deactivated">Deactivated</option>
                                     </select>
                                 </label>
                                 <label className="field">
@@ -1348,11 +1999,110 @@ export default function Products() {
                         </div>
                     </section>
 
-                    <section className="card padded">
+                    <section className="card padded tabs-card">
+                        <div className="mode-tabs" role="tablist">
+                            {PRODUCT_TABS.map((tab) => (
+                                <button
+                                    key={tab.key}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={productTab === tab.key}
+                                    className={`mode-tab${productTab === tab.key ? ' is-active' : ''}`}
+                                    onClick={() => {
+                                        setProductTab(tab.key);
+                                        setPage(1);
+                                    }}
+                                >
+                                    {tab.label}
+                                </button>
+                            ))}
+                        </div>
+                    </section>
+
+                    <section className="card padded" ref={productTableRef}>
                         <div className="filter-head">
                             <div>
-                                <h3>Product List</h3>
-                                <p className="muted">Overview of all registered products and their current stock levels.</p>
+                                <h3>{activeTabMeta.title}</h3>
+                                <p className="muted">{activeTabMeta.description}</p>
+                            </div>
+                            <div className="head-actions">
+                                <button
+                                    type="button"
+                                    className="btn btn-primary"
+                                    onClick={openExportModal}
+                                    disabled={products.length === 0}
+                                >
+                                    Export Products
+                                </button>
+                                <div className="activity-options" ref={productsOptionsRef}>
+                                <button
+                                    type="button"
+                                    className="icon-btn is-outlined"
+                                    onClick={() => setProductsOptionsOpen((open) => !open)}
+                                    aria-haspopup="menu"
+                                    aria-expanded={productsOptionsOpen}
+                                    aria-label="Product list options"
+                                >
+                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="none" aria-hidden="true">
+                                        <circle cx="12" cy="5" r="1.7" />
+                                        <circle cx="12" cy="12" r="1.7" />
+                                        <circle cx="12" cy="19" r="1.7" />
+                                    </svg>
+                                </button>
+                                {productsOptionsOpen && (
+                                    <div className="activity-options-panel" role="menu" aria-label="Product list options">
+                                        <DevOnly>
+                                        <button
+                                            type="button"
+                                            className="activity-options-item"
+                                            role="menuitem"
+                                            disabled={seeding || deletingAll}
+                                            onClick={() => {
+                                                setProductsOptionsOpen(false);
+                                                setSeedError(null);
+                                                setSeedModalOpen(true);
+                                            }}
+                                        >
+                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+                                                <path d="m3.3 7 8.7 5 8.7-5" />
+                                                <path d="M12 22V12" />
+                                            </svg>
+                                            <span>Add sample data</span>
+                                        </button>
+                                        </DevOnly>
+                                        <button
+                                            type="button"
+                                            className="activity-options-item activity-options-danger"
+                                            role="menuitem"
+                                            disabled={seeding || deletingAll}
+                                            onClick={() => {
+                                                setProductsOptionsOpen(false);
+
+                                                if (products.length === 0) {
+                                                    setEmptyNotice({
+                                                        title: 'No products to delete',
+                                                        description: 'The product list is already empty. Receive stock in Stock Inventory first.',
+                                                    });
+                                                    return;
+                                                }
+
+                                                setDeleteAllError(null);
+                                                setDeleteAllConfirm(true);
+                                            }}
+                                        >
+                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                <path d="M3 6h18" />
+                                                <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                                                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                                                <path d="M10 11v6" />
+                                                <path d="M14 11v6" />
+                                            </svg>
+                                            <span>Delete all products</span>
+                                        </button>
+                                    </div>
+                                )}
+                                </div>
                             </div>
                         </div>
                         <div className="table-shell">
@@ -1364,41 +2114,51 @@ export default function Products() {
                                             className="sort-header"
                                             onClick={() => toggleSort('name')}
                                         >
-                                            Product{sortBy === 'name' && sortDir === 'asc' ? ' ▲' : sortBy === 'name' ? ' ▼' : ''}
+                                            Product
+                                            <span className={`sort-indicator${sortBy === 'name' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'name' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th
                                             className="sort-header"
                                             onClick={() => toggleSort('sku')}
                                             title="Stock Keeping Unit"
                                         >
-                                            SKU{sortBy === 'sku' && sortDir === 'asc' ? ' ▲' : sortBy === 'sku' ? ' ▼' : ''}
+                                            SKU
+                                            <span className={`sort-indicator${sortBy === 'sku' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'sku' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                             <span className="th-sub">Stock Keeping Unit</span>
-                                        </th>
-                                        <th
-                                            className="sort-header"
-                                            onClick={() => toggleSort('category')}
-                                        >
-                                            Category{sortBy === 'category' && sortDir === 'asc' ? ' ▲' : sortBy === 'category' ? ' ▼' : ''}
-                                        </th>
-                                        <th
-                                            className="sort-header"
-                                            onClick={() => toggleSort('receiving_unit')}
-                                        >
-                                            Unit{sortBy === 'receiving_unit' && sortDir === 'asc' ? ' ▲' : sortBy === 'receiving_unit' ? ' ▼' : ''}
-                                        </th>
-                                        <th
-                                            className="sort-header text-right"
-                                            onClick={() => toggleSort('price')}
-                                        >
-                                            Price{sortBy === 'price' && sortDir === 'asc' ? ' ▲' : sortBy === 'price' ? ' ▼' : ''}
                                         </th>
                                         <th
                                             className="sort-header text-right"
                                             onClick={() => toggleSort('current_stock')}
                                         >
-                                            Current stock{sortBy === 'current_stock' && sortDir === 'asc' ? ' ▲' : sortBy === 'current_stock' ? ' ▼' : ''}
+                                            <span className="sort-header-inner">
+                                                <span>Current<br />stock</span>
+                                                <span className={`sort-indicator${sortBy === 'current_stock' ? ' is-active' : ''}`} aria-hidden="true">
+                                                    {sortBy === 'current_stock' && sortDir === 'desc' ? '▼' : '▲'}
+                                                </span>
+                                            </span>
                                         </th>
-                                        <th>Status</th>
+                                        <th
+                                            className="sort-header"
+                                            onClick={() => toggleSort('status')}
+                                        >
+                                            Status
+                                            <span className={`sort-indicator${sortBy === 'status' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'status' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
+                                        </th>
+                                        <th
+                                            className="sort-header text-right"
+                                            onClick={() => toggleSort('price')}
+                                        >
+                                            Price
+                                            <span className={`sort-indicator${sortBy === 'price' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'price' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
+                                        </th>
                                         <th className="text-right">Actions</th>
                                     </tr>
                                 </thead>
@@ -1407,7 +2167,12 @@ export default function Products() {
                                         const state = stockState(product);
 
                                         return (
-                                            <tr key={product.id} data-product-id={product.id} className={product.is_active ? undefined : 'row-inactive'}>
+                                            <tr
+                                                key={product.id}
+                                                data-product-id={product.id}
+                                                className={`row-clickable${product.is_active ? '' : ' row-inactive'}`}
+                                                onClick={() => setViewingProduct(product)}
+                                            >
                                                 <td>
                                                     <span className="stock-cell-value">
                                                         {highlight(product.name, search.trim())}
@@ -1419,9 +2184,6 @@ export default function Products() {
                                                     )}
                                                 </td>
                                                 <td className="mono">{product.sku}</td>
-                                                <td>{product.category || '—'}</td>
-                                                <td>{product.receiving_unit || 'piece'}</td>
-                                                <td className="text-right">{formatPeso(product.price)}</td>
                                                 <td className="text-right">
                                                     <span className="stock-cell-value">
                                                         {product.current_stock}
@@ -1431,69 +2193,26 @@ export default function Products() {
                                                             </span>
                                                         )}
                                                     </span>
-                                                    <span className="muted"> / reorder at {product.reorder_threshold}</span>
                                                 </td>
                                                 <td>
                                                     <span className={`pill ${state.className}`}>{state.label}</span>
                                                 </td>
-                                                <td className="text-right actions-cell">
+                                                <td className="text-right">{formatPeso(product.price)}</td>
+                                                <td
+                                                    className="text-right actions-cell"
+                                                    onClick={(e) => e.stopPropagation()}
+                                                >
                                                     <Tooltip
-                                                        label="Edit"
+                                                        label={product.is_defect ? 'Defect items cannot be priced' : (Number(product.price) > 0 ? 'Edit price' : 'Add price')}
                                                         className="btn btn-ghost btn-sm action-icon-btn"
-                                                        onClick={() => openEdit(product)}
+                                                        disabled={Boolean(product.is_defect)}
+                                                        onClick={() => openPriceModal(product)}
                                                     >
                                                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                            <path d="M12 20h9" />
-                                                            <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                                                            <path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z" />
+                                                            <path d="M7 7h.01" />
                                                         </svg>
                                                     </Tooltip>
-                                                    <Tooltip
-                                                        label="Adjust stock"
-                                                        className="btn btn-ghost btn-sm action-icon-btn"
-                                                        onClick={() => {
-                                                            setAdjustProduct(product);
-                                                            setAdjustForm({ delta: '', reason: 'correction', reason_note: '' });
-                                                            setAdjustError(null);
-                                                        }}
-                                                    >
-                                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                            <path d="M12 4A8 8 0 0 1 20 12" />
-                                                            <path d="M21.72 9.79 20 12 18.28 9.79" />
-                                                            <path d="M18.93 16A8 8 0 0 1 8 18.93" />
-                                                            <path d="M9.05 21.53 8 18.93 10.77 18.54" />
-                                                            <path d="M5.07 16A8 8 0 0 1 8 5.07" />
-                                                            <path d="M5.23 4.68 8 5.07 6.95 7.67" />
-                                                        </svg>
-                                                    </Tooltip>
-                                                    {product.is_active ? (
-                                                        <Tooltip
-                                                            label="Deactivate"
-                                                            className="btn btn-ghost btn-sm btn-danger-text action-toggle action-icon-btn"
-                                                            onClick={() => {
-                                                                setDeactivateProduct(product);
-                                                                setDeactivateError(null);
-                                                            }}
-                                                        >
-                                                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                                <circle cx="12" cy="12" r="9" />
-                                                                <path d="m5.6 5.6 12.8 12.8" />
-                                                            </svg>
-                                                        </Tooltip>
-                                                    ) : (
-                                                        <Tooltip
-                                                            label="Activate"
-                                                            className="btn btn-ghost btn-sm btn-success-text action-toggle action-icon-btn"
-                                                            onClick={() => {
-                                                                setReactivateProduct(product);
-                                                                setReactivateError(null);
-                                                            }}
-                                                        >
-                                                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                                <circle cx="12" cy="12" r="9" />
-                                                                <path d="m8.5 12 2.5 2.5 4.5-5" />
-                                                            </svg>
-                                                        </Tooltip>
-                                                    )}
                                                 </td>
                                             </tr>
                                         );
@@ -1502,7 +2221,7 @@ export default function Products() {
                             </table>
 
                             {filtered.length === 0 && (
-                                <div className="table-empty">
+                                <div className="table-empty table-empty-solid">
                                     <span className="table-empty-icon" aria-hidden="true">
                                         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                                             <circle cx="11" cy="11" r="8" />
@@ -1511,10 +2230,10 @@ export default function Products() {
                                         </svg>
                                     </span>
                                     <p className="table-empty-title">
-                                        {hasActiveFilters ? 'No results found' : 'No products yet'}
+                                        {hasActiveFilters ? 'No results found' : activeTabMeta.emptyTitle}
                                     </p>
                                     <p className="table-empty-sub">
-                                        {hasActiveFilters ? 'Try adjusting your search or filters.' : 'Add a product to get started.'}
+                                        {hasActiveFilters ? 'Try adjusting your search or filters.' : activeTabMeta.emptySub}
                                     </p>
                                 </div>
                             )}
@@ -1580,6 +2299,15 @@ export default function Products() {
                                             role="menuitem"
                                             onClick={() => {
                                                 setActivityOptionsOpen(false);
+
+                                                if (activity.length === 0) {
+                                                    setEmptyNotice({
+                                                        title: 'Nothing to clear',
+                                                        description: 'The activity list is already empty. Add, edit or adjust a product and its activity will show up here.',
+                                                    });
+                                                    return;
+                                                }
+
                                                 setClearError(null);
                                                 setClearConfirm(true);
                                             }}
@@ -1790,13 +2518,6 @@ export default function Products() {
                             </label>
                         </div>
 
-                        {formError && (
-                            <div className="alert alert-error" role="alert">
-                                <span>{formError}</span>
-                                <FieldError messages={fieldErrors} />
-                            </div>
-                        )}
-
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={resetAdd}>Cancel</button>
                             <button type="submit" className="btn btn-primary" disabled={saving}>
@@ -1809,74 +2530,143 @@ export default function Products() {
 
             {editProduct && editForm && (
                 <Modal
-                    bare
+                    title={editFromQueue ? 'Add Product' : 'Edit'}
+                    titleIcon={(
+                        <span className="modal-title-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5Z" />
+                            </svg>
+                        </span>
+                    )}
                     noClose
-                    ariaLabel="Edit product"
-                    className="modal-edit"
-                    onClose={() => setEditProduct(null)}
+                    ariaLabel={editFromQueue ? 'Add product' : 'Edit product'}
+                    className="modal-receive-wide"
+                    onClose={() => { setEditProduct(null); setEditFromQueue(false); }}
                 >
                     <form className="form" onSubmit={handleEdit}>
-                        <div className="confirm-dialog confirm-dialog-info">
-                            <span className="confirm-dialog-icon" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5Z" />
-                                </svg>
-                            </span>
-                            <div className="confirm-dialog-body">
-                                <p className="confirm-dialog-title">Edit</p>
-                                <p className="muted confirm-dialog-text">Update this product's details.</p>
+                        <div className="receive-modal-grid">
+                            <div className="receive-modal-main">
+                                <div className="field-row">
+                                    <label className="field">
+                                        <span className="field-label">Product name <span className="text-danger">*</span></span>
+                                        <input type="text" required maxLength={255} placeholder="e.g. Cordless Drill 18V" value={editForm.name} onChange={(event) => setEditForm((c) => ({ ...c, name: event.target.value }))} />
+                                    </label>
+                                    <label className="field">
+                                        <span className="field-label">Item Code <span className="text-danger">*</span></span>
+                                        <input type="text" className="mono" required maxLength={50} placeholder="Item code" value={editForm.sku} onChange={(event) => setEditForm((c) => ({ ...c, sku: event.target.value.toUpperCase() }))} />
+                                    </label>
+                                </div>
+                                <div className="field-row">
+                                    <label className="field">
+                                        <span className="field-label">Price <span className="text-danger">*</span></span>
+                                        <div className="input-prefix-wrap">
+                                            <span className="input-prefix" aria-hidden="true">₱</span>
+                                            <input type="text" inputMode="decimal" required className="input" placeholder="0.00" value={editForm.price} onChange={(event) => setEditForm((c) => ({ ...c, price: event.target.value }))} onBlur={(event) => setEditForm((c) => ({ ...c, price: formatPriceInput(event.target.value) }))} />
+                                        </div>
+                                    </label>
+                                    <label className="field">
+                                        <span className="field-label">Unit of measure{editFromQueue && <> <span className="text-danger">*</span></>}</span>
+                                        <select className="input" required={editFromQueue} value={editForm.receiving_unit} onChange={(event) => setEditForm((c) => ({ ...c, receiving_unit: event.target.value }))}>
+                                            {UNITS.map((unit) => (
+                                                <option key={unit} value={unit}>{unit}</option>
+                                            ))}
+                                        </select>
+                                    </label>
+                                </div>
+                                <div className="field-row">
+                                    <label className="field">
+                                        <span className="field-label">Current stock <span className="text-danger">*</span></span>
+                                        <input type="number" required min="0" step="1" placeholder="0" value={editForm.current_stock} onChange={(event) => setEditForm((c) => ({ ...c, current_stock: event.target.value }))} />
+                                    </label>
+                                    <label className="field">
+                                        <span className="field-label">Reorder threshold <span className="text-danger">*</span></span>
+                                        <input type="number" required min="0" step="1" placeholder="0" value={editForm.reorder_threshold} onChange={(event) => setEditForm((c) => ({ ...c, reorder_threshold: event.target.value }))} />
+                                    </label>
+                                </div>
+                            </div>
+
+                            <div className="receive-modal-aside">
+                                <label className="field">
+                                    <span className="field-label">Supplier</span>
+                                    <select
+                                        className="input"
+                                        disabled={suppliers.length === 0 && !(editProduct.last_supplier_id && editProduct.last_supplier_name && editProduct.last_supplier_active !== false)}
+                                        value={editForm.supplier_id ?? ''}
+                                        onChange={(event) => setEditForm((c) => ({ ...c, supplier_id: event.target.value }))}
+                                    >
+                                        <option value="" disabled hidden>No supplier</option>
+                                        {editProduct.last_supplier_id &&
+                                            editProduct.last_supplier_name &&
+                                            editProduct.last_supplier_active !== false &&
+                                            !suppliers.some((sup) => String(sup.id) === String(editProduct.last_supplier_id)) && (
+                                                <option value={String(editProduct.last_supplier_id)}>
+                                                    {editProduct.last_supplier_name}
+                                                </option>
+                                            )}
+                                        {suppliers.map((sup) => (
+                                            <option key={sup.id} value={String(sup.id)}>
+                                                {sup.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    {editProduct.last_supplier_active === false && editProduct.last_supplier_name && (
+                                        <small className="text-danger">
+                                            Previous supplier &ldquo;{editProduct.last_supplier_name}&rdquo; was removed.
+                                        </small>
+                                    )}
+                                </label>
+                                <label className="field">
+                                    <span className="field-label">Category{editFromQueue && <> <span className="text-danger">*</span></>}</span>
+                                    <select
+                                        className="input"
+                                        disabled={dropdownCategories.length === 0 && !(editForm.category && editForm.category !== 'Uncategorized')}
+                                        required={editFromQueue}
+                                        value={editForm.category || ''}
+                                        onChange={(event) => setEditForm((c) => ({ ...c, category: event.target.value }))}
+                                    >
+                                        <option value="" disabled hidden>No category</option>
+                                        {editForm.category &&
+                                            editForm.category !== 'Uncategorized' &&
+                                            !dropdownCategories.includes(editForm.category) && (
+                                                <option value={editForm.category}>{editForm.category}</option>
+                                            )}
+                                        {dropdownCategories.map((cat) => (
+                                            <option key={cat} value={cat}>
+                                                {cat}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
                             </div>
                         </div>
-                        <label className="field">
-                            <span className="field-label">Product name <span className="text-danger">*</span></span>
-                            <input type="text" required maxLength={255} placeholder="e.g. Cordless Drill 18V" value={editForm.name} onChange={(event) => setEditForm((c) => ({ ...c, name: event.target.value }))} />
-                        </label>
-                        <div className="field-row">
-                            <label className="field">
-                                <span className="field-label">Item Code <span className="text-danger">*</span></span>
-                                <input type="text" className="mono" required maxLength={50} placeholder="Item code" value={editForm.sku} onChange={(event) => setEditForm((c) => ({ ...c, sku: event.target.value.toUpperCase() }))} />
-                            </label>
-                            <label className="field">
-                                <span className="field-label">Category</span>
-                                <input type="text" maxLength={100} placeholder="e.g. Power Tools" value={editForm.category} onChange={(event) => setEditForm((c) => ({ ...c, category: event.target.value }))} />
-                            </label>
-                        </div>
-                        <div className="field-row">
-                            <label className="field">
-                                <span className="field-label">Price <span className="text-danger">*</span></span>
-                                <div className="input-prefix-wrap">
-                                    <span className="input-prefix" aria-hidden="true">₱</span>
-                                    <input type="text" inputMode="decimal" required className="input" placeholder="0.00" value={editForm.price} onChange={(event) => setEditForm((c) => ({ ...c, price: event.target.value }))} onBlur={(event) => setEditForm((c) => ({ ...c, price: formatPriceInput(event.target.value) }))} />
-                                </div>
-                            </label>
-                            <label className="field">
-                                <span className="field-label">Unit of measure</span>
-                                <select className="input" value={editForm.receiving_unit} onChange={(event) => setEditForm((c) => ({ ...c, receiving_unit: event.target.value }))}>
-                                    {UNITS.map((unit) => (
-                                        <option key={unit} value={unit}>{unit}</option>
-                                    ))}
-                                </select>
-                            </label>
-                        </div>
-                        <div className="field-row">
-                            <label className="field">
-                                <span className="field-label">Current stock <span className="text-danger">*</span></span>
-                                <input type="number" required min="0" step="1" placeholder="0" value={editForm.current_stock} onChange={(event) => setEditForm((c) => ({ ...c, current_stock: event.target.value }))} />
-                            </label>
-                            <label className="field">
-                                <span className="field-label">Reorder threshold <span className="text-danger">*</span></span>
-                                <input type="number" required min="0" step="1" placeholder="0" value={editForm.reorder_threshold} onChange={(event) => setEditForm((c) => ({ ...c, reorder_threshold: event.target.value }))} />
-                            </label>
-                        </div>
 
-                        {editError && <div className="alert alert-error" role="alert"><span>{editError}</span></div>}
+                        {queueBlockReason && (
+                            <div className="alert alert-error" role="alert">
+                                <span>
+                                    Cannot add to Product List ({queueBlockReason}). Click <strong>Discontinued</strong> to remove it from the queue.
+                                </span>
+                            </div>
+                        )}
 
                         <div className="modal-actions modal-actions-center">
-                            <button type="button" className="btn btn-ghost" onClick={() => setEditProduct(null)}>Cancel</button>
-                            <button type="submit" className="btn btn-primary" disabled={editSaving}>
-                                {editSaving ? 'Saving…' : 'Save changes'}
-                            </button>
+                            <button type="button" className="btn btn-ghost" onClick={() => { setEditProduct(null); setEditFromQueue(false); }}>Cancel</button>
+                            {queueBlockReason ? (
+                                <button
+                                    type="button"
+                                    className="btn btn-danger"
+                                    disabled={editSaving}
+                                    onClick={handleDiscontinueQueue}
+                                >
+                                    {editSaving ? 'Discontinuing…' : 'Discontinued'}
+                                </button>
+                            ) : (
+                                <button type="submit" className="btn btn-primary" disabled={editSaving}>
+                                    {editFromQueue
+                                        ? (editSaving ? 'Adding…' : 'Add product')
+                                        : (editSaving ? 'Saving…' : 'Save changes')}
+                                </button>
+                            )}
                         </div>
                     </form>
                 </Modal>
@@ -1884,29 +2674,24 @@ export default function Products() {
 
             {adjustProduct && (
                 <Modal
-                    bare
+                    title="Adjust stock"
+                    titleIcon={(
+                        <span className="modal-title-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <line x1="4" y1="6" x2="20" y2="6" />
+                                <line x1="4" y1="12" x2="20" y2="12" />
+                                <line x1="4" y1="18" x2="20" y2="18" />
+                                <circle cx="9" cy="6" r="2" fill="currentColor" stroke="none" />
+                                <circle cx="15" cy="12" r="2" fill="currentColor" stroke="none" />
+                                <circle cx="7" cy="18" r="2" fill="currentColor" stroke="none" />
+                            </svg>
+                        </span>
+                    )}
                     noClose
-                    ariaLabel="Adjust stock"
                     className="modal-adjust"
                     onClose={() => setAdjustProduct(null)}
                 >
                     <form className="form" onSubmit={handleAdjust}>
-                        <div className="confirm-dialog confirm-dialog-info">
-                            <span className="confirm-dialog-icon" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <line x1="4" y1="6" x2="20" y2="6" />
-                                    <line x1="4" y1="12" x2="20" y2="12" />
-                                    <line x1="4" y1="18" x2="20" y2="18" />
-                                    <circle cx="9" cy="6" r="2" fill="currentColor" stroke="none" />
-                                    <circle cx="15" cy="12" r="2" fill="currentColor" stroke="none" />
-                                    <circle cx="7" cy="18" r="2" fill="currentColor" stroke="none" />
-                                </svg>
-                            </span>
-                            <div className="confirm-dialog-body">
-                                <p className="confirm-dialog-title">Adjust stock</p>
-                                <p className="muted confirm-dialog-text">Manually correct the on-hand count for this product.</p>
-                            </div>
-                        </div>
                         <div className="field">
                             <span className="field-label">Product</span>
                             <div className="readonly-value readonly-static">{adjustProduct.name}</div>
@@ -1953,8 +2738,6 @@ export default function Products() {
                                 onChange={(event) => setAdjustForm((c) => ({ ...c, reason_note: event.target.value }))}
                             />
                         </label>
-
-                        {adjustError && <div className="alert alert-error" role="alert"><span>{adjustError}</span></div>}
 
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={() => setAdjustProduct(null)}>Cancel</button>
@@ -2029,6 +2812,284 @@ export default function Products() {
                 </Modal>
             )}
 
+            {priceProduct && (
+                <Modal
+                    title={Number(priceProduct.price) > 0 ? 'Edit Price' : 'Add Price'}
+                    titleIcon={(
+                        <span className="modal-title-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z" />
+                                <path d="M7 7h.01" />
+                            </svg>
+                        </span>
+                    )}
+                    noClose
+                    loading={priceHintLoading}
+                    className="modal-adjust"
+                    onClose={() => {
+                        if (!priceSaving) {
+                            priceSuggestReqRef.current++;
+                            setPriceProduct(null);
+                            setPriceHint('');
+                            setPriceHintLoading(false);
+                        }
+                    }}
+                >
+                    <form className="form" onSubmit={handleSavePrice}>
+                        <div className="field">
+                            <span className="field-label">Product</span>
+                            <div className="readonly-field">{priceProduct.name}</div>
+                        </div>
+                        <div className="field-row">
+                            <div className="field">
+                                <span className="field-label">Unit</span>
+                                <div className="readonly-field">{priceProduct.receiving_unit || 'piece'}</div>
+                            </div>
+                            <div className="field">
+                                <span className="field-label">Current price</span>
+                                <div className="readonly-field">{formatPeso(priceProduct.price)}</div>
+                            </div>
+                        </div>
+                        <label className="field">
+                            <span className="field-label">
+                                Price <span className="text-danger">*</span>
+                            </span>
+                            <div className="input-prefix-wrap">
+                                <span className="input-prefix" aria-hidden="true">₱</span>
+                                <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    required={!priceHint && !devMode}
+                                    autoFocus
+                                    className="input"
+                                    placeholder={priceHint || '0.00'}
+                                    value={priceValue}
+                                    onChange={(event) => setPriceValue(event.target.value.replace(/[^0-9.]/g, ''))}
+                                    onBlur={(event) => setPriceValue(formatPriceInput(event.target.value))}
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Tab' && !event.shiftKey && !priceValue && priceHint) {
+                                            setPriceValue(priceHint);
+                                        }
+                                    }}
+                                    disabled={priceSaving}
+                                />
+                            </div>
+                        </label>
+
+                        <div className="modal-actions modal-actions-center">
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                disabled={priceSaving}
+                                onClick={() => setPriceProduct(null)}
+                            >
+                                Cancel
+                            </button>
+                            <button type="submit" className="btn btn-primary" disabled={priceSaving}>
+                                {priceSaving ? 'Saving…' : 'Save price'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
+            )}
+
+            {viewingProduct && (() => {
+                const detailState = stockState(viewingProduct);
+                return (
+                    <Modal
+                        title={(
+                            <span className="activity-detail-title">
+                                <span className="activity-detail-infoicon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <circle cx="12" cy="12" r="9" />
+                                        <path d="M12 11v5M12 8h.01" />
+                                    </svg>
+                                </span>
+                                Product details
+                            </span>
+                        )}
+                        className="modal-detail-wide"
+                        noClose
+                        onClose={() => setViewingProduct(null)}
+                    >
+                        <dl className="activity-detail-list detail-grid-2">
+                            <div className="activity-detail-item">
+                                <dt>Product</dt>
+                                <dd><strong>{viewingProduct.name}</strong></dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>SKU</dt>
+                                <dd className="mono">{viewingProduct.sku}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Category</dt>
+                                <dd>{viewingProduct.category || '—'}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Unit</dt>
+                                <dd>{viewingProduct.receiving_unit || 'piece'}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Current Stock</dt>
+                                <dd>{viewingProduct.current_stock}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Reorder At</dt>
+                                <dd>{viewingProduct.reorder_threshold}</dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Price</dt>
+                                <dd><strong>{formatPeso(viewingProduct.price)}</strong></dd>
+                            </div>
+                            <div className="activity-detail-item">
+                                <dt>Status</dt>
+                                <dd>
+                                    <span className={`pill ${detailState.className}`}>{detailState.label}</span>
+                                </dd>
+                            </div>
+                            {viewingProduct.last_supplier_name && (
+                                <div className="activity-detail-item detail-grid-full">
+                                    <dt>Supplier</dt>
+                                    <dd>{viewingProduct.last_supplier_name}</dd>
+                                </div>
+                            )}
+                        </dl>
+                        <div className="modal-actions modal-actions-center">
+                            <button type="button" className="btn btn-ghost" onClick={() => setViewingProduct(null)}>
+                                Close
+                            </button>
+                        </div>
+                    </Modal>
+                );
+            })()}
+
+            {exportModalOpen && (
+                <Modal
+                    title="Export Products"
+                    titleIcon={(
+                        <span className="modal-title-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                <polyline points="7 10 12 15 17 10" />
+                                <line x1="12" y1="15" x2="12" y2="3" />
+                            </svg>
+                        </span>
+                    )}
+                    className="modal-user-form"
+                    noClose
+                    onClose={() => {
+                        setExportModalOpen(false);
+                        setExportModalError(null);
+                    }}
+                >
+                    <form className="form" onSubmit={handleExportSubmit} noValidate>
+                        <div className="field">
+                            <label htmlFor="export-format">Extract to</label>
+                            <select
+                                id="export-format"
+                                className="input"
+                                value={exportFormat}
+                                onChange={(event) => {
+                                    setExportFormat(event.target.value);
+                                    setExportModalError(null);
+                                }}
+                            >
+                                <option value="" disabled hidden>Select file format</option>
+                                <option value="pdf">PDF file (.pdf)</option>
+                                <option value="excel">Excel file (.xlsx)</option>
+                            </select>
+                        </div>
+
+                        <div className="field">
+                            <label htmlFor="export-scope">Products to export</label>
+                            <select
+                                id="export-scope"
+                                className="input"
+                                value={exportScope}
+                                onChange={(event) => {
+                                    setExportScope(event.target.value);
+                                    setExportModalError(null);
+                                }}
+                            >
+                                <option value="" disabled hidden>Select products</option>
+                                {PRODUCT_TABS.map((tab) => (
+                                    <option key={tab.key} value={tab.key}>
+                                        {tab.key === 'all_products' ? 'All products (All tab)' : tab.label}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+
+                        <div className="field">
+                            <label htmlFor="export-range">Data range</label>
+                            <select
+                                id="export-range"
+                                className="input"
+                                value={exportRange}
+                                onChange={(event) => {
+                                    setExportRange(event.target.value);
+                                    setExportModalError(null);
+                                }}
+                            >
+                                <option value="" disabled hidden>Select data range</option>
+                                <option value="1d">Per 1 day (Last 24 hours)</option>
+                                <option value="1w">Per 1 week (Last 7 days)</option>
+                                <option value="1m">Per 1 month (Last 30 days)</option>
+                                <option value="all">All data (No date limit)</option>
+                                <option value="custom">Custom date range</option>
+                            </select>
+                        </div>
+
+                        {exportRange === 'custom' && (
+                            <>
+                                <div className="field">
+                                    <label htmlFor="export-from">From date</label>
+                                    <input
+                                        id="export-from"
+                                        type="date"
+                                        value={exportFrom}
+                                        onChange={(event) => {
+                                            setExportFrom(event.target.value);
+                                            setExportModalError(null);
+                                        }}
+                                        required
+                                    />
+                                </div>
+                                <div className="field">
+                                    <label htmlFor="export-to">To date</label>
+                                    <input
+                                        id="export-to"
+                                        type="date"
+                                        value={exportTo}
+                                        onChange={(event) => {
+                                            setExportTo(event.target.value);
+                                            setExportModalError(null);
+                                        }}
+                                        required
+                                    />
+                                </div>
+                            </>
+                        )}
+
+                        <div className="modal-actions modal-actions-center">
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                onClick={() => {
+                                    setExportModalOpen(false);
+                                    setExportModalError(null);
+                                }}
+                            >
+                                Cancel
+                            </button>
+                            <button type="submit" className="btn btn-primary">
+                                Export Products
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
+            )}
+
             {deactivateProduct && (
                 <ConfirmDialog
                     tone="danger"
@@ -2056,6 +3117,34 @@ export default function Products() {
                     onCancel={() => setReactivateProduct(null)}
                 />
             )}
+            {emptyNotice && (
+                <MessageDialog
+                    tone="info"
+                    title={emptyNotice.title}
+                    description={emptyNotice.description}
+                    onClose={() => setEmptyNotice(null)}
+                />
+            )}
+
+            {deleteAllConfirm && (
+                <ConfirmDialog
+                    tone="danger"
+                    title="Delete all products?"
+                    description={`This permanently deletes all ${products.length} product(s) in the catalogue. Any products linked to transaction or stock history are kept. This action cannot be undone.`}
+                    confirmLabel="Delete all"
+                    loadingLabel="Deleting…"
+                    loading={deletingAll}
+                    error={deleteAllError}
+                    onConfirm={handleDeleteAllConfirm}
+                    onCancel={() => {
+                        if (!deletingAll) {
+                            setDeleteAllConfirm(false);
+                            setDeleteAllError(null);
+                        }
+                    }}
+                />
+            )}
+
             {clearConfirm && (
                 <ConfirmDialog
                     tone="danger"
@@ -2072,6 +3161,64 @@ export default function Products() {
                             setClearError(null);
                         }
                     }}
+                />
+            )}
+
+            <SampleDataModal
+                open={seedModalOpen}
+                catalogKey="products"
+                loading={seeding}
+                error={seedError}
+                onConfirm={handleSeedProducts}
+                onCancel={() => {
+                    if (!seeding) {
+                        setSeedModalOpen(false);
+                        setSeedError(null);
+                    }
+                }}
+            />
+
+            {(formError || fieldErrors.length > 0) && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot add product"
+                    messages={[...new Set([formError, ...fieldErrors].filter(Boolean))]}
+                    onClose={() => {
+                        setFormError(null);
+                        setFieldErrors([]);
+                    }}
+                />
+            )}
+            {editError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot update product"
+                    description={editError}
+                    onClose={() => setEditError(null)}
+                />
+            )}
+            {adjustError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot adjust stock"
+                    description={adjustError}
+                    onClose={() => setAdjustError(null)}
+                />
+            )}
+            {priceError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot save price"
+                    description={priceError}
+                    onClose={() => setPriceError(null)}
+                />
+            )}
+            {exportModalError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot export products"
+                    description={exportModalError}
+                    onClose={() => setExportModalError(null)}
                 />
             )}
         </div>

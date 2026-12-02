@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import Modal from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import Alert, { Toast } from '../../components/Feedback.jsx';
 import SuccessDialog from '../../components/SuccessDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
+import SampleDataModal from '../../components/SampleDataModal.jsx';
+import DevOnly from '../../components/DevOnly.jsx';
 import { del, exportFile, get, post, validationMessages } from '../../lib/api.js';
 import { formatDate } from '../../lib/format.js';
 
@@ -53,20 +56,24 @@ const ACTIVITY_ICONS = {
     ),
 };
 
-// One-line row summary, e.g. "Created backup smart-stock-backup-....json".
+function stripJsonExt(name) {
+    return String(name ?? '').replace(/\.json\b/gi, '');
+}
+
+// One-line row summary, e.g. "Created backup smart-stock-backup-...".
 function activitySummary(item) {
     const verb = ACTIVITY_VERB[item.action];
     if (verb && item.subject_name) {
-        return `${verb} ${item.subject_name}`;
+        return `${verb} ${stripJsonExt(item.subject_name)}`;
     }
-    return String(item.description ?? 'Backup activity');
+    return stripJsonExt(item.description ?? 'Backup activity');
 }
 
 // The "changes made" lines for the detail popup.
 function activityChanges(item) {
     const explicit = item?.meta?.changes;
     if (Array.isArray(explicit) && explicit.length > 0) {
-        return explicit.map((change) => change.text ?? String(change));
+        return explicit.map((change) => stripJsonExt(change.text ?? String(change)));
     }
 
     const meta = item?.meta ?? {};
@@ -74,16 +81,16 @@ function activityChanges(item) {
 
     switch (item?.action) {
         case 'backup_created':
-            if (meta.filename) lines.push(`File ${meta.filename}`);
+            if (meta.filename) lines.push(`File ${stripJsonExt(meta.filename)}`);
             if (meta.keep != null) lines.push(`Keep the newest ${meta.keep} backups`);
             lines.push('Stored in the database and on the server');
             break;
         case 'backup_downloaded':
-            if (meta.filename) lines.push(`File ${meta.filename}`);
+            if (meta.filename) lines.push(`File ${stripJsonExt(meta.filename)}`);
             lines.push('JSON database dump');
             break;
         case 'backup_deleted':
-            if (meta.filename) lines.push(`File ${meta.filename}`);
+            if (meta.filename) lines.push(`File ${stripJsonExt(meta.filename)}`);
             lines.push('Removed from the database and server storage');
             break;
         default:
@@ -103,6 +110,7 @@ function activityChangesLabel(action) {
 export default function Backups() {
     const [data, setData] = useState(null);
     const [loading, setLoading] = useState(true);
+    usePageLoadbar(loading);
     const [error, setError] = useState(null);
     const [success, setSuccess] = useState(null);
     const [running, setRunning] = useState(false);
@@ -113,6 +121,11 @@ export default function Backups() {
     const [deleteConfirm, setDeleteConfirm] = useState(null);
     const [deleteError, setDeleteError] = useState(null);
     const [keep, setKeep] = useState(7);
+    const [runModalOpen, setRunModalOpen] = useState(false);
+    const [backupRange, setBackupRange] = useState('');
+    const [backupFrom, setBackupFrom] = useState('');
+    const [backupTo, setBackupTo] = useState('');
+    const [runModalError, setRunModalError] = useState(null);
     const [sortBy, setSortBy] = useState(null);
     const [sortDir, setSortDir] = useState(null);
     const [page, setPage] = useState(1);
@@ -128,6 +141,8 @@ export default function Backups() {
     const [filesOptionsOpen, setFilesOptionsOpen] = useState(false);
     const filesOptionsRef = useRef(null);
     const [seeding, setSeeding] = useState(false);
+    const [seedModalOpen, setSeedModalOpen] = useState(false);
+    const [seedError, setSeedError] = useState(null);
     const [deleteAllConfirm, setDeleteAllConfirm] = useState(false);
     const [deletingAll, setDeletingAll] = useState(false);
     const [deleteAllError, setDeleteAllError] = useState(null);
@@ -140,8 +155,10 @@ export default function Backups() {
     const [toast, setToast] = useState(null);
     const ACTIVITY_PER_PAGE = 3;
 
-    const load = useCallback(async () => {
-        setLoading(true);
+    const load = useCallback(async (silent = false) => {
+        if (!silent) {
+            setLoading(true);
+        }
         setError(null);
 
         try {
@@ -162,6 +179,8 @@ export default function Backups() {
             setLoading(false);
         }
     }, []);
+
+    const refresh = useCallback(() => load(true), [load]);
 
     useEffect(() => {
         load();
@@ -267,26 +286,97 @@ export default function Backups() {
         setActivityPage(1);
     }, [activity.length]);
 
-    async function runBackup() {
+    function isoDateOffset(daysAgo = 0) {
+        const d = new Date();
+        d.setDate(d.getDate() - daysAgo);
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    }
+
+    function handleRangeChange(nextRange) {
+        setBackupRange(nextRange);
+        setRunModalError(null);
+        if (nextRange === '1d') {
+            setBackupFrom(isoDateOffset(1));
+            setBackupTo(isoDateOffset(0));
+        } else if (nextRange === '1w') {
+            setBackupFrom(isoDateOffset(7));
+            setBackupTo(isoDateOffset(0));
+        } else if (nextRange === '1m') {
+            setBackupFrom(isoDateOffset(30));
+            setBackupTo(isoDateOffset(0));
+        } else if (nextRange === 'all') {
+            setBackupFrom('');
+            setBackupTo('');
+        } else if (nextRange === 'custom') {
+            if (!backupFrom) setBackupFrom(isoDateOffset(7));
+            if (!backupTo) setBackupTo(isoDateOffset(0));
+        }
+    }
+
+    function openRunModal() {
+        setBackupRange('');
+        setBackupFrom('');
+        setBackupTo('');
+        setRunModalError(null);
+        setRunModalOpen(true);
+    }
+
+    async function runBackup(event) {
+        event?.preventDefault();
+
+        if (!backupRange) {
+            setRunModalError('Please select a data range.');
+            return;
+        }
+
+        if (backupRange === 'custom') {
+            if (!backupFrom || !backupTo) {
+                setRunModalError('Please select both From and To dates.');
+                return;
+            }
+            if (backupFrom > backupTo) {
+                setRunModalError('The "From" date cannot be later than the "To" date.');
+                return;
+            }
+        }
+
         setRunning(true);
+        setRunModalError(null);
         setSuccess(null);
         setError(null);
 
-        try {
-            const response = await post('/api/backups/run', { keep });
+        const rangeLabels = {
+            all: 'all database records',
+            '1d': 'the last 1 day',
+            '1w': 'the last 1 week',
+            '1m': 'the last 1 month',
+            custom: `${backupFrom} to ${backupTo}`,
+        };
 
-            if (response.success) {
-                setSuccess({
-                    title: 'Backup created successfully',
-                    description: 'A new database dump has been saved to the server.',
-                });
-            } else {
-                setError(response.output || 'The backup did not complete.');
+        try {
+            const payload = { keep, range: backupRange };
+            if (backupRange === 'custom') {
+                payload.from = backupFrom;
+                payload.to = backupTo;
             }
 
-            await load();
+            const response = await post('/api/backups/run', payload);
+
+            if (response.success) {
+                setRunModalOpen(false);
+                setSuccess({
+                    title: 'Backup created successfully',
+                    description: `A new database dump (${rangeLabels[backupRange] ?? 'selected range'}) has been saved to the server.`,
+                });
+                await refresh();
+            } else {
+                setRunModalError(response.output || 'The backup did not complete.');
+            }
         } catch (err) {
-            setError(err.payload?.output || err.message);
+            setRunModalError(validationMessages(err)[0] ?? err.payload?.output ?? err.message);
         } finally {
             setRunning(false);
         }
@@ -310,7 +400,7 @@ export default function Backups() {
 
             setDeleteConfirm(null);
             setToast({ tone: 'success', text: response?.message ?? 'Backup deleted successfully.' });
-            await load();
+            await refresh();
         } catch (err) {
             setDeleteError(validationMessages(err)[0] ?? err.message ?? 'Could not delete the backup.');
         } finally {
@@ -372,21 +462,19 @@ export default function Backups() {
         }
     }
 
-    // Backup Files kebab action 1: generate 7 sample backup rows (demo data
-    // only, not real dumps).
-    async function handleSeed() {
+    // Backup Files kebab action 1: add selected sample backup rows.
+    async function handleSeed(indices) {
         if (seeding) return;
         setSeeding(true);
+        setSeedError(null);
 
         try {
-            const response = await post('/api/backups/seed');
-            setToast({ tone: 'success', text: response?.message ?? '7 sample backups added.' });
-            await load();
+            const response = await post('/api/backups/seed', { indices });
+            setSeedModalOpen(false);
+            setToast({ tone: 'success', text: response?.message ?? 'Sample backups added.' });
+            await refresh();
         } catch (err) {
-            setToast({
-                tone: 'error',
-                text: validationMessages(err)[0] ?? err.message ?? 'Could not add the sample backups.',
-            });
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add the sample backups.');
         } finally {
             setSeeding(false);
         }
@@ -404,7 +492,7 @@ export default function Backups() {
 
             setDeleteAllConfirm(false);
             setToast({ tone: 'success', text: response?.message ?? 'All backups deleted.' });
-            await load();
+            await refresh();
         } catch (err) {
             setDeleteAllError(validationMessages(err)[0] ?? err.message ?? 'Could not delete the backups.');
         } finally {
@@ -414,8 +502,7 @@ export default function Backups() {
 
     return (
         <div className="page">
-            <section className={`page-hero${loading ? ' is-loading' : ''}`}>
-                <div className="page-loadbar" aria-hidden="true" />
+            <section className="page-hero">
                 <header className="page-head">
                     <div>
                         <h2>Backups</h2>
@@ -481,6 +568,32 @@ export default function Backups() {
                             <span className="skeleton" style={{ width: 34, height: 34 }} />
                         </div>
                     </section>
+
+                    {/* Recent Activity skeleton */}
+                    <section className="card padded recent-activity">
+                        <div className="filter-head">
+                            <div>
+                                <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
+                                <span className="skeleton skeleton-line skeleton-sm" />
+                            </div>
+                        </div>
+                        <div className="activity-shell">
+                            <ul className="activity-list">
+                                {[0, 1, 2].map((i) => (
+                                    <li key={i}>
+                                        <div className="activity-row" aria-hidden="true">
+                                            <span className="skeleton" style={{ width: 32, height: 32, borderRadius: 9, flexShrink: 0 }} />
+                                            <div className="activity-body">
+                                                <span className="skeleton skeleton-line" style={{ width: '55%', marginBottom: 8 }} />
+                                                <span className="skeleton skeleton-line skeleton-sm" style={{ width: '35%' }} />
+                                            </div>
+                                            <span className="skeleton skeleton-line" style={{ width: 90, height: 10, flexShrink: 0 }} />
+                                        </div>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    </section>
                 </div>
             ) : (
             <>
@@ -490,7 +603,7 @@ export default function Backups() {
                         <h3>Run Backup Now</h3>
                         <p className="muted">Create an immediate on-demand backup of the entire database.</p>
                     </div>
-                    <button type="button" className="btn btn-primary" onClick={runBackup} disabled={running}>
+                    <button type="button" className="btn btn-primary" onClick={openRunModal} disabled={running}>
                         {running ? 'Running…' : 'Run backup now'}
                     </button>
                 </header>
@@ -519,6 +632,7 @@ export default function Backups() {
                         </button>
                         {filesOptionsOpen && (
                             <div className="activity-options-panel" role="menu" aria-label="Backup options">
+                                <DevOnly>
                                 <button
                                     type="button"
                                     className="activity-options-item"
@@ -526,7 +640,8 @@ export default function Backups() {
                                     disabled={seeding || deletingAll}
                                     onClick={() => {
                                         setFilesOptionsOpen(false);
-                                        handleSeed();
+                                        setSeedError(null);
+                                        setSeedModalOpen(true);
                                     }}
                                 >
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -535,8 +650,9 @@ export default function Backups() {
                                         <path d="M12 12v7" />
                                         <path d="M9 16l3 3 3-3" />
                                     </svg>
-                                    <span>Add 7 sample backups</span>
+                                    <span>Add sample data</span>
                                 </button>
+                                </DevOnly>
                                 <button
                                     type="button"
                                     className="activity-options-item activity-options-danger"
@@ -548,7 +664,7 @@ export default function Backups() {
                                         if (sortedBackups.length === 0) {
                                             setEmptyNotice({
                                                 title: 'No backups to delete',
-                                                description: 'The backup list is already empty. Run a backup or add the 7 sample rows to populate it first.',
+                                                description: 'The backup list is already empty. Run a backup first.',
                                             });
                                             return;
                                         }
@@ -580,25 +696,37 @@ export default function Backups() {
                                             className="sort-header"
                                             onClick={() => toggleSort('name')}
                                         >
-                                            File{sortBy === 'name' && sortDir === 'asc' ? ' ▲' : sortBy === 'name' ? ' ▼' : ''}
+                                            File
+                                            <span className={`sort-indicator${sortBy === 'name' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'name' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th
                                             className="sort-header"
                                             onClick={() => toggleSort('type')}
                                         >
-                                            Type{sortBy === 'type' && sortDir === 'asc' ? ' ▲' : sortBy === 'type' ? ' ▼' : ''}
+                                            Type
+                                            <span className={`sort-indicator${sortBy === 'type' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'type' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th
                                             className="sort-header text-right"
                                             onClick={() => toggleSort('size')}
                                         >
-                                            Size{sortBy === 'size' && sortDir === 'asc' ? ' ▲' : sortBy === 'size' ? ' ▼' : ''}
+                                            Size
+                                            <span className={`sort-indicator${sortBy === 'size' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'size' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th
                                             className="sort-header"
                                             onClick={() => toggleSort('created')}
                                         >
-                                            Created{sortBy === 'created' && sortDir === 'asc' ? ' ▲' : sortBy === 'created' ? ' ▼' : ''}
+                                            Created
+                                            <span className={`sort-indicator${sortBy === 'created' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'created' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
                                         </th>
                                         <th className="text-right">Actions</th>
                                     </tr>
@@ -606,7 +734,7 @@ export default function Backups() {
                                 <tbody>
                                     {pagedBackups.map((backup) => (
                                         <tr key={backup.name}>
-                                            <td className="mono">{backup.name}</td>
+                                            <td className="mono">{backup.name.replace(/\.json$/i, '')}</td>
                                             <td>{backup.type}</td>
                                             <td className="text-right">{backup.size_human}</td>
                                             <td className="muted">{formatDate(backup.modified)}</td>
@@ -636,13 +764,13 @@ export default function Backups() {
                                 <div className="table-empty table-empty-solid">
                                     <span className="table-empty-icon" aria-hidden="true">
                                         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                                            <ellipse cx="12" cy="5" rx="8" ry="3" />
-                                            <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5" />
-                                            <path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
+                                            <circle cx="11" cy="11" r="8" />
+                                            <path d="M21 21l-4.35-4.35" />
+                                            <path d="M11 8v6M8 11h6" />
                                         </svg>
                                     </span>
                                     <p className="table-empty-title">No backups yet</p>
-                                    <p className="table-empty-sub">Run a backup or add the 7 sample rows to populate this list.</p>
+                                    <p className="table-empty-sub">Run a backup to populate this list.</p>
                                 </div>
                             )}
                         </div>
@@ -674,6 +802,7 @@ export default function Backups() {
                                 <path d="M9 18l6-6-6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                             </svg>
                         </button>
+                        <span className="page-detail">{Math.min(safePage * PER_PAGE, sortedBackups.length)} of {sortedBackups.length}</span>
                     </div>
                 )}
             </section>
@@ -917,6 +1046,98 @@ export default function Backups() {
                 />
             )}
 
+            {runModalOpen && (
+                <Modal
+                    title="Run Backup Now"
+                    className="modal-user-form"
+                    noClose
+                    loading={running}
+                    onClose={() => {
+                        if (!running) {
+                            setRunModalOpen(false);
+                            setRunModalError(null);
+                        }
+                    }}
+                >
+                    <form className="form" onSubmit={runBackup} noValidate>
+                        {runModalError && (
+                            <Alert tone="error" onClose={() => setRunModalError(null)}>
+                                {runModalError}
+                            </Alert>
+                        )}
+
+                        <div className="field">
+                            <label htmlFor="backup-range">Data range</label>
+                            <select
+                                id="backup-range"
+                                value={backupRange}
+                                onChange={(e) => handleRangeChange(e.target.value)}
+                                disabled={running}
+                            >
+                                <option value="" disabled hidden>Select data range</option>
+                                <option value="1d">Per 1 day (Last 24 hours)</option>
+                                <option value="1w">Per 1 week (Last 7 days)</option>
+                                <option value="1m">Per 1 month (Last 30 days)</option>
+                                <option value="all">All data (Full backup)</option>
+                                <option value="custom">Custom date range</option>
+                            </select>
+                        </div>
+
+                        {backupRange === 'custom' && (
+                            <>
+                                <div className="field">
+                                    <label htmlFor="backup-from">From date</label>
+                                    <input
+                                        id="backup-from"
+                                        type="date"
+                                        value={backupFrom}
+                                        max={backupTo || undefined}
+                                        disabled={running}
+                                        onChange={(e) => {
+                                            setBackupRange('custom');
+                                            setBackupFrom(e.target.value);
+                                            setRunModalError(null);
+                                        }}
+                                    />
+                                </div>
+                                <div className="field">
+                                    <label htmlFor="backup-to">To date</label>
+                                    <input
+                                        id="backup-to"
+                                        type="date"
+                                        value={backupTo}
+                                        min={backupFrom || undefined}
+                                        disabled={running}
+                                        onChange={(e) => {
+                                            setBackupRange('custom');
+                                            setBackupTo(e.target.value);
+                                            setRunModalError(null);
+                                        }}
+                                    />
+                                </div>
+                            </>
+                        )}
+
+                        <div className="modal-actions modal-actions-center">
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                disabled={running}
+                                onClick={() => {
+                                    setRunModalOpen(false);
+                                    setRunModalError(null);
+                                }}
+                            >
+                                Cancel
+                            </button>
+                            <button type="submit" className="btn btn-primary" disabled={running}>
+                                {running ? 'Running…' : 'Run backup'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
+            )}
+
             {downloadConfirm && (
                 <ConfirmDialog
                     tone="info"
@@ -973,6 +1194,20 @@ export default function Backups() {
                     }}
                 />
             )}
+
+            <SampleDataModal
+                open={seedModalOpen}
+                catalogKey="backups"
+                loading={seeding}
+                error={seedError}
+                onConfirm={handleSeed}
+                onCancel={() => {
+                    if (!seeding) {
+                        setSeedModalOpen(false);
+                        setSeedError(null);
+                    }
+                }}
+            />
         </div>
     );
 }

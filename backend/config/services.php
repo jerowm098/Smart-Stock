@@ -70,4 +70,22 @@ return [
         ))),
     ],
 
+    // SS-120 / D3: Brevo email for password-reset links.
+    // PRIMARY: REST "SMTP API" with BREVO_API_KEY (xkeysib-...).
+    // FALLBACK: SMTP relay with MAIL_USERNAME + MAIL_PASSWORD (xsmtpsib-...).
+    // The raw reset token is never returned in the JSON response when either
+    // one is configured.
+    'brevo' => [
+        'key' => env('BREVO_API_KEY'),
+        'login' => env('MAIL_USERNAME'),
+        'password' => env('MAIL_PASSWORD'),
+        'from_email' => env('BREVO_FROM_EMAIL', 'noreply@smart-stock.app'),
+        'from_name' => env('BREVO_FROM_NAME', 'Smart-Stock'),
+    ],
+
+    // Xendit Test Mode / Sandbox for POS GCash QR checkout.
+    'xendit' => [
+        'secret_key' => env('XENDIT_SECRET_KEY'),
+    ],
+
 ];
