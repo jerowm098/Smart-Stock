@@ -1159,13 +1159,6 @@ export default function Suppliers() {
                             </div>
                         )}
 
-                        {formError && (
-                            <div className="alert alert-error" role="alert">
-                                <span>{formError}</span>
-                                <FieldError messages={fieldErrors} />
-                            </div>
-                        )}
-
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={closeAddModal} disabled={saving}>
                                 Cancel
@@ -1229,8 +1222,6 @@ export default function Suppliers() {
                                 />
                             </label>
                         </div>
-
-                        {editError && <div className="alert alert-error" role="alert"><span>{editError}</span></div>}
 
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={() => setEditSupplier(null)} disabled={editing}>
@@ -1386,6 +1377,26 @@ export default function Suppliers() {
                     }
                 }}
             />
+
+            {(formError || fieldErrors.length > 0) && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot add supplier"
+                    messages={[...new Set([formError, ...fieldErrors].filter(Boolean))]}
+                    onClose={() => {
+                        setFormError(null);
+                        setFieldErrors([]);
+                    }}
+                />
+            )}
+            {editError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot update supplier"
+                    description={editError}
+                    onClose={() => setEditError(null)}
+                />
+            )}
         </div>
     );
 }

@@ -45,10 +45,10 @@ class SupplierController extends Controller
         ]);
 
         $dupErrors = [];
-        if (Supplier::whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {
+        if (Supplier::where('is_active', true)->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {
             $dupErrors['name'] = ['A supplier with this name already exists.'];
         }
-        if (! empty($validated['email']) && Supplier::whereRaw('LOWER(TRIM(email)) = ?', [strtolower(trim($validated['email']))])->exists()) {
+        if (! empty($validated['email']) && Supplier::where('is_active', true)->whereRaw('LOWER(TRIM(email)) = ?', [strtolower(trim($validated['email']))])->exists()) {
             $dupErrors['email'] = ['A supplier with this email already exists.'];
         }
         if (! empty($dupErrors)) {
@@ -88,10 +88,10 @@ class SupplierController extends Controller
         ]);
 
         $dupErrors = [];
-        if (Supplier::where('id', '!=', $supplier->id)->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {
+        if (Supplier::where('is_active', true)->where('id', '!=', $supplier->id)->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {
             $dupErrors['name'] = ['A supplier with this name already exists.'];
         }
-        if (! empty($validated['email']) && Supplier::where('id', '!=', $supplier->id)->whereRaw('LOWER(TRIM(email)) = ?', [strtolower(trim($validated['email']))])->exists()) {
+        if (! empty($validated['email']) && Supplier::where('is_active', true)->where('id', '!=', $supplier->id)->whereRaw('LOWER(TRIM(email)) = ?', [strtolower(trim($validated['email']))])->exists()) {
             $dupErrors['email'] = ['A supplier with this email already exists.'];
         }
         if (! empty($dupErrors)) {
