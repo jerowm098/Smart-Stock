@@ -475,13 +475,16 @@ class SystemResetController extends Controller
         });
 
         // Clean up backup files on disk only when backups were selected
+        // (BackupController stores local copies in storage/app/private/backups;
+        // also sweep legacy storage/app/backups if present).
         $deletedBackupFiles = 0;
         if ($has('backups')) {
-            $backupDir = storage_path('app/backups');
-            if (is_dir($backupDir)) {
-                foreach (glob($backupDir . DIRECTORY_SEPARATOR . 'smart-stock-backup-*') ?: [] as $path) {
-                    if (@unlink($path)) {
-                        $deletedBackupFiles++;
+            foreach ([storage_path('app/private/backups'), storage_path('app/backups')] as $backupDir) {
+                if (is_dir($backupDir)) {
+                    foreach (glob($backupDir . DIRECTORY_SEPARATOR . 'smart-stock-backup-*') ?: [] as $path) {
+                        if (@unlink($path)) {
+                            $deletedBackupFiles++;
+                        }
                     }
                 }
             }
