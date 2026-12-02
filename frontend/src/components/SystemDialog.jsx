@@ -283,7 +283,11 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
         setDevVerifying(true);
         try {
             await post('/api/system/dev-mode/verify', { password: devPassword });
-            setDevStep(2);
+            if (!devMode) {
+                setDevMode(true);
+                onDevModeChanged?.('Dev Mode is ON. Sample data options are now visible.');
+            }
+            setDevStep(3);
         } catch (err) {
             setDevError(validationMessages(err)[0] ?? err.message ?? 'The password you entered is incorrect.');
         } finally {
@@ -292,14 +296,18 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
     }
 
     function handleDevToggle() {
+        setDevError(null);
         setSeedError(null);
         if (devMode) {
             setDevMode(false);
+            setDevStep(1);
             onDevModeChanged?.('Dev Mode is OFF. Sample data options are now hidden.');
             return;
         }
-        setDevMode(true);
-        onDevModeChanged?.('Dev Mode is ON. Sample data options are now visible.');
+        // Turning ON goes to the password confirmation view first.
+        setDevPassword('');
+        setShowDevPassword(false);
+        setDevStep(2);
     }
 
     const isCashierSubTab = isAdmin && accountSubTab === 'cashier';
@@ -830,7 +838,60 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                 <p className="muted">Manage developer tools and sample data controls for testing.</p>
                             </header>
 
-                            {devStep === 1 ? (
+                            {devStep === 1 && (
+                                <div className="form">
+                                    <div className="dev-switch-row">
+                                        <div>
+                                            <strong>Dev Mode</strong>
+                                            <small>{devMode ? 'ON: sample data options are visible.' : 'OFF: sample data options are hidden.'}</small>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            role="switch"
+                                            aria-checked={devMode}
+                                            aria-label="Toggle Dev Mode"
+                                            className={`dev-switch${devMode ? ' is-on' : ''}`}
+                                            disabled={devVerifying || seedingAll}
+                                            onClick={handleDevToggle}
+                                        />
+                                    </div>
+
+                                    <div className="settings-info-box">
+                                        <span className="settings-info-icon" aria-hidden="true">
+                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                <circle cx="12" cy="12" r="9" />
+                                                <path d="M12 11v5M12 8h.01" />
+                                            </svg>
+                                        </span>
+                                        <p>
+                                            Dev Mode shows or hides kebab menu actions (Add sample data, Delete all, Clear activity), unlocks overall sample data seeding, and allows ₱0.00 product pricing across the system.
+                                        </p>
+                                    </div>
+
+                                    <div className="modal-actions modal-actions-end">
+                                        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={devVerifying || seedingAll}>
+                                            Cancel
+                                        </button>
+                                        {devMode && (
+                                            <button
+                                                type="button"
+                                                className="btn btn-primary"
+                                                disabled={devVerifying || seedingAll}
+                                                onClick={() => {
+                                                    setDevError(null);
+                                                    setDevPassword('');
+                                                    setShowDevPassword(false);
+                                                    setDevStep(2);
+                                                }}
+                                            >
+                                                Continue
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
+
+                            {devStep === 2 && (
                                 <form className="form" onSubmit={handleDevPasswordNext}>
                                     <label className="field">
                                         <span className="field-label">
@@ -848,6 +909,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                     setDevError(null);
                                                 }}
                                                 disabled={devVerifying}
+                                                autoFocus
                                             />
                                             <button
                                                 type="button"
@@ -868,11 +930,22 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                             </svg>
                                         </span>
                                         <p>
-                                            Dev Mode shows or hides kebab menu actions (Add sample data, Delete all, Clear activity), unlocks overall sample data seeding, and allows ₱0.00 product pricing across the system.
+                                            Confirm your admin password to continue to overall sample data selection.
                                         </p>
                                     </div>
 
                                     <div className="modal-actions modal-actions-end">
+                                        <button
+                                            type="button"
+                                            className="btn btn-ghost"
+                                            onClick={() => {
+                                                setDevStep(1);
+                                                setDevError(null);
+                                            }}
+                                            disabled={devVerifying}
+                                        >
+                                            Back
+                                        </button>
                                         <button type="button" className="btn btn-ghost" onClick={onClose} disabled={devVerifying}>
                                             Cancel
                                         </button>
@@ -881,37 +954,19 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                         </button>
                                     </div>
                                 </form>
-                            ) : (
-                                <div className="form">
-                                    <div className="dev-switch-row">
-                                        <div>
-                                            <strong>Dev Mode</strong>
-                                            <small>{devMode ? 'ON: sample data options are visible.' : 'OFF: sample data options are hidden.'}</small>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            role="switch"
-                                            aria-checked={devMode}
-                                            aria-label="Toggle Dev Mode"
-                                            className={`dev-switch${devMode ? ' is-on' : ''}`}
-                                            disabled={seedingAll}
-                                            onClick={handleDevToggle}
-                                        />
-                                    </div>
+                            )}
 
-                                    {devMode && (
-                                        <>
-                                            <PageChecklist
-                                                label="Overall add sample data (select pages)"
-                                                selected={seedPages}
-                                                onChange={(next) => {
-                                                    setSeedPages(next);
-                                                    setSeedError(null);
-                                                }}
-                                                disabled={seedingAll}
-                                            />
-                                        </>
-                                    )}
+                            {devStep === 3 && (
+                                <div className="form">
+                                    <PageChecklist
+                                        label="Overall add sample data (select pages)"
+                                        selected={seedPages}
+                                        onChange={(next) => {
+                                            setSeedPages(next);
+                                            setSeedError(null);
+                                        }}
+                                        disabled={seedingAll}
+                                    />
 
                                     <div className="modal-actions modal-actions-end">
                                         <button
@@ -928,16 +983,14 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                         <button type="button" className="btn btn-ghost" onClick={onClose} disabled={seedingAll}>
                                             Cancel
                                         </button>
-                                        {devMode && (
-                                            <button
-                                                type="button"
-                                                className="btn btn-primary"
-                                                disabled={seedingAll || seedPages.length === 0}
-                                                onClick={handleSeedAllSubmit}
-                                            >
-                                                {seedingAll ? 'Adding…' : 'Add Sample Data'}
-                                            </button>
-                                        )}
+                                        <button
+                                            type="button"
+                                            className="btn btn-primary"
+                                            disabled={seedingAll || seedPages.length === 0}
+                                            onClick={handleSeedAllSubmit}
+                                        >
+                                            {seedingAll ? 'Adding…' : 'Add Sample Data'}
+                                        </button>
                                     </div>
                                 </div>
                             )}
