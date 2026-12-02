@@ -74,6 +74,13 @@ class ImportDatasetTest extends TestCase
         $this->assertNotSame('IP-093', $sample->sku);
         $this->assertStringContainsString('4L', $sample->sku);
 
+        // Fractional sizes (e.g. 1 1/2in) generate clean native SKUs
+        $fractionSample = Product::where('dataset_code', 'IP-002')->first();
+        $this->assertNotNull($fractionSample);
+        $this->assertSame('Masking Tape 1 1/2in', $fractionSample->name);
+        $this->assertSame('inch', $fractionSample->receiving_unit);
+        $this->assertStringContainsString('1-1/2in', $fractionSample->sku);
+
         // Protected accounts remain intact
         $this->assertDatabaseHas('users', ['id' => $admin->id]);
         $this->assertDatabaseHas('users', ['id' => $defaultCashier->id, 'is_default' => true]);
