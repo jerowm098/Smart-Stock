@@ -12,7 +12,8 @@ import { get } from '../lib/api.js';
  *   - Unread tracking via localStorage timestamp: alinmang stock movement
  *     na mas bago kaysa sa huling "mark as read" ay unread ulit.
  *
- * Severity: stock <= 5 = critical, kung hindi = low (pareho ng lumang logic).
+ * Severity: stock <= 0 = critical (Critical Stock tab), otherwise = low (Low Stock tab),
+ * matching Stock Inventory and Dashboard stats.
  */
 
 const SEEN_KEY = 'smart-stock-alerts-seen-at';
@@ -23,7 +24,7 @@ function movementTime(alert) {
 }
 
 function severityOf(alert) {
-    return Number(alert.current_stock) <= 5 ? 'critical' : 'low';
+    return Number(alert.current_stock) <= 0 ? 'critical' : 'low';
 }
 
 function timeAgo(value) {
@@ -138,7 +139,15 @@ export default function NotificationBell() {
             <button
                 type="button"
                 className="notif-bell"
-                onClick={() => setOpen((value) => !value)}
+                onClick={() => {
+                    setOpen((value) => {
+                        const next = !value;
+                        if (next) {
+                            refresh();
+                        }
+                        return next;
+                    });
+                }}
                 aria-label={`Notifications${unread.length ? ` (${unread.length} unread)` : ''}`}
                 title="Low stock alerts"
             >
@@ -194,7 +203,15 @@ export default function NotificationBell() {
                                     className="notif-card"
                                     onClick={() => {
                                         setOpen(false);
-                                        navigate('/stock-in');
+                                        const targetTab = severity === 'critical' ? 'out' : 'low';
+                                        navigate(`/stock-in?tab=${targetTab}&product=${alert.id}`, {
+                                            state: {
+                                                fromAlert: true,
+                                                alertTab: targetTab,
+                                                alertProductId: alert.id,
+                                                alertNonce: Date.now(),
+                                            },
+                                        });
                                     }}
                                 >
                                     <span className="notif-card-body">

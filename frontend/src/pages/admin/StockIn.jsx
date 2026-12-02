@@ -471,6 +471,8 @@ const STOCK_TABS = [
     },
 ];
 
+const VALID_STOCK_TABS = new Set(STOCK_TABS.map((tab) => tab.key));
+
 function stockStateKey(product) {
     if (product.is_defect) {
         return 'defect';
@@ -522,6 +524,8 @@ export default function StockIn() {
     const [activeStat, setActiveStat] = useState(null);
     const [viewingStock, setViewingStock] = useState(null);
     const [stockTab, setStockTab] = useState('receive');
+    const [highlightId, setHighlightId] = useState(null);
+    const [highlightTrigger, setHighlightTrigger] = useState(0);
     const [products, setProducts] = useState([]);
     const [suppliers, setSuppliers] = useState([]);
     const [categoriesList, setCategoriesList] = useState([]);
@@ -922,6 +926,89 @@ export default function StockIn() {
     useEffect(() => {
         setActivityPage(1);
     }, [activity.length]);
+
+    // Deep-link from alert notifications (e.g. /stock-in?tab=low&product=12
+    // or /stock-in?tab=out&product=15): jump straight to the exact tab and
+    // highlight the target product row.
+    useEffect(() => {
+        const params = new URLSearchParams(location.search);
+        const tabParam = params.get('tab') || location.state?.alertTab || '';
+        const productParam = params.get('product') || location.state?.alertProductId || '';
+
+        if (tabParam && VALID_STOCK_TABS.has(tabParam)) {
+            setStockTab(tabParam);
+            setActiveStat(tabParam === 'low' || tabParam === 'out' ? tabParam : null);
+            setSearch('');
+            setCategoryFilter('');
+            setUnitFilter('');
+            setLevelFilter('');
+            setPage(1);
+        }
+
+        if (productParam) {
+            const parsedId = Number(productParam);
+            if (Number.isFinite(parsedId) && parsedId > 0) {
+                setHighlightId(parsedId);
+                setHighlightTrigger((n) => n + 1);
+            }
+        }
+    }, [location.search, location.state?.alertNonce, location.state?.alertTab, location.state?.alertProductId]);
+
+    // Locate the deep-linked product across pages, switch to its actual tab if
+    // its stock status changed, scroll smoothly to its row, and flash-highlight.
+    useEffect(() => {
+        if (loading || highlightId == null) {
+            return undefined;
+        }
+
+        const idx = sortedProducts.findIndex((p) => Number(p.id) === Number(highlightId));
+        if (idx === -1) {
+            if (hasActiveFilters) {
+                clearFilters();
+                return undefined;
+            }
+            const actual = products.find((p) => Number(p.id) === Number(highlightId));
+            if (actual) {
+                const actualKey = stockStateKey(actual);
+                const actualTab = actualKey === 'inactive'
+                    ? (actual.last_supplier_active === false ? 'inactive_supplier' : 'deactivated')
+                    : actualKey;
+                if (actualTab !== stockTab && VALID_STOCK_TABS.has(actualTab)) {
+                    setStockTab(actualTab);
+                    setActiveStat(actualTab === 'low' || actualTab === 'out' ? actualTab : null);
+                    return undefined;
+                }
+            }
+            return undefined;
+        }
+
+        const targetPage = Math.floor(idx / PRODUCTS_PER_PAGE) + 1;
+        if (safePage !== targetPage) {
+            setPage(targetPage);
+            return undefined;
+        }
+
+        const row = document.querySelector(`tr[data-product-id="${highlightId}"]`);
+        if (!row) {
+            return undefined;
+        }
+
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        row.classList.remove('row-flash');
+        void row.offsetWidth;
+        row.classList.add('row-flash');
+
+        const timer = setTimeout(() => {
+            row.classList.remove('row-flash');
+            setHighlightId(null);
+        }, 2400);
+
+        return () => {
+            clearTimeout(timer);
+            row.classList.remove('row-flash');
+        };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [loading, highlightId, highlightTrigger, sortedProducts, safePage]);
 
     useEffect(() => {
         if (!activeStat) return undefined;
@@ -1639,7 +1726,8 @@ export default function StockIn() {
                                 setActiveStat('products');
                                 setStockTab('all');
                                 clearFilters();
-                                setProductPage(1);
+                                setPage(1);
+                                if (location.search) navigate('/stock-in', { replace: true });
                                 stockTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                             }}
                         >
@@ -1655,7 +1743,8 @@ export default function StockIn() {
                                 setActiveStat(next === 'low' ? 'low' : null);
                                 setStockTab(next);
                                 clearFilters();
-                                setProductPage(1);
+                                setPage(1);
+                                if (location.search) navigate('/stock-in', { replace: true });
                                 stockTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                             }}
                         >
@@ -1671,7 +1760,8 @@ export default function StockIn() {
                                 setActiveStat(next === 'out' ? 'out' : null);
                                 setStockTab(next);
                                 clearFilters();
-                                setProductPage(1);
+                                setPage(1);
+                                if (location.search) navigate('/stock-in', { replace: true });
                                 stockTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                             }}
                         >
@@ -1777,7 +1867,9 @@ export default function StockIn() {
                                 className={`mode-tab${stockTab === tab.key ? ' is-active' : ''}`}
                                 onClick={() => {
                                     setStockTab(tab.key);
-                                    setProductPage(1);
+                                    setActiveStat(tab.key === 'low' || tab.key === 'out' ? tab.key : null);
+                                    setPage(1);
+                                    if (location.search) navigate('/stock-in', { replace: true });
                                 }}
                             >
                                 {tab.label}
@@ -1937,6 +2029,7 @@ export default function StockIn() {
                                     {pagedProducts.map((product) => (
                                         <tr
                                             key={product.id}
+                                            data-product-id={product.id}
                                             className={`row-clickable${!product.is_active ? ' row-inactive' : ''}`}
                                             onClick={() => setViewingStock(product)}
                                         >
