@@ -1987,6 +1987,15 @@ export default function StockIn() {
                                         </th>
                                         <th
                                             className="sort-header"
+                                            onClick={() => toggleSort('category')}
+                                        >
+                                            Category
+                                            <span className={`sort-indicator${sortBy === 'category' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'category' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
+                                        </th>
+                                        <th
+                                            className="sort-header"
                                             onClick={() => toggleSort('current_stock')}
                                         >
                                             <span className="sort-header-inner">
@@ -2004,17 +2013,6 @@ export default function StockIn() {
                                                 <span>Reorder<br />at</span>
                                                 <span className={`sort-indicator${sortBy === 'reorder_threshold' ? ' is-active' : ''}`} aria-hidden="true">
                                                     {sortBy === 'reorder_threshold' && sortDir === 'desc' ? '▼' : '▲'}
-                                                </span>
-                                            </span>
-                                        </th>
-                                        <th
-                                            className="sort-header"
-                                            onClick={() => toggleSort('last_received_at')}
-                                        >
-                                            <span className="sort-header-inner">
-                                                <span>Latest<br />received</span>
-                                                <span className={`sort-indicator${sortBy === 'last_received_at' ? ' is-active' : ''}`} aria-hidden="true">
-                                                    {sortBy === 'last_received_at' && sortDir === 'desc' ? '▼' : '▲'}
                                                 </span>
                                             </span>
                                         </th>
@@ -2042,14 +2040,9 @@ export default function StockIn() {
                                                 {highlight(product.name, search.trim())}
                                             </td>
                                             <td>{product.last_supplier_name || '—'}</td>
+                                            <td>{product.category ? highlight(product.category, search.trim()) : <span className="muted">—</span>}</td>
                                             <td>{product.current_stock}</td>
                                             <td>{product.reorder_threshold}</td>
-                                            <td className="txn-date" style={{ fontSize: '0.82em' }}>
-                                                {product.last_received_at
-                                                    ? timeAgo(product.last_received_at)
-                                                    : timeAgo(product.created_at)
-                                                }
-                                            </td>
                                             <td>
                                                 {(() => {
                                                     const st = stockStatusPill(product);
