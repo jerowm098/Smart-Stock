@@ -194,6 +194,9 @@ Route::middleware('auth')->group(function () {
     Route::post('/api/system/dev-mode/verify', [SystemResetController::class, 'verifyDevMode'])
         ->name('system.devMode.verify')
         ->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/system/seed-all', [SystemResetController::class, 'seedAll'])
+        ->name('system.seedAll')
+        ->middleware(EnsureUserIsAdmin::class);
 
     // User management API (Admin only) — BRD (Account Management)
     Route::get('/api/users', [UserController::class, 'list'])->name('users.index')->middleware(EnsureUserIsAdmin::class);

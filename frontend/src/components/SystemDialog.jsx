@@ -1,14 +1,110 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Modal from './Modal.jsx';
 import InfoTip from './InfoTip.jsx';
 import ConfirmDialog from './ConfirmDialog.jsx';
+import MessageDialog from './MessageDialog.jsx';
 import { get, post, put, validationMessages } from '../lib/api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { setDevMode, useDevMode } from '../lib/devMode.js';
 import { evaluatePassword } from '../lib/passwordStrength.js';
 
 const sanitizeName = (value) => value.replace(/[^A-Za-zÑñ ]/g, '');
+
+const SYSTEM_DATA_PAGES = [
+    { key: 'products', label: 'Stock Inventory & Products' },
+    { key: 'categories', label: 'Categories' },
+    { key: 'suppliers', label: 'Suppliers' },
+    { key: 'transactions', label: 'Transactions' },
+    { key: 'order_suggestions', label: 'Order Suggestions' },
+    { key: 'users', label: 'Users' },
+    { key: 'backups', label: 'Backups' },
+    { key: 'audit_logs', label: 'Audit Logs' },
+];
+
+const ALL_DATA_PAGE_KEYS = SYSTEM_DATA_PAGES.map((p) => p.key);
+
+function PageChecklist({ selected, onChange, disabled, label }) {
+    const selectAllRef = useRef(null);
+    const allSelected = selected.length === SYSTEM_DATA_PAGES.length;
+    const someSelected = selected.length > 0 && !allSelected;
+
+    useEffect(() => {
+        if (selectAllRef.current) {
+            selectAllRef.current.indeterminate = someSelected;
+        }
+    }, [someSelected]);
+
+    function toggleAll() {
+        onChange(allSelected ? [] : [...ALL_DATA_PAGE_KEYS]);
+    }
+
+    function toggleOne(key) {
+        onChange(
+            selected.includes(key)
+                ? selected.filter((k) => k !== key)
+                : [...selected, key],
+        );
+    }
+
+    return (
+        <div className="field">
+            {label && <span className="field-label">{label}</span>}
+            <div className="sample-select-toolbar">
+                <label className="sample-select-all">
+                    <input
+                        ref={selectAllRef}
+                        type="checkbox"
+                        className="sample-checkbox"
+                        checked={allSelected}
+                        disabled={disabled}
+                        onChange={toggleAll}
+                    />
+                    <span>Select all ({SYSTEM_DATA_PAGES.length})</span>
+                </label>
+                <span className="muted sample-select-count">
+                    {selected.length} of {SYSTEM_DATA_PAGES.length} selected
+                </span>
+            </div>
+
+            <div className="table-shell sample-preview-shell">
+                <div className="table-wrap">
+                    <table className="table sample-preview-table settings-page-checklist">
+                        <tbody>
+                            {SYSTEM_DATA_PAGES.map((pageItem) => {
+                                const checked = selected.includes(pageItem.key);
+                                return (
+                                    <tr
+                                        key={pageItem.key}
+                                        className={`row-clickable${checked ? ' is-selected' : ''}`}
+                                        onClick={() => {
+                                            if (!disabled) toggleOne(pageItem.key);
+                                        }}
+                                    >
+                                        <td
+                                            className="sample-check-col"
+                                            onClick={(e) => e.stopPropagation()}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                className="sample-checkbox"
+                                                checked={checked}
+                                                disabled={disabled}
+                                                aria-label={`Select ${pageItem.label}`}
+                                                onChange={() => toggleOne(pageItem.key)}
+                                            />
+                                        </td>
+                                        <td>{pageItem.label}</td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    );
+}
 
 /**
  * Unified System Settings modal (vertical-tab / split-pane settings dialog).
@@ -78,29 +174,74 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
         };
     }, [isAdmin]);
 
-    // Clear All Data tab state
+    // Clear All Data tab state (2-step wizard: 1 = verify password, 2 = select pages)
+    const [clearStep, setClearStep] = useState(1);
+    const [clearPages, setClearPages] = useState([...ALL_DATA_PAGE_KEYS]);
     const [clearPassword, setClearPassword] = useState('');
     const [showClearPassword, setShowClearPassword] = useState(false);
+    const [clearVerifying, setClearVerifying] = useState(false);
     const [clearing, setClearing] = useState(false);
     const [clearError, setClearError] = useState(null);
+    const [clearEmptyNotice, setClearEmptyNotice] = useState(null);
 
-    // Restore Backup tab state
+    // Restore Backup tab state (password-first wizard)
+    const [restoreStep, setRestoreStep] = useState(1);
     const [restoreFile, setRestoreFile] = useState(null);
     const [restorePassword, setRestorePassword] = useState('');
     const [showRestorePassword, setShowRestorePassword] = useState(false);
+    const [restoreVerifying, setRestoreVerifying] = useState(false);
     const [restoring, setRestoring] = useState(false);
     const [restoreError, setRestoreError] = useState(null);
     const [restoreConfirm, setRestoreConfirm] = useState(false);
 
-    // Dev Mode tab state
+    // Dev Mode tab state (password-first wizard)
     const devMode = useDevMode();
-    const [devPending, setDevPending] = useState(false);
+    const [devStep, setDevStep] = useState(1);
     const [devPassword, setDevPassword] = useState('');
     const [showDevPassword, setShowDevPassword] = useState(false);
     const [devVerifying, setDevVerifying] = useState(false);
     const [devError, setDevError] = useState(null);
+    const [seedPages, setSeedPages] = useState([...ALL_DATA_PAGE_KEYS]);
+    const [seedingAll, setSeedingAll] = useState(false);
+    const [seedError, setSeedError] = useState(null);
 
-    const busy = saving || clearing || devVerifying || restoring;
+    const busy = saving || clearing || clearVerifying || restoreVerifying || devVerifying || seedingAll || restoring;
+
+    useEffect(() => {
+        if (activeTab !== 'clear-all') {
+            setClearStep(1);
+            setClearError(null);
+        }
+        if (activeTab !== 'restore') {
+            setRestoreStep(1);
+            setRestoreError(null);
+        }
+        if (activeTab !== 'dev-mode') {
+            setDevStep(1);
+            setDevError(null);
+            setSeedError(null);
+        }
+    }, [activeTab]);
+
+    async function handleRestorePasswordNext(event) {
+        event.preventDefault();
+        setRestoreError(null);
+
+        if (!restorePassword.trim()) {
+            setRestoreError('Please enter your current password to confirm.');
+            return;
+        }
+
+        setRestoreVerifying(true);
+        try {
+            await post('/api/system/dev-mode/verify', { password: restorePassword });
+            setRestoreStep(2);
+        } catch (err) {
+            setRestoreError(validationMessages(err)[0] ?? err.message ?? 'The password you entered is incorrect.');
+        } finally {
+            setRestoreVerifying(false);
+        }
+    }
 
     async function handleRestoreSubmit(event) {
         event.preventDefault();
@@ -111,6 +252,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
             return;
         }
         if (!restorePassword.trim()) {
+            setRestoreStep(1);
             setRestoreError('Please enter your current password to confirm.');
             return;
         }
@@ -129,21 +271,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
         }
     }
 
-    function handleDevToggle() {
-        setDevError(null);
-        setDevPassword('');
-        setShowDevPassword(false);
-        if (devMode) {
-            // Turning OFF needs no password: hides every "Add sample data" option.
-            setDevMode(false);
-            setDevPending(false);
-            return;
-        }
-        // Turning ON reveals the password input; it only activates after verification.
-        setDevPending((pending) => !pending);
-    }
-
-    async function handleDevSubmit(event) {
+    async function handleDevPasswordNext(event) {
         event.preventDefault();
         setDevError(null);
 
@@ -155,15 +283,23 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
         setDevVerifying(true);
         try {
             await post('/api/system/dev-mode/verify', { password: devPassword });
-            setDevMode(true);
-            setDevPending(false);
-            setDevPassword('');
-            onDevModeChanged?.('Dev Mode is ON. "Add sample data" options are now visible.');
+            setDevStep(2);
         } catch (err) {
-            setDevError(validationMessages(err)[0] ?? err.message ?? 'Could not enable Dev Mode.');
+            setDevError(validationMessages(err)[0] ?? err.message ?? 'The password you entered is incorrect.');
         } finally {
             setDevVerifying(false);
         }
+    }
+
+    function handleDevToggle() {
+        setSeedError(null);
+        if (devMode) {
+            setDevMode(false);
+            onDevModeChanged?.('Dev Mode is OFF. Sample data options are now hidden.');
+            return;
+        }
+        setDevMode(true);
+        onDevModeChanged?.('Dev Mode is ON. Sample data options are now visible.');
     }
 
     const isCashierSubTab = isAdmin && accountSubTab === 'cashier';
@@ -256,7 +392,25 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
         await submitAccountUpdate();
     }
 
-    async function handleClearAllSubmit(event) {
+    async function handleSeedAllSubmit() {
+        setSeedError(null);
+        if (seedPages.length === 0) {
+            setSeedError('Please select at least one page to add sample data.');
+            return;
+        }
+
+        setSeedingAll(true);
+        try {
+            const response = await post('/api/system/seed-all', { pages: seedPages });
+            onCleared?.(response?.message ?? 'Sample data added successfully.');
+        } catch (err) {
+            setSeedError(validationMessages(err)[0] ?? err.message ?? 'Could not add sample data.');
+        } finally {
+            setSeedingAll(false);
+        }
+    }
+
+    async function handleClearPasswordNext(event) {
         event.preventDefault();
         setClearError(null);
 
@@ -265,9 +419,45 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
             return;
         }
 
+        setClearVerifying(true);
+        try {
+            await post('/api/system/dev-mode/verify', { password: clearPassword });
+            setClearStep(2);
+        } catch (err) {
+            setClearError(validationMessages(err)[0] ?? err.message ?? 'The password you entered is incorrect.');
+        } finally {
+            setClearVerifying(false);
+        }
+    }
+
+    async function handleClearAllSubmit(event) {
+        event.preventDefault();
+        setClearError(null);
+
+        if (clearPages.length === 0) {
+            setClearError('Please select at least one page to clear.');
+            return;
+        }
+
+        if (!clearPassword.trim()) {
+            setClearStep(1);
+            setClearError('Please enter your current password to confirm.');
+            return;
+        }
+
         setClearing(true);
         try {
-            const response = await post('/api/system/clear-all', { password: clearPassword });
+            const response = await post('/api/system/clear-all', {
+                password: clearPassword,
+                pages: clearPages,
+            });
+            if (response?.nothing_to_clear) {
+                setClearEmptyNotice({
+                    title: 'No data to clear',
+                    description: response?.message ?? 'There is no data to clear on the selected pages.',
+                });
+                return;
+            }
             onCleared?.(response?.message ?? 'All system data has been cleared.');
         } catch (err) {
             setClearError(validationMessages(err)[0] ?? err.message ?? 'Could not clear system data.');
@@ -285,7 +475,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                 className="modal-system-settings"
                 loading={busy}
                 onClose={() => {
-                    if (!busy && !strengthConfirm) onClose?.();
+                    if (!busy && !strengthConfirm && !clearEmptyNotice) onClose?.();
                 }}
             >
             <div className="settings-modal">
@@ -321,23 +511,6 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                             <button
                                 type="button"
                                 role="tab"
-                                aria-selected={activeTab === 'dev-mode'}
-                                className={`settings-tab${activeTab === 'dev-mode' ? ' is-active' : ''}`}
-                                disabled={busy}
-                                onClick={() => setActiveTab('dev-mode')}
-                            >
-                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                    <path d="m16 18 6-6-6-6" />
-                                    <path d="m8 6-6 6 6 6" />
-                                </svg>
-                                <span>Dev Mode</span>
-                            </button>
-                        )}
-
-                        {isAdmin && (
-                            <button
-                                type="button"
-                                role="tab"
                                 aria-selected={activeTab === 'restore'}
                                 className={`settings-tab${activeTab === 'restore' ? ' is-active' : ''}`}
                                 disabled={busy}
@@ -349,6 +522,23 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                     <path d="M12 3v12" />
                                 </svg>
                                 <span>Restore Backup</span>
+                            </button>
+                        )}
+
+                        {isAdmin && (
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={activeTab === 'dev-mode'}
+                                className={`settings-tab${activeTab === 'dev-mode' ? ' is-active' : ''}`}
+                                disabled={busy}
+                                onClick={() => setActiveTab('dev-mode')}
+                            >
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="m16 18 6-6-6-6" />
+                                    <path d="m8 6-6 6 6 6" />
+                                </svg>
+                                <span>Dev Mode</span>
                             </button>
                         )}
 
@@ -642,68 +832,108 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                 <p className="muted">Show or hide kebab menu options (Add sample data, Delete all, Clear activity) and allow ₱0.00 pricing across the system.</p>
                             </header>
 
-                            <form className="form" onSubmit={handleDevSubmit}>
-                                <div className="dev-switch-row">
-                                    <div>
-                                        <strong>Dev Mode</strong>
-                                        <small>{devMode ? 'ON: sample data options are visible.' : 'OFF: sample data options are hidden.'}</small>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        role="switch"
-                                        aria-checked={devMode || devPending}
-                                        aria-label="Toggle Dev Mode"
-                                        className={`dev-switch${devMode || devPending ? ' is-on' : ''}`}
-                                        disabled={devVerifying}
-                                        onClick={handleDevToggle}
-                                    />
-                                </div>
+                            {devStep === 1 ? (
+                                <form className="form" onSubmit={handleDevPasswordNext}>
+                                    <label className="field">
+                                        <span className="field-label">
+                                            Enter your password to confirm <span className="text-danger">*</span>
+                                        </span>
+                                        <div className="input-with-action">
+                                            <input
+                                                type={showDevPassword ? 'text' : 'password'}
+                                                required
+                                                autoComplete="current-password"
+                                                placeholder="******"
+                                                value={devPassword}
+                                                onChange={(event) => {
+                                                    setDevPassword(event.target.value);
+                                                    setDevError(null);
+                                                }}
+                                                disabled={devVerifying}
+                                            />
+                                            <button
+                                                type="button"
+                                                className="input-action"
+                                                onClick={() => setShowDevPassword((visible) => !visible)}
+                                                disabled={devVerifying}
+                                            >
+                                                {showDevPassword ? 'Hide' : 'Show'}
+                                            </button>
+                                        </div>
+                                    </label>
 
-                                {devPending && !devMode && (
-                                    <>
-                                        <label className="field">
-                                            <span className="field-label">
-                                                Enter your password to confirm <span className="text-danger">*</span>
-                                            </span>
-                                            <div className="input-with-action">
-                                                <input
-                                                    type={showDevPassword ? 'text' : 'password'}
-                                                    required
-                                                    autoComplete="current-password"
-                                                    placeholder="******"
-                                                    value={devPassword}
-                                                    onChange={(event) => {
-                                                        setDevPassword(event.target.value);
-                                                        setDevError(null);
-                                                    }}
-                                                    disabled={devVerifying}
-                                                />
-                                                <button
-                                                    type="button"
-                                                    className="input-action"
-                                                    onClick={() => setShowDevPassword((visible) => !visible)}
-                                                    disabled={devVerifying}
-                                                >
-                                                    {showDevPassword ? 'Hide' : 'Show'}
-                                                </button>
-                                            </div>
-                                        </label>
+                                    {devError && <div className="alert alert-error" role="alert"><span>{devError}</span></div>}
 
-                                        {devError && <div className="alert alert-error" role="alert"><span>{devError}</span></div>}
-                                    </>
-                                )}
-
-                                <div className="modal-actions modal-actions-end">
-                                    <button type="button" className="btn btn-ghost" onClick={onClose} disabled={devVerifying}>
-                                        Cancel
-                                    </button>
-                                    {devPending && !devMode && (
-                                        <button type="submit" className="btn btn-primary" disabled={devVerifying || !devPassword}>
-                                            {devVerifying ? 'Verifying…' : 'Enable Dev Mode'}
+                                    <div className="modal-actions modal-actions-end">
+                                        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={devVerifying}>
+                                            Cancel
                                         </button>
+                                        <button type="submit" className="btn btn-primary" disabled={devVerifying || !devPassword}>
+                                            {devVerifying ? 'Verifying…' : 'Continue'}
+                                        </button>
+                                    </div>
+                                </form>
+                            ) : (
+                                <div className="form">
+                                    <div className="dev-switch-row">
+                                        <div>
+                                            <strong>Dev Mode</strong>
+                                            <small>{devMode ? 'ON: sample data options are visible.' : 'OFF: sample data options are hidden.'}</small>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            role="switch"
+                                            aria-checked={devMode}
+                                            aria-label="Toggle Dev Mode"
+                                            className={`dev-switch${devMode ? ' is-on' : ''}`}
+                                            disabled={seedingAll}
+                                            onClick={handleDevToggle}
+                                        />
+                                    </div>
+
+                                    {devMode && (
+                                        <>
+                                            <PageChecklist
+                                                label="Overall add sample data (select pages)"
+                                                selected={seedPages}
+                                                onChange={(next) => {
+                                                    setSeedPages(next);
+                                                    setSeedError(null);
+                                                }}
+                                                disabled={seedingAll}
+                                            />
+                                            {seedError && <div className="alert alert-error" role="alert"><span>{seedError}</span></div>}
+                                        </>
                                     )}
+
+                                    <div className="modal-actions modal-actions-end">
+                                        <button
+                                            type="button"
+                                            className="btn btn-ghost"
+                                            onClick={() => {
+                                                setDevStep(1);
+                                                setSeedError(null);
+                                            }}
+                                            disabled={seedingAll}
+                                        >
+                                            Back
+                                        </button>
+                                        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={seedingAll}>
+                                            Cancel
+                                        </button>
+                                        {devMode && (
+                                            <button
+                                                type="button"
+                                                className="btn btn-primary"
+                                                disabled={seedingAll || seedPages.length === 0}
+                                                onClick={handleSeedAllSubmit}
+                                            >
+                                                {seedingAll ? 'Adding…' : 'Add Sample Data'}
+                                            </button>
+                                        )}
+                                    </div>
                                 </div>
-                            </form>
+                            )}
                         </div>
                     )}
 
@@ -714,87 +944,109 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                 <p className="muted">Import a backup file downloaded from the Backups page to restore your system data.</p>
                             </header>
 
-                            <form
-                                className="form"
-                                onSubmit={(event) => {
-                                    event.preventDefault();
-                                    setRestoreError(null);
-                                    if (!restoreFile) {
-                                        setRestoreError('Please choose a backup file (.json) to restore.');
-                                        return;
-                                    }
-                                    if (!restorePassword.trim()) {
-                                        setRestoreError('Please enter your current password to confirm.');
-                                        return;
-                                    }
-                                    setRestoreConfirm(true);
-                                }}
-                            >
-                                <div className="settings-danger-box">
-                                    <span className="settings-danger-icon" aria-hidden="true">
-                                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z M12 9v4 M12 17h.01" />
-                                        </svg>
-                                    </span>
-                                    <p>
-                                        Restoring replaces the current products, suppliers, stock records, sales and other users with the contents of the backup file. Your signed-in admin account (<strong>@{user?.username}</strong>) will stay intact. This action cannot be undone.
-                                    </p>
-                                </div>
+                            {restoreStep === 1 ? (
+                                <form className="form" onSubmit={handleRestorePasswordNext}>
+                                    <div className="settings-danger-box">
+                                        <span className="settings-danger-icon" aria-hidden="true">
+                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z M12 9v4 M12 17h.01" />
+                                            </svg>
+                                        </span>
+                                        <p>
+                                            Restoring replaces the current products, suppliers, stock records, sales and other users with the contents of the backup file. Your signed-in admin account (<strong>@{user?.username}</strong>) will stay intact. This action cannot be undone.
+                                        </p>
+                                    </div>
 
-                                <label className="field">
-                                    <span className="field-label">
-                                        Backup file (.json) <span className="text-danger">*</span>
-                                    </span>
-                                    <input
-                                        type="file"
-                                        accept=".json,application/json"
-                                        onChange={(event) => {
-                                            setRestoreFile(event.target.files?.[0] ?? null);
-                                            setRestoreError(null);
-                                        }}
-                                        disabled={restoring}
-                                    />
-                                </label>
+                                    <label className="field">
+                                        <span className="field-label">
+                                            Enter your password to confirm <span className="text-danger">*</span>
+                                        </span>
+                                        <div className="input-with-action">
+                                            <input
+                                                type={showRestorePassword ? 'text' : 'password'}
+                                                required
+                                                autoComplete="current-password"
+                                                placeholder="******"
+                                                value={restorePassword}
+                                                onChange={(event) => {
+                                                    setRestorePassword(event.target.value);
+                                                    setRestoreError(null);
+                                                }}
+                                                disabled={restoreVerifying}
+                                            />
+                                            <button
+                                                type="button"
+                                                className="input-action"
+                                                onClick={() => setShowRestorePassword((visible) => !visible)}
+                                                disabled={restoreVerifying}
+                                            >
+                                                {showRestorePassword ? 'Hide' : 'Show'}
+                                            </button>
+                                        </div>
+                                    </label>
 
-                                <label className="field">
-                                    <span className="field-label">
-                                        Enter your password to confirm <span className="text-danger">*</span>
-                                    </span>
-                                    <div className="input-with-action">
+                                    {restoreError && <div className="alert alert-error" role="alert"><span>{restoreError}</span></div>}
+
+                                    <div className="modal-actions modal-actions-end">
+                                        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={restoreVerifying}>
+                                            Cancel
+                                        </button>
+                                        <button type="submit" className="btn btn-primary" disabled={restoreVerifying || !restorePassword}>
+                                            {restoreVerifying ? 'Verifying…' : 'Continue'}
+                                        </button>
+                                    </div>
+                                </form>
+                            ) : (
+                                <form
+                                    className="form"
+                                    onSubmit={(event) => {
+                                        event.preventDefault();
+                                        setRestoreError(null);
+                                        if (!restoreFile) {
+                                            setRestoreError('Please choose a backup file (.json) to restore.');
+                                            return;
+                                        }
+                                        setRestoreConfirm(true);
+                                    }}
+                                >
+                                    <label className="field">
+                                        <span className="field-label">
+                                            Backup file (.json) <span className="text-danger">*</span>
+                                        </span>
                                         <input
-                                            type={showRestorePassword ? 'text' : 'password'}
-                                            required
-                                            autoComplete="current-password"
-                                            placeholder="******"
-                                            value={restorePassword}
+                                            type="file"
+                                            accept=".json,application/json"
                                             onChange={(event) => {
-                                                setRestorePassword(event.target.value);
+                                                setRestoreFile(event.target.files?.[0] ?? null);
                                                 setRestoreError(null);
                                             }}
                                             disabled={restoring}
                                         />
+                                    </label>
+
+                                    {restoreError && <div className="alert alert-error" role="alert"><span>{restoreError}</span></div>}
+
+                                    <div className="modal-actions modal-actions-end">
                                         <button
                                             type="button"
-                                            className="input-action"
-                                            onClick={() => setShowRestorePassword((visible) => !visible)}
+                                            className="btn btn-ghost"
+                                            onClick={() => {
+                                                setRestoreStep(1);
+                                                setRestoreError(null);
+                                            }}
                                             disabled={restoring}
                                         >
-                                            {showRestorePassword ? 'Hide' : 'Show'}
+                                            Back
+                                        </button>
+                                        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={restoring}>
+                                            Cancel
+                                        </button>
+                                        <button type="submit" className="btn btn-primary" disabled={restoring || !restoreFile}>
+                                            {restoring ? 'Restoring…' : 'Restore Backup'}
                                         </button>
                                     </div>
-                                </label>
-
-                                {restoreError && <div className="alert alert-error" role="alert"><span>{restoreError}</span></div>}
-
-                                <div className="modal-actions modal-actions-end">
-                                    <button type="button" className="btn btn-ghost" onClick={onClose} disabled={restoring}>
-                                        Cancel
-                                    </button>
-                                    <button type="submit" className="btn btn-primary" disabled={restoring || !restoreFile || !restorePassword}>
-                                        {restoring ? 'Restoring…' : 'Restore Backup'}
-                                    </button>
-                                </div>
-                            </form>
+                                </form>
+                            )}
                         </div>
                     )}
 
@@ -802,60 +1054,100 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                         <div className="settings-pane" role="tabpanel" aria-label="Clear All Data">
                             <header className="settings-pane-head">
                                 <h4>Clear All Data</h4>
-                                <p className="muted">Permanently reset all operational and catalog records across the system.</p>
+                                <p className="muted">Permanently reset operational and catalog records across the system.</p>
                             </header>
 
-                            <form className="form" onSubmit={handleClearAllSubmit}>
-                                <div className="settings-danger-box">
-                                    <span className="settings-danger-icon" aria-hidden="true">
-                                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z M12 9v4 M12 17h.01" />
-                                        </svg>
-                                    </span>
-                                    <p>
-                                        This permanently clears all data across every page. Your default admin account (<strong>@{user?.username}</strong>) and default cashier account will stay intact. This action cannot be undone.
-                                    </p>
-                                </div>
+                            {clearStep === 1 ? (
+                                <form className="form" onSubmit={handleClearPasswordNext}>
+                                    <div className="settings-danger-box">
+                                        <span className="settings-danger-icon" aria-hidden="true">
+                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z M12 9v4 M12 17h.01" />
+                                            </svg>
+                                        </span>
+                                        <p>
+                                            This permanently clears data on the selected pages. Your default admin account (<strong>@{user?.username}</strong>) and default cashier account will stay intact. This action cannot be undone.
+                                        </p>
+                                    </div>
 
-                                <label className="field">
-                                    <span className="field-label">
-                                        Enter your password to confirm <span className="text-danger">*</span>
-                                    </span>
-                                    <div className="input-with-action">
-                                        <input
-                                            type={showClearPassword ? 'text' : 'password'}
-                                            required
-                                            autoComplete="current-password"
-                                            placeholder="******"
-                                            value={clearPassword}
-                                            onChange={(event) => {
-                                                setClearPassword(event.target.value);
+                                    <label className="field">
+                                        <span className="field-label">
+                                            Enter your password to confirm <span className="text-danger">*</span>
+                                        </span>
+                                        <div className="input-with-action">
+                                            <input
+                                                type={showClearPassword ? 'text' : 'password'}
+                                                required
+                                                autoComplete="current-password"
+                                                placeholder="******"
+                                                value={clearPassword}
+                                                onChange={(event) => {
+                                                    setClearPassword(event.target.value);
+                                                    setClearError(null);
+                                                }}
+                                                disabled={clearVerifying}
+                                            />
+                                            <button
+                                                type="button"
+                                                className="input-action"
+                                                onClick={() => setShowClearPassword((visible) => !visible)}
+                                                disabled={clearVerifying}
+                                            >
+                                                {showClearPassword ? 'Hide' : 'Show'}
+                                            </button>
+                                        </div>
+                                    </label>
+
+                                    {clearError && <div className="alert alert-error" role="alert"><span>{clearError}</span></div>}
+
+                                    <div className="modal-actions modal-actions-end">
+                                        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={clearVerifying}>
+                                            Cancel
+                                        </button>
+                                        <button type="submit" className="btn btn-primary" disabled={clearVerifying || !clearPassword}>
+                                            {clearVerifying ? 'Verifying…' : 'Continue'}
+                                        </button>
+                                    </div>
+                                </form>
+                            ) : (
+                                <form className="form" onSubmit={handleClearAllSubmit}>
+                                    <PageChecklist
+                                        label="Select pages to clear"
+                                        selected={clearPages}
+                                        onChange={(next) => {
+                                            setClearPages(next);
+                                            setClearError(null);
+                                        }}
+                                        disabled={clearing}
+                                    />
+
+                                    {clearError && <div className="alert alert-error" role="alert"><span>{clearError}</span></div>}
+
+                                    <div className="modal-actions modal-actions-end">
+                                        <button
+                                            type="button"
+                                            className="btn btn-ghost"
+                                            onClick={() => {
+                                                setClearStep(1);
                                                 setClearError(null);
                                             }}
                                             disabled={clearing}
-                                        />
-                                        <button
-                                            type="button"
-                                            className="input-action"
-                                            onClick={() => setShowClearPassword((visible) => !visible)}
-                                            disabled={clearing}
                                         >
-                                            {showClearPassword ? 'Hide' : 'Show'}
+                                            Back
+                                        </button>
+                                        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={clearing}>
+                                            Cancel
+                                        </button>
+                                        <button type="submit" className="btn btn-danger" disabled={clearing || clearPages.length === 0}>
+                                            {clearing
+                                                ? 'Clearing…'
+                                                : clearPages.length === SYSTEM_DATA_PAGES.length
+                                                    ? 'Clear All Data'
+                                                    : 'Clear Selected Data'}
                                         </button>
                                     </div>
-                                </label>
-
-                                {clearError && <div className="alert alert-error" role="alert"><span>{clearError}</span></div>}
-
-                                <div className="modal-actions modal-actions-end">
-                                    <button type="button" className="btn btn-ghost" onClick={onClose} disabled={clearing}>
-                                        Cancel
-                                    </button>
-                                    <button type="submit" className="btn btn-danger" disabled={clearing || !clearPassword}>
-                                        {clearing ? 'Clearing…' : 'Clear All Data'}
-                                    </button>
-                                </div>
-                            </form>
+                                </form>
+                            )}
                         </div>
                     )}
                 </div>
@@ -886,6 +1178,14 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                     loading={saving}
                     onCancel={() => setStrengthConfirm(null)}
                     onConfirm={submitAccountUpdate}
+                />
+            )}
+            {clearEmptyNotice && (
+                <MessageDialog
+                    tone="info"
+                    title={clearEmptyNotice.title}
+                    description={clearEmptyNotice.description}
+                    onClose={() => setClearEmptyNotice(null)}
                 />
             )}
         </>,
