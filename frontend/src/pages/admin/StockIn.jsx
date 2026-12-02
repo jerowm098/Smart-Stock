@@ -568,8 +568,10 @@ export default function StockIn() {
     const reorderTouchedRef = useRef(false);
     const unitTouchedRef = useRef(false);
     const categoryTouchedRef = useRef(false);
+    const draftRestoredRef = useRef(false);
     const [showAllUnits, setShowAllUnits] = useState(false);
     const [showAllCategories, setShowAllCategories] = useState(false);
+    const [draftSupplierName, setDraftSupplierName] = useState('');
     const [placeholderSample, setPlaceholderSample] = useState(() =>
         loadSavedPlaceholder('smartstock.placeholder.product', RECEIVE_PLACEHOLDER_POOL[0]),
     );
@@ -727,12 +729,6 @@ export default function StockIn() {
 
             const s = response.suggestion || {};
             setSuggestions({ sku: s.sku || '', category: s.category || '' });
-            if (s.category && !categoryTouchedRef.current) {
-                setAddForm((current) => {
-                    if (categoryTouchedRef.current) return current;
-                    return { ...current, category: s.category };
-                });
-            }
             lastSuggestedName.current = key;
         } catch {
             if (currentNameRef.current === key) {
@@ -1117,14 +1113,20 @@ export default function StockIn() {
     }
 
     function navigateFromReceiveModal(targetPath) {
+        const pickedSupplierName =
+            suppliers.find((s) => String(s.id) === String(addForm.supplier_id))?.name
+            || draftSupplierName
+            || '';
         try {
             sessionStorage.setItem(
                 RECEIVE_DRAFT_KEY,
                 JSON.stringify({
                     addForm,
+                    draftSupplierName: pickedSupplierName,
                     suggestions,
                     showAllUnits,
                     showAllCategories,
+                    addAttempted: true,
                     reorderTouched: reorderTouchedRef.current,
                     unitTouched: unitTouchedRef.current,
                     categoryTouched: categoryTouchedRef.current,
@@ -1137,44 +1139,41 @@ export default function StockIn() {
     // Re-open Receive New Stock modal with preserved form draft when returning
     // via the Back button after adding a supplier or category.
     useEffect(() => {
-        if (!location.state?.reopenReceiveModal) return;
+        if (!location.state?.reopenReceiveModal || draftRestoredRef.current) return;
+        draftRestoredRef.current = true;
 
+        let restoredAttempted = true;
         try {
             const raw = sessionStorage.getItem(RECEIVE_DRAFT_KEY);
-            sessionStorage.removeItem(RECEIVE_DRAFT_KEY);
             if (raw) {
                 const draft = JSON.parse(raw);
-                const restoredForm = { ...EMPTY_ADD_FORM, ...(draft?.addForm ?? {}) };
+                const restoredForm = {
+                    ...EMPTY_ADD_FORM,
+                    ...(draft?.addForm ?? {}),
+                    supplier_id: draft?.addForm?.supplier_id != null ? String(draft.addForm.supplier_id) : '',
+                    category: draft?.addForm?.category != null ? String(draft.addForm.category) : '',
+                };
                 setAddForm(restoredForm);
+                setDraftSupplierName(String(draft?.draftSupplierName ?? ''));
                 setSuggestions(draft?.suggestions ?? {});
                 setShowAllUnits(Boolean(draft?.showAllUnits));
                 setShowAllCategories(Boolean(draft?.showAllCategories));
+                restoredAttempted = draft?.addAttempted !== undefined ? Boolean(draft.addAttempted) : true;
                 currentNameRef.current = '';
                 lastSuggestedName.current = '';
                 reorderTouchedRef.current = Boolean(draft?.reorderTouched);
                 unitTouchedRef.current = Boolean(draft?.unitTouched);
                 categoryTouchedRef.current = Boolean(draft?.categoryTouched);
+                sessionStorage.removeItem(RECEIVE_DRAFT_KEY);
             }
         } catch {}
 
-        setAddAttempted(false);
+        setAddAttempted(restoredAttempted);
         setAddError(null);
         setAddFieldErrors({});
         setAddOpen(true);
         navigate('/stock-in', { replace: true, state: null });
     }, [location.state?.reopenReceiveModal, navigate]);
-
-    // Auto-match smart category suggestion once categories load (e.g. right after
-    // returning from Categories via Back while a product name is already typed).
-    useEffect(() => {
-        if (!addOpen || categoriesList.length === 0 || categoryTouchedRef.current) return;
-        const catMatch = matchCategorySuggestion(addForm.name, dropdownCategories);
-        if (!catMatch) return;
-        setAddForm((current) => {
-            if (categoryTouchedRef.current || current.category === catMatch) return current;
-            return { ...current, category: catMatch };
-        });
-    }, [addOpen, addForm.name, categoriesList.length, dropdownCategories]);
 
     // Merge the ghost hints into any field left blank, so the preview values
     // are used on submit even though they were only placeholders. Anything the
@@ -1213,13 +1212,12 @@ export default function StockIn() {
         });
     }
 
-    // Tab on the product-name field commits both hints at once.
+    // Tab on the product-name field commits the SKU hint only; category stays
+    // manual so the dropdown never auto-selects without user choice.
     function acceptAllSuggestions() {
-        const listedCategory = resolveListedCategory(suggestions.category);
         setAddForm((current) => ({
             ...current,
             sku: current.sku || suggestions.sku || '',
-            category: current.category || listedCategory || '',
         }));
     }
 
@@ -1414,13 +1412,18 @@ export default function StockIn() {
     async function handleAdjust(event) {
         event.preventDefault();
         if (!adjustProduct) return;
+        const parsedDelta = Number(adjustForm.delta);
+        if (!Number.isInteger(parsedDelta) || parsedDelta >= 0) {
+            setAdjustError('Delta must be a negative whole number (e.g. -1, -2).');
+            return;
+        }
         setAdjustSaving(true);
         setAdjustError(null);
 
         try {
             const response = await post('/api/inventory/adjust', {
                 product_id: adjustProduct.id,
-                delta: Number(adjustForm.delta),
+                delta: parsedDelta,
                 reason: adjustForm.reason,
                 reason_note: adjustForm.reason_note || null,
             });
@@ -2357,13 +2360,26 @@ export default function StockIn() {
                                     Delta <span className="text-danger">*</span>
                                 </span>
                                 <input
-                                    type="number"
+                                    type="text"
+                                    inputMode="numeric"
                                     className="input"
                                     required
-                                    step="1"
-                                    placeholder="e.g. -2 or 5"
+                                    placeholder="e.g. -2"
                                     value={adjustForm.delta}
-                                    onChange={(event) => setAdjustForm((c) => ({ ...c, delta: event.target.value }))}
+                                    onChange={(event) => {
+                                        const raw = event.target.value;
+                                        if (raw === '' || raw === '-') {
+                                            setAdjustForm((c) => ({ ...c, delta: raw }));
+                                            setAdjustError(null);
+                                            return;
+                                        }
+                                        const digits = raw.replace(/[^0-9]/g, '').replace(/^0+/, '');
+                                        setAdjustForm((c) => ({
+                                            ...c,
+                                            delta: digits ? `-${digits}` : '',
+                                        }));
+                                        setAdjustError(null);
+                                    }}
                                 />
                             </label>
                             <label className="field">
@@ -2391,8 +2407,6 @@ export default function StockIn() {
                                 onChange={(event) => setAdjustForm((c) => ({ ...c, reason_note: event.target.value }))}
                             />
                         </label>
-
-                        {adjustError && <div className="alert alert-error" role="alert"><span>{adjustError}</span></div>}
 
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={() => setAdjustProduct(null)}>Cancel</button>
@@ -2465,11 +2479,6 @@ export default function StockIn() {
                                                 setReceiveFieldErrors((prev) => ({ ...prev, name: undefined }));
                                             }}
                                         />
-                                        {receiveFieldErrors.name && (
-                                            <span className="field-note field-error-inline" role="alert">
-                                                {receiveFieldErrors.name}
-                                            </span>
-                                        )}
                                     </label>
                                     <span aria-hidden="true" />
                                 </div>
@@ -2542,11 +2551,6 @@ export default function StockIn() {
                                                 setReceiveFieldErrors((prev) => ({ ...prev, sku: undefined }));
                                             }}
                                         />
-                                        {receiveFieldErrors.sku && (
-                                            <span className="field-note field-error-inline" role="alert">
-                                                {receiveFieldErrors.sku}
-                                            </span>
-                                        )}
                                     </label>
                                     <span aria-hidden="true" />
                                 </div>
@@ -2601,12 +2605,6 @@ export default function StockIn() {
                                 </label>
                             </div>
                         </div>
-
-                        {receiveError && (
-                            <span className="field-note field-error-inline field-error-center" role="alert">
-                                {receiveError}
-                            </span>
-                        )}
 
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={resetReceive}>Cancel</button>
@@ -2715,13 +2713,6 @@ export default function StockIn() {
                             </label>
                         </div>
 
-                        {addStockError && (
-                            <div className="alert alert-error" role="alert">
-                                <span>{addStockError}</span>
-                                <FieldError messages={addStockFieldErrors} />
-                            </div>
-                        )}
-
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={resetAddStock}>Cancel</button>
                             <button type="submit" className="btn btn-primary" disabled={addStockSubmitting}>
@@ -2767,16 +2758,12 @@ export default function StockIn() {
                                             onChange={(event) => {
                                                 const nextName = event.target.value;
                                                 const rule = matchUnitSuggestion(nextName);
-                                                const catMatch = matchCategorySuggestion(nextName, dropdownCategories);
                                                 setShowAllUnits(false);
                                                 setShowAllCategories(false);
                                                 setAddForm((current) => {
                                                     const next = { ...current, name: nextName };
                                                     if (!unitTouchedRef.current && rule) {
                                                         next.unit_choice = rule.defaultUnit;
-                                                    }
-                                                    if (!categoryTouchedRef.current && categoriesList.length > 0 && catMatch) {
-                                                        next.category = catMatch;
                                                     }
                                                     return next;
                                                 });
@@ -2786,11 +2773,6 @@ export default function StockIn() {
                                             }}
                                             onKeyDown={handleNameTab}
                                         />
-                                        {addFieldErrors.new_product_name && (
-                                            <span className="field-note field-error-inline" role="alert">
-                                                {addFieldErrors.new_product_name}
-                                            </span>
-                                        )}
                                     </label>
                                     <span aria-hidden="true" />
                                 </div>
@@ -2922,15 +2904,29 @@ export default function StockIn() {
                                     <label className="field">
                                         <span className="field-label">Reorder threshold <InfoTip text="Low-stock alert threshold for this product. Defaults to half of Quantity received." /></span>
                                         <input
-                                            type="number"
-                                            min="0"
-                                            step="1"
+                                            type="text"
+                                            inputMode="numeric"
                                             placeholder={placeholderSample.reorder}
                                             value={addForm.reorder_threshold}
+                                            onKeyDown={(event) => {
+                                                if (event.key === '-') {
+                                                    event.preventDefault();
+                                                    setAddFieldErrors((prev) => ({
+                                                        ...prev,
+                                                        reorder_threshold: 'Negative values are not allowed.',
+                                                    }));
+                                                }
+                                            }}
                                             onChange={(event) => {
-                                                const val = event.target.value;
+                                                const raw = event.target.value;
+                                                const hasNeg = raw.includes('-');
+                                                const val = raw.replace(/[^0-9]/g, '');
                                                 reorderTouchedRef.current = val !== '';
                                                 setAddForm((current) => ({ ...current, reorder_threshold: val }));
+                                                setAddFieldErrors((prev) => ({
+                                                    ...prev,
+                                                    reorder_threshold: hasNeg ? 'Negative values are not allowed.' : undefined,
+                                                }));
                                             }}
                                         />
                                     </label>
@@ -2951,11 +2947,6 @@ export default function StockIn() {
                                             onKeyDown={handleSuggestionTab('sku')}
                                             disabled={suggesting}
                                         />
-                                        {addFieldErrors.custom_sku && (
-                                            <span className="field-note field-error-inline" role="alert">
-                                                {addFieldErrors.custom_sku}
-                                            </span>
-                                        )}
                                     </label>
                                     <span aria-hidden="true" />
                                 </div>
@@ -3004,17 +2995,31 @@ export default function StockIn() {
                                         <InfoTip text="Supplier who delivered the stock." />
                                         <span className="text-danger">*</span>
                                     </span>
-                                    <select className="input" required disabled={suppliers.length === 0} {...addInput('supplier_id')}>
+                                    <select
+                                        key={suppliers.length > 0 ? `suppliers-${suppliers.length}` : 'suppliers-empty'}
+                                        className="input"
+                                        required
+                                        disabled={suppliers.length === 0}
+                                        value={String(addForm.supplier_id ?? '')}
+                                        onChange={(event) => setAddForm((current) => ({ ...current, supplier_id: event.target.value }))}
+                                    >
                                         <option value="" disabled hidden>
                                             {suppliers.length === 0 ? 'No suppliers yet' : 'Select supplier'}
                                         </option>
+                                        {addForm.supplier_id
+                                            && !suppliers.some((s) => String(s.id) === String(addForm.supplier_id))
+                                            && (
+                                                <option value={String(addForm.supplier_id)}>
+                                                    {draftSupplierName || 'Selected supplier'}
+                                                </option>
+                                            )}
                                         {suppliers.map((supplier) => (
-                                            <option key={supplier.id} value={supplier.id}>
+                                            <option key={supplier.id} value={String(supplier.id)}>
                                                 {supplier.name}
                                             </option>
                                         ))}
                                     </select>
-                                    {addAttempted && suppliers.length === 0 && (
+                                    {!loading && addAttempted && suppliers.length === 0 && (
                                         <span className="field-note field-empty-cta" role="alert">
                                             No suppliers yet, go{' '}
                                             <button
@@ -3027,7 +3032,7 @@ export default function StockIn() {
                                             .
                                         </span>
                                     )}
-                                    {addAttempted && suppliers.length > 0 && !addForm.supplier_id && (
+                                    {!loading && addAttempted && suppliers.length > 0 && !addForm.supplier_id && (
                                         <span className="field-note field-empty-cta" role="alert">
                                             Please select a supplier.
                                         </span>
@@ -3051,10 +3056,11 @@ export default function StockIn() {
                                                 <span className="text-danger">*</span>
                                             </span>
                                             <select
+                                                key={categoryOptionsToShow.length > 0 ? `categories-${categoryOptionsToShow.length}` : 'categories-empty'}
                                                 className="input"
                                                 required
                                                 disabled={!hasCategories}
-                                                value={addForm.category}
+                                                value={String(addForm.category ?? '')}
                                                 onChange={(event) => {
                                                     const val = event.target.value;
                                                     if (val === '__all__') {
@@ -3068,6 +3074,11 @@ export default function StockIn() {
                                                 <option value="" disabled hidden>
                                                     {!hasCategories ? 'No categories yet' : 'Select category'}
                                                 </option>
+                                                {addForm.category && !categoryOptionsToShow.includes(addForm.category) && (
+                                                    <option value={addForm.category}>
+                                                        {addForm.category}
+                                                    </option>
+                                                )}
                                                 {categoryOptionsToShow.map((cat) => (
                                                     <option key={cat} value={cat}>
                                                         {cat}
@@ -3077,7 +3088,7 @@ export default function StockIn() {
                                                     <option value="__all__">Show all categories…</option>
                                                 )}
                                             </select>
-                                            {addAttempted && !hasCategories && (
+                                            {!loading && addAttempted && !hasCategories && (
                                                 <span className="field-note field-empty-cta" role="alert">
                                                     No categories yet, go{' '}
                                                     <button
@@ -3090,7 +3101,7 @@ export default function StockIn() {
                                                     .
                                                 </span>
                                             )}
-                                            {addAttempted && hasCategories && !addForm.category && (
+                                            {!loading && addAttempted && hasCategories && !addForm.category && (
                                                 <span className="field-note field-empty-cta" role="alert">
                                                     Please select a category.
                                                 </span>
@@ -3100,12 +3111,6 @@ export default function StockIn() {
                                 })()}
                             </div>
                         </div>
-
-                        {addError && (
-                            <span className="field-note field-error-inline field-error-center" role="alert">
-                                {addError}
-                            </span>
-                        )}
 
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={resetAdd}>Cancel</button>
@@ -3335,6 +3340,64 @@ export default function StockIn() {
                     }
                 }}
             />
+
+            {(() => {
+                const receiveMsgs = [...new Set([receiveError, ...Object.values(receiveFieldErrors)].filter(Boolean))];
+                const addStockMsgs = [...new Set([addStockError, ...addStockFieldErrors].filter(Boolean))];
+                const addMsgs = [...new Set([addError, ...Object.values(addFieldErrors)].filter(Boolean))];
+                const adjustMsgs = adjustError ? [adjustError] : [];
+
+                if (adjustMsgs.length > 0) {
+                    return (
+                        <MessageDialog
+                            tone="danger"
+                            title="Cannot adjust stock"
+                            messages={adjustMsgs}
+                            onClose={() => setAdjustError(null)}
+                        />
+                    );
+                }
+                if (receiveMsgs.length > 0) {
+                    return (
+                        <MessageDialog
+                            tone="danger"
+                            title="Cannot save stock details"
+                            messages={receiveMsgs}
+                            onClose={() => {
+                                setReceiveError(null);
+                                setReceiveFieldErrors({});
+                            }}
+                        />
+                    );
+                }
+                if (addStockMsgs.length > 0) {
+                    return (
+                        <MessageDialog
+                            tone="danger"
+                            title="Cannot add stock"
+                            messages={addStockMsgs}
+                            onClose={() => {
+                                setAddStockError(null);
+                                setAddStockFieldErrors([]);
+                            }}
+                        />
+                    );
+                }
+                if (addMsgs.length > 0) {
+                    return (
+                        <MessageDialog
+                            tone="danger"
+                            title="Invalid input"
+                            messages={addMsgs}
+                            onClose={() => {
+                                setAddError(null);
+                                setAddFieldErrors({});
+                            }}
+                        />
+                    );
+                }
+                return null;
+            })()}
         </div>
     );
 }
