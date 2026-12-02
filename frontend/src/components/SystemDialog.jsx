@@ -811,8 +811,6 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                     </div>
                                 </div>
 
-                                {accountError && <div className="alert alert-error" role="alert"><span>{accountError}</span></div>}
-
                                 <div className="modal-actions modal-actions-end">
                                     <button type="button" className="btn btn-ghost" onClick={onClose} disabled={saving}>
                                         Cancel
@@ -829,7 +827,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                         <div className="settings-pane" role="tabpanel" aria-label="Dev Mode">
                             <header className="settings-pane-head">
                                 <h4>Dev Mode</h4>
-                                <p className="muted">Show or hide kebab menu options (Add sample data, Delete all, Clear activity) and allow ₱0.00 pricing across the system.</p>
+                                <p className="muted">Manage developer tools and sample data controls for testing.</p>
                             </header>
 
                             {devStep === 1 ? (
@@ -862,7 +860,17 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                         </div>
                                     </label>
 
-                                    {devError && <div className="alert alert-error" role="alert"><span>{devError}</span></div>}
+                                    <div className="settings-info-box">
+                                        <span className="settings-info-icon" aria-hidden="true">
+                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                <circle cx="12" cy="12" r="9" />
+                                                <path d="M12 11v5M12 8h.01" />
+                                            </svg>
+                                        </span>
+                                        <p>
+                                            Dev Mode shows or hides kebab menu actions (Add sample data, Delete all, Clear activity), unlocks overall sample data seeding, and allows ₱0.00 product pricing across the system.
+                                        </p>
+                                    </div>
 
                                     <div className="modal-actions modal-actions-end">
                                         <button type="button" className="btn btn-ghost" onClick={onClose} disabled={devVerifying}>
@@ -902,7 +910,6 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                 }}
                                                 disabled={seedingAll}
                                             />
-                                            {seedError && <div className="alert alert-error" role="alert"><span>{seedError}</span></div>}
                                         </>
                                     )}
 
@@ -946,17 +953,6 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
 
                             {restoreStep === 1 ? (
                                 <form className="form" onSubmit={handleRestorePasswordNext}>
-                                    <div className="settings-danger-box">
-                                        <span className="settings-danger-icon" aria-hidden="true">
-                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z M12 9v4 M12 17h.01" />
-                                            </svg>
-                                        </span>
-                                        <p>
-                                            Restoring replaces the current products, suppliers, stock records, sales and other users with the contents of the backup file. Your signed-in admin account (<strong>@{user?.username}</strong>) will stay intact. This action cannot be undone.
-                                        </p>
-                                    </div>
-
                                     <label className="field">
                                         <span className="field-label">
                                             Enter your password to confirm <span className="text-danger">*</span>
@@ -985,7 +981,16 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                         </div>
                                     </label>
 
-                                    {restoreError && <div className="alert alert-error" role="alert"><span>{restoreError}</span></div>}
+                                    <div className="settings-danger-box">
+                                        <span className="settings-danger-icon" aria-hidden="true">
+                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z M12 9v4 M12 17h.01" />
+                                            </svg>
+                                        </span>
+                                        <p>
+                                            Restoring replaces the current products, suppliers, stock records, sales and other users with the contents of the backup file. Your signed-in admin account (<strong>@{user?.username}</strong>) will stay intact. This action cannot be undone.
+                                        </p>
+                                    </div>
 
                                     <div className="modal-actions modal-actions-end">
                                         <button type="button" className="btn btn-ghost" onClick={onClose} disabled={restoreVerifying}>
@@ -1024,8 +1029,6 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                         />
                                     </label>
 
-                                    {restoreError && <div className="alert alert-error" role="alert"><span>{restoreError}</span></div>}
-
                                     <div className="modal-actions modal-actions-end">
                                         <button
                                             type="button"
@@ -1059,17 +1062,6 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
 
                             {clearStep === 1 ? (
                                 <form className="form" onSubmit={handleClearPasswordNext}>
-                                    <div className="settings-danger-box">
-                                        <span className="settings-danger-icon" aria-hidden="true">
-                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z M12 9v4 M12 17h.01" />
-                                            </svg>
-                                        </span>
-                                        <p>
-                                            This permanently clears data on the selected pages. Your default admin account (<strong>@{user?.username}</strong>) and default cashier account will stay intact. This action cannot be undone.
-                                        </p>
-                                    </div>
-
                                     <label className="field">
                                         <span className="field-label">
                                             Enter your password to confirm <span className="text-danger">*</span>
@@ -1098,7 +1090,16 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                         </div>
                                     </label>
 
-                                    {clearError && <div className="alert alert-error" role="alert"><span>{clearError}</span></div>}
+                                    <div className="settings-danger-box">
+                                        <span className="settings-danger-icon" aria-hidden="true">
+                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z M12 9v4 M12 17h.01" />
+                                            </svg>
+                                        </span>
+                                        <p>
+                                            This permanently clears data on the selected pages. Your default admin account (<strong>@{user?.username}</strong>) and default cashier account will stay intact. This action cannot be undone.
+                                        </p>
+                                    </div>
 
                                     <div className="modal-actions modal-actions-end">
                                         <button type="button" className="btn btn-ghost" onClick={onClose} disabled={clearVerifying}>
@@ -1120,8 +1121,6 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                         }}
                                         disabled={clearing}
                                     />
-
-                                    {clearError && <div className="alert alert-error" role="alert"><span>{clearError}</span></div>}
 
                                     <div className="modal-actions modal-actions-end">
                                         <button
@@ -1186,6 +1185,20 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                     title={clearEmptyNotice.title}
                     description={clearEmptyNotice.description}
                     onClose={() => setClearEmptyNotice(null)}
+                />
+            )}
+            {(accountError || devError || seedError || restoreError || clearError) && (
+                <MessageDialog
+                    tone="danger"
+                    title="Action failed"
+                    description={accountError || devError || seedError || restoreError || clearError}
+                    onClose={() => {
+                        setAccountError(null);
+                        setDevError(null);
+                        setSeedError(null);
+                        setRestoreError(null);
+                        setClearError(null);
+                    }}
                 />
             )}
         </>,

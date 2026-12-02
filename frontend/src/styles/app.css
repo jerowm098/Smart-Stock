@@ -2734,6 +2734,28 @@ html.landing-page body {
     margin-top: 1px;
 }
 
+.settings-info-box {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+    background: color-mix(in srgb, var(--primary) 7%, transparent);
+    font-size: 13.5px;
+    line-height: 1.5;
+}
+
+.settings-info-box p {
+    margin: 0;
+}
+
+.settings-info-icon {
+    flex-shrink: 0;
+    color: var(--primary);
+    margin-top: 1px;
+}
+
 @media (max-width: 640px) {
     .settings-modal {
         grid-template-columns: minmax(0, 1fr);
