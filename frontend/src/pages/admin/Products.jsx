@@ -2518,13 +2518,6 @@ export default function Products() {
                             </label>
                         </div>
 
-                        {formError && (
-                            <div className="alert alert-error" role="alert">
-                                <span>{formError}</span>
-                                <FieldError messages={fieldErrors} />
-                            </div>
-                        )}
-
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={resetAdd}>Cancel</button>
                             <button type="submit" className="btn btn-primary" disabled={saving}>
@@ -2656,8 +2649,6 @@ export default function Products() {
                             </div>
                         )}
 
-                        {editError && <div className="alert alert-error" role="alert"><span>{editError}</span></div>}
-
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={() => { setEditProduct(null); setEditFromQueue(false); }}>Cancel</button>
                             {queueBlockReason ? (
@@ -2747,8 +2738,6 @@ export default function Products() {
                                 onChange={(event) => setAdjustForm((c) => ({ ...c, reason_note: event.target.value }))}
                             />
                         </label>
-
-                        {adjustError && <div className="alert alert-error" role="alert"><span>{adjustError}</span></div>}
 
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={() => setAdjustProduct(null)}>Cancel</button>
@@ -2886,12 +2875,6 @@ export default function Products() {
                                 />
                             </div>
                         </label>
-
-                        {priceError && (
-                            <div className="alert alert-error" role="alert">
-                                <span>{priceError}</span>
-                            </div>
-                        )}
 
                         <div className="modal-actions modal-actions-center">
                             <button
@@ -3088,12 +3071,6 @@ export default function Products() {
                             </>
                         )}
 
-                        {exportModalError && (
-                            <div className="alert alert-error" role="alert">
-                                <span>{exportModalError}</span>
-                            </div>
-                        )}
-
                         <div className="modal-actions modal-actions-center">
                             <button
                                 type="button"
@@ -3200,6 +3177,50 @@ export default function Products() {
                     }
                 }}
             />
+
+            {(formError || fieldErrors.length > 0) && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot add product"
+                    messages={[...new Set([formError, ...fieldErrors].filter(Boolean))]}
+                    onClose={() => {
+                        setFormError(null);
+                        setFieldErrors([]);
+                    }}
+                />
+            )}
+            {editError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot update product"
+                    description={editError}
+                    onClose={() => setEditError(null)}
+                />
+            )}
+            {adjustError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot adjust stock"
+                    description={adjustError}
+                    onClose={() => setAdjustError(null)}
+                />
+            )}
+            {priceError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot save price"
+                    description={priceError}
+                    onClose={() => setPriceError(null)}
+                />
+            )}
+            {exportModalError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot export products"
+                    description={exportModalError}
+                    onClose={() => setExportModalError(null)}
+                />
+            )}
         </div>
     );
 }
