@@ -1336,12 +1336,6 @@ export default function Transactions({ scope = 'admin' }) {
                             </>
                         )}
 
-                        {exportModalError && (
-                            <div className="alert alert-error" role="alert">
-                                <span>{exportModalError}</span>
-                            </div>
-                        )}
-
                         <div className="modal-actions modal-actions-center">
                             <button
                                 type="button"
@@ -1588,6 +1582,15 @@ export default function Transactions({ scope = 'admin' }) {
                     }
                 }}
             />
+
+            {exportModalError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot export sales records"
+                    description={exportModalError}
+                    onClose={() => setExportModalError(null)}
+                />
+            )}
         </div>
     );
 }
