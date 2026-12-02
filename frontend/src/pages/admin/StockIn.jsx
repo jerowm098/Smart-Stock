@@ -2771,7 +2771,6 @@ export default function StockIn() {
                                                     setAddFieldErrors((prev) => ({ ...prev, new_product_name: undefined }));
                                                 }
                                             }}
-                                            onKeyDown={handleNameTab}
                                         />
                                     </label>
                                     <span aria-hidden="true" />

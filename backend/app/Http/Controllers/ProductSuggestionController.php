@@ -99,8 +99,8 @@ class ProductSuggestionController extends Controller
             }
 
             // A deterministic item code is generated locally via SkuGenerator
-            // (max 3 segments or with suffix) and always overrides any AI suggestion.
-            $code = SkuGenerator::next($validated['name']);
+            // (max 2 words + size/unit spec) and always overrides any AI suggestion.
+            $code = SkuGenerator::next($validated['name'], $validated['spec'] ?? null);
 
             foreach ($models as $model) {
                 $suggestion = $this->tryModel($base, $model, $apiKey, $prompt);
