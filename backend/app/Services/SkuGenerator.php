@@ -39,8 +39,8 @@ class SkuGenerator
         $specToken = self::normalizeSpec($spec);
 
         // If no explicit spec was passed, extract a trailing size+unit token
-        // (e.g. "Latex Paint White 4L" -> base "Latex Paint White", spec "4L").
-        if ($specToken === '' && preg_match('/\s+(\d+(?:\/\d+)?)\s*(oz|in|mm|cm|m|ft|kg|g|L|mL|gal|V|W|AWG)\s*$/i', $baseName, $m)) {
+        // (e.g. "Latex Paint White 4L" -> spec "4L", "Masking Tape 1 1/2in" -> spec "1-1/2in").
+        if ($specToken === '' && preg_match('/\s+(\d+(?:\s+\d+\/\d+|\/\d+)?)\s*(oz|in|mm|cm|m|ft|kg|g|L|mL|gal|V|W|AWG)\s*$/i', $baseName, $m)) {
             $specToken = self::normalizeSpec($m[1] . $m[2]);
             $baseName = trim(substr($baseName, 0, -strlen($m[0])));
         }
@@ -61,10 +61,14 @@ class SkuGenerator
      */
     private static function normalizeSpec(?string $spec): string
     {
-        $clean = preg_replace('/\s+/', '', trim((string) $spec));
-        if ($clean === '') {
+        $trimmed = preg_replace('/\s+/', ' ', trim((string) $spec));
+        if ($trimmed === '') {
             return '';
         }
+
+        // Convert mixed fraction spacing ("1 1/2in" -> "1-1/2in") and strip remaining spaces
+        $clean = preg_replace('/(\d+)\s+(\d+\/\d+)/', '$1-$2', $trimmed);
+        $clean = preg_replace('/\s+/', '', (string) $clean);
 
         // Preserve canonical unit casing for common hardware units.
         $unitMap = [
@@ -87,7 +91,7 @@ class SkuGenerator
             'sck' => 'sck',
         ];
 
-        if (preg_match('/^([0-9]+(?:\/[0-9]+)?)([a-zA-Z]+)$/', $clean, $m)) {
+        if (preg_match('/^([0-9]+(?:-[0-9]+\/[0-9]+|\/[0-9]+)?)([a-zA-Z]+)$/', $clean, $m)) {
             $unitKey = strtolower($m[2]);
             $canonical = $unitMap[$unitKey] ?? $m[2];
 

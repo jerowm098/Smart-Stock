@@ -323,10 +323,10 @@ function splitProductNameSize(fullName = '', receivingUnit = '') {
     const trySuffix = (suffix) => {
         if (!suffix) return null;
         const escaped = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const re = new RegExp(`^(.*?)\\s+(\\d+)\\s*${escaped}$`, 'i');
+        const re = new RegExp(`^(.*?)\\s+(\\d+(?:\\s+\\d+\\/\\d+|\\/\\d+)?)\\s*${escaped}$`, 'i');
         const match = rawName.match(re);
         if (match && match[1].trim() !== '') {
-            return { baseName: match[1].trim(), specValue: match[2] };
+            return { baseName: match[1].trim(), specValue: match[2].replace(/\s+/g, ' ').trim() };
         }
         return null;
     };
@@ -358,6 +358,7 @@ const EMPTY_RECEIVE_FORM = {
     unit_choice: 'piece',
     unit_other: '',
     sku: '',
+    dataset_code: '',
     category: '',
     price: 0,
     current_stock: '',
@@ -1033,6 +1034,7 @@ export default function StockIn() {
             unit_choice: parsed.unitChoice,
             unit_other: parsed.unitOther,
             sku: product.sku || '',
+            dataset_code: product.dataset_code || '',
             category: product.category && product.category !== 'Uncategorized' ? product.category : '',
             price: Number(product.price ?? 0),
             current_stock: String(product.current_stock ?? 0),
@@ -1985,6 +1987,15 @@ export default function StockIn() {
                                         </th>
                                         <th
                                             className="sort-header"
+                                            onClick={() => toggleSort('category')}
+                                        >
+                                            Category
+                                            <span className={`sort-indicator${sortBy === 'category' ? ' is-active' : ''}`} aria-hidden="true">
+                                                {sortBy === 'category' && sortDir === 'desc' ? '▼' : '▲'}
+                                            </span>
+                                        </th>
+                                        <th
+                                            className="sort-header"
                                             onClick={() => toggleSort('current_stock')}
                                         >
                                             <span className="sort-header-inner">
@@ -2002,17 +2013,6 @@ export default function StockIn() {
                                                 <span>Reorder<br />at</span>
                                                 <span className={`sort-indicator${sortBy === 'reorder_threshold' ? ' is-active' : ''}`} aria-hidden="true">
                                                     {sortBy === 'reorder_threshold' && sortDir === 'desc' ? '▼' : '▲'}
-                                                </span>
-                                            </span>
-                                        </th>
-                                        <th
-                                            className="sort-header"
-                                            onClick={() => toggleSort('last_received_at')}
-                                        >
-                                            <span className="sort-header-inner">
-                                                <span>Latest<br />received</span>
-                                                <span className={`sort-indicator${sortBy === 'last_received_at' ? ' is-active' : ''}`} aria-hidden="true">
-                                                    {sortBy === 'last_received_at' && sortDir === 'desc' ? '▼' : '▲'}
                                                 </span>
                                             </span>
                                         </th>
@@ -2040,14 +2040,9 @@ export default function StockIn() {
                                                 {highlight(product.name, search.trim())}
                                             </td>
                                             <td>{product.last_supplier_name || '—'}</td>
+                                            <td>{product.category ? highlight(product.category, search.trim()) : <span className="muted">—</span>}</td>
                                             <td>{product.current_stock}</td>
                                             <td>{product.reorder_threshold}</td>
-                                            <td className="txn-date" style={{ fontSize: '0.82em' }}>
-                                                {product.last_received_at
-                                                    ? timeAgo(product.last_received_at)
-                                                    : timeAgo(product.created_at)
-                                                }
-                                            </td>
                                             <td>
                                                 {(() => {
                                                     const st = stockStatusPill(product);
@@ -2488,12 +2483,17 @@ export default function StockIn() {
                                         <span>Product size</span>
                                         <input
                                             type="text"
-                                            inputMode="numeric"
+                                            inputMode="text"
                                             className="input"
-                                            maxLength={10}
-                                            placeholder="e.g. 2"
+                                            maxLength={12}
+                                            placeholder="e.g. 2 or 1 1/2"
                                             value={receiveForm.spec_value ?? ''}
-                                            onChange={(event) => setReceiveField('spec_value', event.target.value.replace(/[^0-9]/g, ''))}
+                                            onChange={(event) => {
+                                                const clean = event.target.value
+                                                    .replace(/[^0-9/ ]/g, '')
+                                                    .replace(/\s{2,}/g, ' ');
+                                                setReceiveField('spec_value', clean);
+                                            }}
                                         />
                                     </label>
                                     <label className="field">
@@ -2552,7 +2552,20 @@ export default function StockIn() {
                                             }}
                                         />
                                     </label>
-                                    <span aria-hidden="true" />
+                                    {receiveForm.dataset_code ? (
+                                        <div className="field">
+                                            <span>Code (from dataset)</span>
+                                            <input
+                                                className="input mono"
+                                                type="text"
+                                                value={receiveForm.dataset_code}
+                                                readOnly
+                                                disabled
+                                            />
+                                        </div>
+                                    ) : (
+                                        <span aria-hidden="true" />
+                                    )}
                                 </div>
 
                                 <div className="field-row">
@@ -2786,18 +2799,19 @@ export default function StockIn() {
                                     return (
                                         <div className="field-row field-row-reverse">
                                             <label className="field">
-                                                <span className="field-label">Product size <InfoTip text="Optional whole number size/spec (numbers only, no fractions). Combined with the unit." /></span>
+                                                <span className="field-label">Product size <InfoTip text="Optional whole number or fraction size/spec (e.g. 2, 1/2, 1 1/2). Combined with the unit." /></span>
                                                 <input
                                                     type="text"
-                                                    inputMode="numeric"
-                                                    pattern="[0-9]*"
+                                                    inputMode="text"
                                                     className="input"
-                                                    maxLength={10}
+                                                    maxLength={12}
                                                     placeholder={sizePlaceholder}
                                                     value={addForm.spec_value}
                                                     onChange={(event) => {
-                                                        const digitsOnly = event.target.value.replace(/[^0-9]/g, '');
-                                                        setAddForm((current) => ({ ...current, spec_value: digitsOnly }));
+                                                        const clean = event.target.value
+                                                            .replace(/[^0-9/ ]/g, '')
+                                                            .replace(/\s{2,}/g, ' ');
+                                                        setAddForm((current) => ({ ...current, spec_value: clean }));
                                                     }}
                                                 />
                                             </label>

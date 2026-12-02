@@ -24,6 +24,119 @@ const SYSTEM_DATA_PAGES = [
 
 const ALL_DATA_PAGE_KEYS = SYSTEM_DATA_PAGES.map((p) => p.key);
 
+const DATASET_SOURCES = [
+    {
+        key: 'catalog',
+        label: 'Latest_Included_Not_Moving_Priced.xlsx',
+        description: '269 hardware products (name, size, unit, price, stock quantity, native SKU, dataset code), 13 categories, and 1 default supplier.',
+        details: [
+            { label: 'Products', value: '269 hardware items (name, size, unit, price, quantity, native SKU, dataset code)' },
+            { label: 'Categories', value: '13 hardware and paint categories' },
+            { label: 'Supplier', value: '1 default hardware supply partner' },
+        ],
+    },
+    {
+        key: 'transactions',
+        label: 'Paint_and_Hardware_Materials_Transcription-v8.xlsx',
+        description: '323 sales receipts (681 line items over the last 33 days) and auto-computed Order Suggestions.',
+        details: [
+            { label: 'Transactions', value: '323 sales receipts (681 line items, last 33 days)' },
+            { label: 'Order Suggestions', value: 'Auto-computed from 30-day sales history and current stock' },
+        ],
+    },
+];
+
+const ALL_DATASET_SOURCE_KEYS = DATASET_SOURCES.map((s) => s.key);
+
+function DatasetChecklist({ selected, onChange, disabled, label }) {
+    const selectAllRef = useRef(null);
+    const allSelected = selected.length === DATASET_SOURCES.length;
+    const someSelected = selected.length > 0 && !allSelected;
+
+    useEffect(() => {
+        if (selectAllRef.current) {
+            selectAllRef.current.indeterminate = someSelected;
+        }
+    }, [someSelected]);
+
+    function toggleAll() {
+        onChange(allSelected ? [] : [...ALL_DATASET_SOURCE_KEYS]);
+    }
+
+    function toggleOne(key) {
+        onChange(
+            selected.includes(key)
+                ? selected.filter((k) => k !== key)
+                : [...selected, key],
+        );
+    }
+
+    return (
+        <div className="field">
+            {label && <span className="field-label">{label}</span>}
+            <div className="sample-select-toolbar">
+                <label className="sample-select-all">
+                    <input
+                        ref={selectAllRef}
+                        type="checkbox"
+                        className="sample-checkbox"
+                        checked={allSelected}
+                        disabled={disabled}
+                        onChange={toggleAll}
+                    />
+                    <span>Select all ({DATASET_SOURCES.length})</span>
+                </label>
+                <span className="muted sample-select-count">
+                    {selected.length} of {DATASET_SOURCES.length} selected
+                </span>
+            </div>
+
+            <div className="table-shell sample-preview-shell">
+                <div className="table-wrap">
+                    <table className="table sample-preview-table settings-page-checklist">
+                        <tbody>
+                            {DATASET_SOURCES.map((src) => {
+                                const checked = selected.includes(src.key);
+                                return (
+                                    <tr
+                                        key={src.key}
+                                        className={`row-clickable${checked ? ' is-selected' : ''}`}
+                                        onClick={() => {
+                                            if (!disabled) toggleOne(src.key);
+                                        }}
+                                    >
+                                        <td
+                                            className="sample-check-col"
+                                            onClick={(e) => e.stopPropagation()}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                className="sample-checkbox"
+                                                checked={checked}
+                                                disabled={disabled}
+                                                aria-label={`Select ${src.label}`}
+                                                onChange={() => toggleOne(src.key)}
+                                            />
+                                        </td>
+                                        <td>
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', padding: '2px 0' }}>
+                                                <strong>{src.label}</strong>
+                                                <span className="muted" style={{ fontSize: '0.82rem', lineHeight: 1.4 }}>
+                                                    {src.description}
+                                                </span>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    );
+}
+
 function PageChecklist({ selected, onChange, disabled, label }) {
     const selectAllRef = useRef(null);
     const allSelected = selected.length === SYSTEM_DATA_PAGES.length;
@@ -194,6 +307,16 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
     const [restoreError, setRestoreError] = useState(null);
     const [restoreConfirm, setRestoreConfirm] = useState(false);
 
+    // Import Dataset tab state (3-step wizard: 1 = verify password, 2 = select files, 3 = preview & confirm)
+    const [datasetStep, setDatasetStep] = useState(1);
+    const [datasetSources, setDatasetSources] = useState([...ALL_DATASET_SOURCE_KEYS]);
+    const [datasetPassword, setDatasetPassword] = useState('');
+    const [showDatasetPassword, setShowDatasetPassword] = useState(false);
+    const [datasetVerifying, setDatasetVerifying] = useState(false);
+    const [datasetImporting, setDatasetImporting] = useState(false);
+    const [datasetError, setDatasetError] = useState(null);
+    const [datasetConfirm, setDatasetConfirm] = useState(false);
+
     // Dev Mode tab state (password-first wizard)
     const devMode = useDevMode();
     const [devStep, setDevStep] = useState(1);
@@ -205,7 +328,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
     const [seedingAll, setSeedingAll] = useState(false);
     const [seedError, setSeedError] = useState(null);
 
-    const busy = saving || clearing || clearVerifying || restoreVerifying || devVerifying || seedingAll || restoring;
+    const busy = saving || clearing || clearVerifying || restoreVerifying || datasetVerifying || datasetImporting || devVerifying || seedingAll || restoring;
 
     useEffect(() => {
         if (activeTab !== 'clear-all') {
@@ -216,12 +339,65 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
             setRestoreStep(1);
             setRestoreError(null);
         }
+        if (activeTab !== 'import-dataset') {
+            setDatasetStep(1);
+            setDatasetError(null);
+        }
         if (activeTab !== 'dev-mode') {
             setDevStep(1);
             setDevError(null);
             setSeedError(null);
         }
     }, [activeTab]);
+
+    async function handleDatasetPasswordNext(event) {
+        event.preventDefault();
+        setDatasetError(null);
+
+        if (!datasetPassword.trim()) {
+            setDatasetError('Please enter your current password to confirm.');
+            return;
+        }
+
+        setDatasetVerifying(true);
+        try {
+            await post('/api/system/dev-mode/verify', { password: datasetPassword });
+            setDatasetStep(2);
+        } catch (err) {
+            setDatasetError(validationMessages(err)[0] ?? err.message ?? 'The password you entered is incorrect.');
+        } finally {
+            setDatasetVerifying(false);
+        }
+    }
+
+    async function handleDatasetImportSubmit() {
+        setDatasetError(null);
+
+        if (datasetSources.length === 0) {
+            setDatasetStep(2);
+            setDatasetError('Please select at least one dataset file to import.');
+            return;
+        }
+
+        if (!datasetPassword.trim()) {
+            setDatasetStep(1);
+            setDatasetError('Please enter your current password to confirm.');
+            return;
+        }
+
+        setDatasetImporting(true);
+        try {
+            const response = await post('/api/system/import-dataset', {
+                password: datasetPassword,
+                sources: datasetSources,
+            });
+            onCleared?.(response?.message ?? 'Dataset imported successfully.');
+        } catch (err) {
+            setDatasetError(validationMessages(err)[0] ?? err.message ?? 'Could not import the dataset.');
+        } finally {
+            setDatasetImporting(false);
+        }
+    }
 
     async function handleRestorePasswordNext(event) {
         event.preventDefault();
@@ -530,6 +706,24 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                     <path d="M12 3v12" />
                                 </svg>
                                 <span>Restore Backup</span>
+                            </button>
+                        )}
+
+                        {isAdmin && (
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={activeTab === 'import-dataset'}
+                                className={`settings-tab${activeTab === 'import-dataset' ? ' is-active' : ''}`}
+                                disabled={busy}
+                                onClick={() => setActiveTab('import-dataset')}
+                            >
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <ellipse cx="12" cy="5" rx="9" ry="3" />
+                                    <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+                                    <path d="M3 12a9 3 0 0 0 18 0" />
+                                </svg>
+                                <span>Import Dataset</span>
                             </button>
                         )}
 
@@ -1106,6 +1300,175 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                         </div>
                     )}
 
+                    {isAdmin && activeTab === 'import-dataset' && (
+                        <div className="settings-pane" role="tabpanel" aria-label="Import Dataset">
+                            <header className="settings-pane-head">
+                                <h4>Import Dataset</h4>
+                                <p className="muted">Load the hardware store product catalog and sales history into Smart-Stock.</p>
+                            </header>
+
+                            {datasetStep === 1 && (
+                                <form className="form" onSubmit={handleDatasetPasswordNext}>
+                                    <label className="field">
+                                        <span className="field-label">
+                                            Enter your password to confirm <span className="text-danger">*</span>
+                                        </span>
+                                        <div className="input-with-action">
+                                            <input
+                                                type={showDatasetPassword ? 'text' : 'password'}
+                                                required
+                                                autoComplete="current-password"
+                                                placeholder="******"
+                                                value={datasetPassword}
+                                                onChange={(event) => {
+                                                    setDatasetPassword(event.target.value);
+                                                    setDatasetError(null);
+                                                }}
+                                                disabled={datasetVerifying}
+                                                autoFocus
+                                            />
+                                            <button
+                                                type="button"
+                                                className="input-action"
+                                                onClick={() => setShowDatasetPassword((visible) => !visible)}
+                                                disabled={datasetVerifying}
+                                            >
+                                                {showDatasetPassword ? 'Hide' : 'Show'}
+                                            </button>
+                                        </div>
+                                    </label>
+
+                                    <div className="settings-info-box">
+                                        <span className="settings-info-icon" aria-hidden="true">
+                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                <circle cx="12" cy="12" r="9" />
+                                                <path d="M12 11v5M12 8h.01" />
+                                            </svg>
+                                        </span>
+                                        <p>
+                                            Confirm your admin password to select which dataset files to import. Your default admin account (<strong>@{user?.username}</strong>) and default cashier account will stay intact.
+                                        </p>
+                                    </div>
+
+                                    <div className="modal-actions modal-actions-end">
+                                        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={datasetVerifying}>
+                                            Cancel
+                                        </button>
+                                        <button type="submit" className="btn btn-primary" disabled={datasetVerifying || !datasetPassword}>
+                                            {datasetVerifying ? 'Verifying…' : 'Continue'}
+                                        </button>
+                                    </div>
+                                </form>
+                            )}
+
+                            {datasetStep === 2 && (
+                                <div className="form">
+                                    <DatasetChecklist
+                                        label="Select dataset files to import"
+                                        selected={datasetSources}
+                                        onChange={(next) => {
+                                            setDatasetSources(next);
+                                            setDatasetError(null);
+                                        }}
+                                        disabled={datasetImporting}
+                                    />
+
+                                    <div className="modal-actions modal-actions-end">
+                                        <button
+                                            type="button"
+                                            className="btn btn-ghost"
+                                            onClick={() => {
+                                                setDatasetStep(1);
+                                                setDatasetError(null);
+                                            }}
+                                            disabled={datasetImporting}
+                                        >
+                                            Back
+                                        </button>
+                                        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={datasetImporting}>
+                                            Cancel
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="btn btn-primary"
+                                            disabled={datasetImporting || datasetSources.length === 0}
+                                            onClick={() => {
+                                                setDatasetError(null);
+                                                setDatasetStep(3);
+                                            }}
+                                        >
+                                            Continue
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
+                            {datasetStep === 3 && (
+                                <div className="form">
+                                    {DATASET_SOURCES.filter((src) => datasetSources.includes(src.key)).map((src) => (
+                                        <div key={src.key} className="field">
+                                            <span className="field-label">{src.label}</span>
+                                            <div className="table-shell sample-preview-shell">
+                                                <div className="table-wrap">
+                                                    <table className="table sample-preview-table settings-page-checklist">
+                                                        <tbody>
+                                                            {src.details.map((row) => (
+                                                                <tr key={row.label}>
+                                                                    <td><strong>{row.label}</strong></td>
+                                                                    <td>{row.value}</td>
+                                                                </tr>
+                                                            ))}
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    ))}
+
+                                    <div className="settings-danger-box">
+                                        <span className="settings-danger-icon" aria-hidden="true">
+                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z M12 9v4 M12 17h.01" />
+                                            </svg>
+                                        </span>
+                                        <p>
+                                            {datasetSources.includes('catalog') && datasetSources.includes('transactions')
+                                                ? 'Current catalog and sales records will be replaced by the selected dataset files. Your default admin and cashier accounts will stay intact.'
+                                                : datasetSources.includes('catalog')
+                                                    ? 'Current catalog and sales records will be replaced by Latest_Included_Not_Moving_Priced.xlsx. Your default admin and cashier accounts will stay intact.'
+                                                    : 'Current sales records and order suggestions will be replaced by Paint_and_Hardware_Materials_Transcription-v8.xlsx using your existing products. Your default admin and cashier accounts will stay intact.'}
+                                        </p>
+                                    </div>
+
+                                    <div className="modal-actions modal-actions-end">
+                                        <button
+                                            type="button"
+                                            className="btn btn-ghost"
+                                            onClick={() => {
+                                                setDatasetStep(2);
+                                                setDatasetError(null);
+                                            }}
+                                            disabled={datasetImporting}
+                                        >
+                                            Back
+                                        </button>
+                                        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={datasetImporting}>
+                                            Cancel
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="btn btn-primary"
+                                            disabled={datasetImporting}
+                                            onClick={() => setDatasetConfirm(true)}
+                                        >
+                                            {datasetImporting ? 'Importing…' : 'Import Dataset'}
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
                     {isAdmin && activeTab === 'clear-all' && (
                         <div className="settings-pane" role="tabpanel" aria-label="Clear All Data">
                             <header className="settings-pane-head">
@@ -1240,16 +1603,32 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                     onClose={() => setClearEmptyNotice(null)}
                 />
             )}
-            {(accountError || devError || seedError || restoreError || clearError) && (
+            {datasetConfirm && (
+                <ConfirmDialog
+                    tone="warning"
+                    title="Import hardware store dataset?"
+                    description="Current products, categories, suppliers, and sales records will be replaced by the 269-product dataset and 323 transactions. Your default accounts will stay intact."
+                    confirmLabel="Import"
+                    cancelLabel="Cancel"
+                    loading={datasetImporting}
+                    onCancel={() => setDatasetConfirm(false)}
+                    onConfirm={async () => {
+                        await handleDatasetImportSubmit();
+                        setDatasetConfirm(false);
+                    }}
+                />
+            )}
+            {(accountError || devError || seedError || restoreError || datasetError || clearError) && (
                 <MessageDialog
                     tone="danger"
                     title="Action failed"
-                    description={accountError || devError || seedError || restoreError || clearError}
+                    description={accountError || devError || seedError || restoreError || datasetError || clearError}
                     onClose={() => {
                         setAccountError(null);
                         setDevError(null);
                         setSeedError(null);
                         setRestoreError(null);
+                        setDatasetError(null);
                         setClearError(null);
                     }}
                 />

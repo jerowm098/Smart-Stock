@@ -48,6 +48,7 @@ class Product extends Model
         'name',
         'description',
         'sku',
+        'dataset_code',
         'category',
         'category_id',
         'price',

@@ -190,6 +190,9 @@ Route::middleware('auth')->group(function () {
     Route::post('/api/system/restore-backup', [SystemResetController::class, 'restoreBackup'])
         ->name('system.restoreBackup')
         ->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/system/import-dataset', [SystemResetController::class, 'importDataset'])
+        ->name('system.importDataset')
+        ->middleware(EnsureUserIsAdmin::class);
 
     Route::post('/api/system/dev-mode/verify', [SystemResetController::class, 'verifyDevMode'])
         ->name('system.devMode.verify')
