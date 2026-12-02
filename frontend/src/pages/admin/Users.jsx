@@ -1383,8 +1383,6 @@ export default function Users() {
                             </div>
                         </label>
 
-                        {editError && <div className="alert alert-error" role="alert"><span>{editError}</span></div>}
-
                         <div className="modal-actions">
                             <button type="button" className="btn btn-ghost" onClick={() => setEditUser(null)} disabled={editing}>Cancel</button>
                             <button type="submit" className="btn btn-primary" disabled={editing}>
@@ -1443,8 +1441,6 @@ export default function Users() {
                                 </button>
                             </div>
                         </label>
-
-                        {resetError && <div className="alert alert-error" role="alert"><span>{resetError}</span></div>}
 
                         <div className="modal-actions">
                             <button type="button" className="btn btn-ghost" onClick={() => setResetUser(null)}>Cancel</button>
@@ -1617,6 +1613,23 @@ export default function Users() {
                     }
                 }}
             />
+
+            {editError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot update account"
+                    description={editError}
+                    onClose={() => setEditError(null)}
+                />
+            )}
+            {resetError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot reset password"
+                    description={resetError}
+                    onClose={() => setResetError(null)}
+                />
+            )}
         </div>
     );
 }
