@@ -744,7 +744,7 @@ export default function StockIn() {
 
     useEffect(() => {
         const baseName = addForm.name.trim();
-        const specDigits = String(addForm.spec_value ?? '').replace(/[^0-9]/g, '');
+        const specDigits = String(addForm.spec_value ?? '').replace(/[^0-9/ ]/g, '').replace(/\s+/g, ' ').trim();
         const unitMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === addForm.unit_choice);
         const unitSuffix = addForm.unit_choice === 'other'
             ? String(addForm.unit_other ?? '').trim()
@@ -1331,7 +1331,7 @@ export default function StockIn() {
 
         try {
             const baseName = String(receiveForm.product_name ?? '').trim();
-            const specDigits = String(receiveForm.spec_value ?? '').replace(/[^0-9]/g, '');
+            const specDigits = String(receiveForm.spec_value ?? '').replace(/[^0-9/ ]/g, '').replace(/\s+/g, ' ').trim();
             const unitMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === receiveForm.unit_choice);
             const resolvedUnit = receiveForm.unit_choice === 'other'
                 ? (String(receiveForm.unit_other ?? '').trim() || null)
@@ -1498,7 +1498,7 @@ export default function StockIn() {
                 return;
             }
             const baseName = String(merged.name ?? '').trim();
-            const specDigits = String(merged.spec_value ?? '').replace(/[^0-9]/g, '');
+            const specDigits = String(merged.spec_value ?? '').replace(/[^0-9/ ]/g, '').replace(/\s+/g, ' ').trim();
             const unitMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === merged.unit_choice);
             const unitSuffix = merged.unit_choice === 'other'
                 ? String(merged.unit_other ?? '').trim()

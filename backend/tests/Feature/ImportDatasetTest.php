@@ -81,6 +81,24 @@ class ImportDatasetTest extends TestCase
         $this->assertSame('inch', $fractionSample->receiving_unit);
         $this->assertStringContainsString('1-1/2in', $fractionSample->sku);
 
+        // Previously unsplit items now carry explicit size + unit suffixes (no blank Product size in Edit Stock)
+        $sandpaper = Product::where('dataset_code', 'IP-006')->first();
+        $this->assertNotNull($sandpaper);
+        $this->assertSame('Sandpaper (Liha) #120 1sht', $sandpaper->name);
+        $this->assertSame('sheet', $sandpaper->receiving_unit);
+
+        $elecTape = Product::where('dataset_code', 'NM-085')->first();
+        $this->assertNotNull($elecTape);
+        $this->assertSame('Electrical Tape Small (19mm) 4m', $elecTape->name);
+        $this->assertSame('meter', $elecTape->receiving_unit);
+
+        // Every imported product ends with a splittable <size><unitSuffix>
+        $unitSuffixes = 'pc|in|mm|cm|m|ft|kg|g|oz|L|mL|gal|V|W|AWG|bx|sck|bag|pk|set|rl|bdl|can|btl|tb|sht';
+        $unsplit = Product::all()->filter(function (Product $p) use ($unitSuffixes) {
+            return ! preg_match('/\s+\d+(?:\s+\d+\/\d+|\/\d+)?\s*(?:' . $unitSuffixes . ')$/i', $p->name);
+        });
+        $this->assertCount(0, $unsplit, 'All imported products must have a splittable product size & unit suffix.');
+
         // Protected accounts remain intact
         $this->assertDatabaseHas('users', ['id' => $admin->id]);
         $this->assertDatabaseHas('users', ['id' => $defaultCashier->id, 'is_default' => true]);

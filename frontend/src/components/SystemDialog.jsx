@@ -723,7 +723,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                     <path d="M3 5v14a9 3 0 0 0 18 0V5" />
                                     <path d="M3 12a9 3 0 0 0 18 0" />
                                 </svg>
-                                <span>Import Dataset</span>
+                                <span>Import Seed Dataset</span>
                             </button>
                         )}
 
@@ -1301,9 +1301,9 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                     )}
 
                     {isAdmin && activeTab === 'import-dataset' && (
-                        <div className="settings-pane" role="tabpanel" aria-label="Import Dataset">
+                        <div className="settings-pane" role="tabpanel" aria-label="Import Seed Dataset">
                             <header className="settings-pane-head">
-                                <h4>Import Dataset</h4>
+                                <h4>Import Seed Dataset</h4>
                                 <p className="muted">Load the hardware store product catalog and sales history into Smart-Stock.</p>
                             </header>
 
@@ -1461,7 +1461,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                             disabled={datasetImporting}
                                             onClick={() => setDatasetConfirm(true)}
                                         >
-                                            {datasetImporting ? 'Importing…' : 'Import Dataset'}
+                                            {datasetImporting ? 'Importing…' : 'Import Seed Dataset'}
                                         </button>
                                     </div>
                                 </div>
