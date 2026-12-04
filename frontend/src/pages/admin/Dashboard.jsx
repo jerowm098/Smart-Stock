@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import Modal, { MODAL_INFO_ICON } from '../../components/Modal.jsx';
 import { get } from '../../lib/api.js';
 import { formatPeso } from '../../lib/format.js';
@@ -39,6 +39,7 @@ const SORT_FIELDS = {
 };
 
 export default function Dashboard() {
+    const navigate = useNavigate();
     const [stats, setStats] = useState(null);
     const [suggestions, setSuggestions] = useState([]);
     const [revenueChart, setRevenueChart] = useState({ labels: [], values: [] });
@@ -314,30 +315,46 @@ export default function Dashboard() {
                 <>
                     {/* 4 stat cards */}
                     <div className="stat-grid">
-                        <article className="card stat">
+                        <button
+                            type="button"
+                            className="card stat stat-clickable"
+                            onClick={() => navigate('/transactions')}
+                        >
                             <span>Total Inventory Value</span>
                             <strong>{formatPeso(stats.total_revenue ?? 0)}</strong>
                             <small className="stat-hint">Total revenue from all sales.</small>
-                        </article>
-                        <article className="card stat">
+                        </button>
+                        <button
+                            type="button"
+                            className="card stat stat-clickable"
+                            onClick={() => navigate('/stock-in?tab=low')}
+                        >
                             <span>Low Stock Items</span>
                             <strong className={stats.low_stock_count > 0 ? 'text-warn' : ''}>
                                 {stats.low_stock_count ?? 0}
                             </strong>
                             <small className="stat-hint">At or below reorder threshold.</small>
-                        </article>
-                        <article className="card stat">
+                        </button>
+                        <button
+                            type="button"
+                            className="card stat stat-clickable"
+                            onClick={() => navigate('/transactions')}
+                        >
                             <span>Recent Transactions</span>
                             <strong>{stats.total_sales ?? 0}</strong>
                             <small className="stat-hint">Completed sales transactions.</small>
-                        </article>
-                        <article className="card stat">
+                        </button>
+                        <button
+                            type="button"
+                            className="card stat stat-clickable"
+                            onClick={() => navigate('/order-suggestions')}
+                        >
                             <span>Restock Suggestions</span>
                             <strong className={activeSuggestions.length > 0 ? 'text-warn' : ''}>
                                 {activeSuggestions.length}
                             </strong>
                             <small className="stat-hint">Items due for restocking.</small>
-                        </article>
+                        </button>
                     </div>
 
                     {/* SS-190: Revenue Chart & Top-Selling Products */}
