@@ -118,13 +118,19 @@ class ProductSuggestionController extends Controller
 
         if (! $anyConfigured) {
             return response()->json([
-                'message' => 'AI suggestions are not configured. Add GEMINI_API_KEY (or OLLAMA_API_KEY) to the backend .env.',
-            ], 503);
+                'suggestion' => ['price' => null],
+                'model_used' => null,
+                'provider'   => 'unavailable',
+                'message'    => 'AI suggestions are not configured. Add GEMINI_API_KEY (or OLLAMA_API_KEY) to the backend .env.',
+            ], 200);
         }
 
         return response()->json([
-            'message' => 'All AI models failed. Check GEMINI_API_KEY / OLLAMA_API_KEY and model config, then try again.',
-        ], 502);
+            'suggestion' => ['price' => null],
+            'model_used' => null,
+            'provider'   => 'unavailable',
+            'message'    => 'All AI models failed. Check GEMINI_API_KEY / OLLAMA_API_KEY and model config, then try again.',
+        ], 200);
     }
 
     private function tryModel(string $base, string $model, string $apiKey, string $prompt): ?array
