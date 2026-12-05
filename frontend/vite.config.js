@@ -58,7 +58,7 @@ export default defineConfig(({ mode }) => {
         'Cross-Origin-Opener-Policy': 'same-origin',
         'Content-Security-Policy': [
             "default-src 'self'",
-            "script-src 'self' 'sha256-FyJR/IFo4LEIg8OyzuArYKlnDlzwzQ5//fO6jl26PpY=' 'sha256-NQoc+TGrcC6RxnckgwQKr+PFU8/WoTNJ07I+SdZksG4='",
+            "script-src 'self' 'sha256-jnrOWuPdLXMKz6tX7qt0wKoV2a3HSdBhleAJ5ecFQj0=' 'sha256-/AwsBS863PdoqDxZYF2wqFjxr6hb0YxNvdJwW/RdwnU='",
             "style-src 'self'",
             "font-src 'self' data:",
             "img-src 'self' data: blob:",
