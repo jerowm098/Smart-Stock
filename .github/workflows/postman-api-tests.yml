@@ -1,0 +1,64 @@
+name: Postman API Endpoint Tests
+
+on:
+  push:
+    branches: [ main, master, develop ]
+  pull_request:
+    branches: [ main, master, develop ]
+  workflow_dispatch:
+
+jobs:
+  postman-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.2
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: pdo_sqlite, sqlite3, mbstring, openssl, json
+          coverage: none
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Laravel dependencies & prepare test SQLite DB
+        working-directory: backend
+        run: |
+          composer install --no-interaction --prefer-dist --no-progress
+          cp .env.example .env
+          sed -i 's/^DB_CONNECTION=.*/DB_CONNECTION=sqlite/' .env || echo "DB_CONNECTION=sqlite" >> .env
+          echo "DB_DATABASE=$(pwd)/database/database.sqlite" >> .env
+          touch database/database.sqlite
+          php artisan key:generate
+          php artisan migrate --force
+
+      - name: Start Laravel API server
+        working-directory: backend
+        run: |
+          nohup php artisan serve --host=127.0.0.1 --port=8000 > /tmp/laravel.log 2>&1 &
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:8000/up > /dev/null; then
+              echo "Laravel API is up!"
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8000/up
+
+      - name: Run Postman Collection Tests (Newman)
+        env:
+          POSTMAN_API_KEY: ${{ secrets.POSTMAN_API_KEY }}
+        run: |
+          if [ -z "$POSTMAN_API_KEY" ]; then
+            echo "ERROR: POSTMAN_API_KEY secret is not set in GitHub Actions Secrets."
+            exit 1
+          fi
+          npx newman run "https://api.getpostman.com/collections/45694999-f8458ede-a04c-4c41-95ed-8024ba22b1ef?apikey=${POSTMAN_API_KEY}" \
+            --folder "01. Health & Public" \
+            --reporters cli
