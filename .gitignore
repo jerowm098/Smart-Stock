@@ -62,3 +62,7 @@ mydocs - reference-for-staging-deployment/
 mydocs - reference-for-production-deployment/
 mydocs - reference-for-import-dataset/
 mydocs - reference-for-postman-api-call-or-request/
+
+# Local Postman workspace sync
+.postman/
+postman/
