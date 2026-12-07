@@ -43,6 +43,11 @@ function maskGeneratedPassword(password) {
     return `${password.slice(0, 4)}${'•'.repeat(Math.max(8, password.length - 4))}`;
 }
 
+function userStatus(user) {
+    if (user.password_setup_pending) return 'Pending';
+    return user.is_active ? 'Active' : 'Deactivated';
+}
+
 // Recent Activity: action → colour tone + short verb, mirroring Products.
 const ACTIVITY_TONE = {
     user_created: 'ok',
@@ -125,7 +130,7 @@ function activityChanges(item) {
         case 'user_created':
             if (meta.username) lines.push(`Username ${meta.username}`);
             if (meta.role) lines.push(`Role ${meta.role}`);
-            lines.push('Status Active');
+            lines.push('Status Pending (awaiting password setup)');
             break;
         case 'user_deactivated':
             lines.push('Status Active to Inactive');
@@ -196,15 +201,11 @@ export default function Users() {
     const [editing, setEditing] = useState(false);
     const [editError, setEditError] = useState(null);
 
-    const [resetUser, setResetUser] = useState(null);
-    const [resetForm, setResetForm] = useState({ password: '', password_confirmation: '' });
-    const [resetting, setResetting] = useState(false);
-    const [resetError, setResetError] = useState(null);
-    const [showResetPassword, setShowResetPassword] = useState(false);
-    const [showResetConfirm, setShowResetConfirm] = useState(false);
-
     const [sortBy, setSortBy] = useState(null);
     const [sortDir, setSortDir] = useState(null);
+    const [searchTerm, setSearchTerm] = useState('');
+    const [roleFilter, setRoleFilter] = useState('all');
+    const [statusFilter, setStatusFilter] = useState('all');
     const [page, setPage] = useState(1);
 
     const load = useCallback(async (silent = false) => {
@@ -322,17 +323,29 @@ export default function Users() {
         }
     }
 
-    // Reset to the first page whenever the sort changes (mirrors Stock Inventory).
+    // Reset pagination whenever sorting or filtering changes.
     useEffect(() => {
         setPage(1);
-    }, [sortBy, sortDir]);
+    }, [sortBy, sortDir, searchTerm, roleFilter, statusFilter]);
+
+    const allOtherUsers = useMemo(
+        () => me ? users.filter((user) => user.id !== me.id) : users,
+        [users, me]
+    );
 
     const sortedUsers = useMemo(() => {
         // The signed-in account ("Currently Using") is intentionally NOT part
         // of this table — it is maintained from the header account menu
         // instead. Everything here is another account, ordered by recent
         // activity (newest update first) until a column sort is applied.
-        const rows = me ? users.filter((user) => user.id !== me.id) : users;
+        const query = searchTerm.trim().toLowerCase();
+        const rows = allOtherUsers.filter((user) => {
+            const matchesRole = roleFilter === 'all' || user.role === roleFilter;
+            const matchesStatus = statusFilter === 'all' || userStatus(user).toLowerCase() === statusFilter;
+            const matchesSearch = !query || [user.name, user.username, user.email]
+                .some((value) => String(value ?? '').toLowerCase().includes(query));
+            return matchesRole && matchesStatus && matchesSearch;
+        });
 
         const sortRows = (list) => {
             if (!sortBy) {
@@ -348,10 +361,10 @@ export default function Users() {
                     return ((Date.parse(a.updated_at_iso ?? '') || 0) - (Date.parse(b.updated_at_iso ?? '') || 0)) * dir;
                 }
 
-                // Status sorts by the label shown in the cell (Active / Inactive)
+                // Sort by the status label shown in the table.
                 if (sortBy === 'status') {
-                    const av = a.is_active ? 'Active' : 'Inactive';
-                    const bv = b.is_active ? 'Active' : 'Inactive';
+                    const av = userStatus(a);
+                    const bv = userStatus(b);
                     if (av < bv) return -1 * dir;
                     if (av > bv) return 1 * dir;
                     return 0;
@@ -367,7 +380,7 @@ export default function Users() {
         };
 
         return sortRows(rows);
-    }, [users, sortBy, sortDir, me]);
+    }, [allOtherUsers, searchTerm, roleFilter, statusFilter, sortBy, sortDir]);
 
     const lastPage = Math.max(1, Math.ceil(sortedUsers.length / PER_PAGE));
     const safePage = Math.min(page, lastPage);
@@ -465,7 +478,11 @@ export default function Users() {
         setEditError(null);
 
         try {
-            const response = await put(`/api/users/${editUser.id}`, editForm);
+            const response = await put(`/api/users/${editUser.id}`, {
+                name: editForm.name,
+                username: editForm.username,
+                role: editForm.role,
+            });
             setMessage(response.message);
             setEditUser(null);
             await refresh();
@@ -521,23 +538,6 @@ export default function Users() {
         }
     }
 
-    async function handleReset(event) {
-        event.preventDefault();
-        setResetting(true);
-        setResetError(null);
-
-        try {
-            const response = await post(`/api/users/${resetUser.id}/reset-password`, resetForm);
-            setMessage(response.message);
-            setResetUser(null);
-            setResetForm({ password: '', password_confirmation: '' });
-        } catch (err) {
-            setResetError(validationMessages(err)[0] ?? err.message);
-        } finally {
-            setResetting(false);
-        }
-    }
-
     async function handleClearActivity() {
         setClearing(true);
         setClearError(null);
@@ -570,8 +570,6 @@ export default function Users() {
         const value = name === 'name' ? sanitizeName(event.target.value) : event.target.value;
         setEditForm((current) => ({ ...current, [name]: value }));
     };
-    const resetSet = (name) => (event) => setResetForm((current) => ({ ...current, [name]: event.target.value }));
-
     // Add-account validation feedback is shown in a nested dialog (not inline in
     // the form). Laravel returns a general message plus per-field messages, so
     // they are merged and de-duplicated before display.
@@ -751,7 +749,7 @@ export default function Users() {
                                     onClick={() => {
                                         setUsersOptionsOpen(false);
 
-                                        if (sortedUsers.length === 0) {
+                                        if (allOtherUsers.length === 0) {
                                             setEmptyNotice({
                                                 title: 'No users to delete',
                                                 description: 'There are no other user accounts in the table. Create an account first.',
@@ -776,8 +774,60 @@ export default function Users() {
                         )}
                     </div>
                 </div>
+                <div className="filter-head">
+                    <div>
+                        <h3>Search &amp; Filter Options</h3>
+                        <p className="muted">Find accounts by name, username, email, role, or status.</p>
+                    </div>
+                </div>
+                <div className="filter-shell">
+                    <div className="filter-grid filter-grid-users">
+                        <label className="field user-search-field">
+                            <span>Search</span>
+                            <input
+                                type="search"
+                                placeholder="Search name, username, or email…"
+                                value={searchTerm}
+                                onChange={(event) => setSearchTerm(event.target.value)}
+                            />
+                        </label>
+                        <label className="field">
+                            <span>Role</span>
+                            <select className="input" value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)}>
+                                <option value="all">All roles</option>
+                                {roles.map((role) => (
+                                    <option key={role} value={role}>{role === 'admin' ? 'Admin' : 'Cashier'}</option>
+                                ))}
+                            </select>
+                        </label>
+                        <label className="field">
+                            <span>Status</span>
+                            <select className="input" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+                                <option value="all">All statuses</option>
+                                <option value="active">Active</option>
+                                <option value="pending">Pending</option>
+                                <option value="deactivated">Deactivated</option>
+                            </select>
+                        </label>
+                        <div className="field user-clear-field">
+                            <span className="sr-only">Clear filters</span>
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                onClick={() => {
+                                    setSearchTerm('');
+                                    setRoleFilter('all');
+                                    setStatusFilter('all');
+                                }}
+                                disabled={!searchTerm && roleFilter === 'all' && statusFilter === 'all'}
+                            >
+                                Clear Filters
+                            </button>
+                        </div>
+                    </div>
+                </div>
                 {!loading && !error && (
-                    <div className="table-shell">
+                    <div className="table-shell user-accounts-table">
                         <div className="table-wrap">
                             <table className="table">
                                 <thead>
@@ -828,7 +878,7 @@ export default function Users() {
                                         return (
                                             <tr
                                                 key={user.id}
-                                                className={`row-clickable${user.is_active ? '' : ' row-inactive'}`}
+                                                className={`row-clickable${!user.is_active && !user.password_setup_pending ? ' row-inactive' : ''}`}
                                                 onClick={() => setViewingUser(user)}
                                             >
                                                 <td>
@@ -837,13 +887,13 @@ export default function Users() {
                                                 <td className="mono muted">{user.username}</td>
                                                 <td>{user.email}</td>
                                                 <td>
-                                                    <span className={`pill ${user.role === 'admin' ? 'pill-warn' : 'pill-neutral'}`}>
+                                                    <span className={`pill ${user.role === 'admin' ? 'pill-danger' : 'pill-neutral'}`}>
                                                         {user.role}
                                                     </span>
                                                 </td>
                                                 <td>
-                                                    <span className={`pill ${user.is_active ? 'pill-ok' : 'pill-danger'}`}>
-                                                        {user.is_active ? 'Active' : 'Inactive'}
+                                                    <span className={`pill ${user.password_setup_pending ? 'pill-warn' : user.is_active ? 'pill-ok' : 'pill-danger'}`}>
+                                                        {userStatus(user)}
                                                     </span>
                                                 </td>
                                                 <td className="muted">{user.updated_at}</td>
@@ -859,18 +909,18 @@ export default function Users() {
                                                             <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
                                                         </svg>
                                                     </Tooltip>
-                                                    <Tooltip
-                                                        label={user.is_active ? 'Reset password' : 'Reactivate first'}
-                                                        className="btn btn-ghost btn-sm action-icon-btn"
-                                                        disabled={!user.is_active}
-                                                        onClick={() => setResetUser(user)}
-                                                    >
-                                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                            <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" />
-                                                            <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
-                                                        </svg>
-                                                    </Tooltip>
-                                                    {user.is_active ? (
+                                                    {user.password_setup_pending ? (
+                                                        <Tooltip
+                                                            label="Waiting for the user to set a password"
+                                                            className="btn btn-ghost btn-sm action-toggle action-icon-btn"
+                                                            disabled
+                                                        >
+                                                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                                <circle cx="12" cy="12" r="9" />
+                                                                <path d="M12 7v5l3 2" />
+                                                            </svg>
+                                                        </Tooltip>
+                                                    ) : user.is_active ? (
                                                         <Tooltip
                                                             label="Deactivate"
                                                             className="btn btn-ghost btn-sm btn-danger-text action-toggle action-icon-btn"
@@ -887,7 +937,7 @@ export default function Users() {
                                                         </Tooltip>
                                                     ) : (
                                                         <Tooltip
-                                                            label="Activate"
+                                                            label="Reactivate"
                                                             className="btn btn-ghost btn-sm btn-success-text action-toggle action-icon-btn"
                                                             disabled={busyId === user.id}
                                                             onClick={() => {
@@ -917,8 +967,14 @@ export default function Users() {
                                             <path d="M11 8v6M8 11h6" />
                                         </svg>
                                     </span>
-                                    <p className="table-empty-title">No other accounts yet</p>
-                                    <p className="table-empty-sub">Create an account to populate this list.</p>
+                                    <p className="table-empty-title">
+                                        {allOtherUsers.length === 0 ? 'No other accounts yet' : 'No matching accounts'}
+                                    </p>
+                                    <p className="table-empty-sub">
+                                        {allOtherUsers.length === 0
+                                            ? 'Create an account to populate this list.'
+                                            : 'Try a different search or role filter.'}
+                                    </p>
                                 </div>
                             )}
                         </div>
@@ -1122,7 +1178,7 @@ export default function Users() {
                         </div>
                         <div className="activity-detail-item">
                             <dt>Status</dt>
-                            <dd>{viewingUser.is_active ? 'Active' : 'Inactive'}</dd>
+                            <dd>{userStatus(viewingUser)}</dd>
                         </div>
                         <div className="activity-detail-item">
                             <dt>Default password</dt>
@@ -1225,7 +1281,7 @@ export default function Users() {
                             <label className="field">
                                 <span className="field-label">
                                     Email
-                                    <InfoTip text="Contact address for the account. Each account needs a unique email." />*
+                                    <InfoTip text="Use a unique Gmail address ending in @gmail.com." />*
                                 </span>
                                 <div className="input-prefix-wrap has-icon">
                                     <span className="input-prefix input-prefix-icon" aria-hidden="true">
@@ -1238,6 +1294,8 @@ export default function Users() {
                                         type="email"
                                         required
                                         maxLength={255}
+                                        pattern="[^@\s]+@[Gg][Mm][Aa][Ii][Ll]\.com"
+                                        title="Please use a Gmail address ending in @gmail.com."
                                         placeholder="e.g. jdelacruz123@gmail.com"
                                         value={createForm.email}
                                         onChange={createSet('email')}
@@ -1379,7 +1437,14 @@ export default function Users() {
                                         <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
                                     </svg>
                                 </span>
-                                <input type="email" required maxLength={255} value={editForm.email} onChange={editSet('email')} />
+                                <input
+                                    className="is-readonly"
+                                    type="email"
+                                    maxLength={255}
+                                    value={editForm.email}
+                                    readOnly
+                                    title="Email addresses cannot be changed."
+                                />
                             </div>
                         </label>
 
@@ -1387,65 +1452,6 @@ export default function Users() {
                             <button type="button" className="btn btn-ghost" onClick={() => setEditUser(null)} disabled={editing}>Cancel</button>
                             <button type="submit" className="btn btn-primary" disabled={editing}>
                                 {editing ? 'Saving…' : 'Save changes'}
-                            </button>
-                        </div>
-                    </form>
-                </Modal>
-            )}
-
-            {resetUser && (
-                <Modal title="Reset password" titleIcon={MODAL_INFO_ICON} className="modal-user-form modal-reset" onClose={() => setResetUser(null)}>
-                    <form className="form" onSubmit={handleReset}>
-                        <div className="field">
-                            <span className="field-label">Username</span>
-                            <div className="readonly-field">{resetUser.username}</div>
-                        </div>
-                        <label className="field">
-                            <span className="field-label">New password *</span>
-                            <div className="input-with-action">
-                                <input
-                                    type={showResetPassword ? 'text' : 'password'}
-                                    required
-                                    minLength={6}
-                                    autoComplete="new-password"
-                                    value={resetForm.password}
-                                    onChange={resetSet('password')}
-                                    autoFocus
-                                />
-                                <button
-                                    type="button"
-                                    className="input-action"
-                                    onClick={() => setShowResetPassword((visible) => !visible)}
-                                >
-                                    {showResetPassword ? 'Hide' : 'Show'}
-                                </button>
-                            </div>
-                        </label>
-                        <label className="field">
-                            <span className="field-label">Confirm new password *</span>
-                            <div className="input-with-action">
-                                <input
-                                    type={showResetConfirm ? 'text' : 'password'}
-                                    required
-                                    minLength={6}
-                                    autoComplete="new-password"
-                                    value={resetForm.password_confirmation}
-                                    onChange={resetSet('password_confirmation')}
-                                />
-                                <button
-                                    type="button"
-                                    className="input-action"
-                                    onClick={() => setShowResetConfirm((visible) => !visible)}
-                                >
-                                    {showResetConfirm ? 'Hide' : 'Show'}
-                                </button>
-                            </div>
-                        </label>
-
-                        <div className="modal-actions">
-                            <button type="button" className="btn btn-ghost" onClick={() => setResetUser(null)}>Cancel</button>
-                            <button type="submit" className="btn btn-primary" disabled={resetting}>
-                                {resetting ? 'Resetting…' : 'Reset password'}
                             </button>
                         </div>
                     </form>
@@ -1518,10 +1524,10 @@ export default function Users() {
             {activateUser && (
                 <ConfirmDialog
                     tone="info"
-                    title={<>Activate <strong>{activateUser.name}</strong>?</>}
+                    title={<>Reactivate <strong>{activateUser.name}</strong>?</>}
                     description="This reactivates the account so it can sign in again."
-                    confirmLabel="Activate"
-                    loadingLabel="Activating…"
+                    confirmLabel="Reactivate"
+                    loadingLabel="Reactivating…"
                     loading={busyId === activateUser?.id}
                     error={activateError}
                     onConfirm={handleActivateConfirm}
@@ -1566,7 +1572,7 @@ export default function Users() {
                 <ConfirmDialog
                     tone="danger"
                     title="Delete all users?"
-                    description={`This permanently deletes all ${sortedUsers.length} other user account(s) in the table. Your currently signed-in account and any accounts linked to transaction history are kept. This action cannot be undone.`}
+                    description={`This permanently deletes all ${allOtherUsers.length} other user account(s). Your currently signed-in account and any accounts linked to transaction history are kept. This action cannot be undone.`}
                     confirmLabel="Delete all"
                     loadingLabel="Deleting…"
                     loading={deletingAll}
@@ -1620,14 +1626,6 @@ export default function Users() {
                     title="Cannot update account"
                     description={editError}
                     onClose={() => setEditError(null)}
-                />
-            )}
-            {resetError && (
-                <MessageDialog
-                    tone="danger"
-                    title="Cannot reset password"
-                    description={resetError}
-                    onClose={() => setResetError(null)}
                 />
             )}
         </div>

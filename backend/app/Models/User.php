@@ -24,6 +24,7 @@ class User extends Authenticatable
         'email',
         'password',
         'default_password_hint',
+        'password_setup_pending',
         'role',
         'is_active',
         'is_default',
@@ -53,6 +54,7 @@ class User extends Authenticatable
             'password' => 'hashed',
             'role' => 'string',
             'is_active' => 'boolean',
+            'password_setup_pending' => 'boolean',
             'is_default' => 'boolean',
         ];
     }

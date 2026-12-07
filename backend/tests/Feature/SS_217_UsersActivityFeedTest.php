@@ -20,59 +20,47 @@ class SS_217_UsersActivityFeedTest extends TestCase
         $admin = User::factory()->create([
             'name' => 'Feed Admin',
             'username' => 'feedadmin',
-            'email' => 'feedadmin@example.com',
+            'email' => 'feedadmin@gmail.com',
             'password' => Hash::make('123456'),
             'role' => 'admin',
             'is_active' => true,
         ]);
 
         $secretCreate = 'UniqueSecretCreate99';
-        $secretReset = 'UniqueSecretReset88';
 
-        // Create
         $created = $this->actingAs($admin)->postJson('/api/users', [
             'name' => 'Audit Target',
             'username' => 'audittarget',
-            'email' => 'audittarget@example.com',
+            'email' => 'audittarget@gmail.com',
             'role' => 'cashier',
             'password' => $secretCreate,
             'password_confirmation' => $secretCreate,
         ])->assertStatus(201);
         $userId = (int) $created->json('user.id');
+        User::whereKey($userId)->update(['is_active' => true, 'password_setup_pending' => false]);
 
-        // Edit
         $this->actingAs($admin)->putJson("/api/users/{$userId}", [
             'name' => 'Audit Target Two',
             'username' => 'audittarget',
-            'email' => 'audittarget@example.com',
+            'email' => 'audittarget@gmail.com',
             'role' => 'cashier',
         ])->assertOk();
 
-        // Reset password
-        $this->actingAs($admin)->postJson("/api/users/{$userId}/reset-password", [
-            'password' => $secretReset,
-            'password_confirmation' => $secretReset,
-        ])->assertOk();
-
-        // Deactivate & Reactivate
         $this->actingAs($admin)->postJson("/api/users/{$userId}/deactivate")->assertOk();
         $this->actingAs($admin)->postJson("/api/users/{$userId}/activate")->assertOk();
 
         $feed = $this->actingAs($admin)->getJson(
-            '/api/activity/recent?limit=20&actions=user_created,user_updated,user_deactivated,user_reactivated,user_password_reset'
+            '/api/activity/recent?limit=20&actions=user_created,user_updated,user_deactivated,user_reactivated'
         );
         $feed->assertOk();
 
         $actions = collect($feed->json())->pluck('action')->all();
         $this->assertContains('user_created', $actions);
         $this->assertContains('user_updated', $actions);
-        $this->assertContains('user_password_reset', $actions);
         $this->assertContains('user_deactivated', $actions);
         $this->assertContains('user_reactivated', $actions);
 
-        // No raw password data anywhere in the feed payload
         $rawJson = (string) $feed->getContent();
         $this->assertStringNotContainsString($secretCreate, $rawJson);
-        $this->assertStringNotContainsString($secretReset, $rawJson);
     }
 }

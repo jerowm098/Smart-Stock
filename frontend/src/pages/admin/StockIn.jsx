@@ -1777,7 +1777,7 @@ export default function StockIn() {
                         <button
                             type="button"
                             className="card stat stat-clickable"
-                            onClick={() => navigate('/suppliers', { state: { fromStockIn: true } })}
+                            onClick={() => navigate('/suppliers')}
                         >
                             <span>Suppliers</span>
                             <strong>{stats.supplier_count}</strong>
@@ -2357,6 +2357,8 @@ export default function StockIn() {
                                 <input
                                     type="text"
                                     inputMode="numeric"
+                                    data-numeric-only="true"
+                                    data-numeric-signed="true"
                                     className="input"
                                     required
                                     placeholder="e.g. -2"

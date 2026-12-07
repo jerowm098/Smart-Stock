@@ -181,6 +181,7 @@ export default function AccountDialog({ onClose, onSaved }) {
                                 <input
                                     type={showPassword ? 'text' : 'password'}
                                     minLength={6}
+                                    maxLength={30}
                                     autoComplete="new-password"
                                     placeholder="******"
                                     value={form.password}
@@ -204,6 +205,7 @@ export default function AccountDialog({ onClose, onSaved }) {
                                 <input
                                     type={showConfirm ? 'text' : 'password'}
                                     minLength={6}
+                                    maxLength={30}
                                     autoComplete="new-password"
                                     placeholder="******"
                                     value={form.password_confirmation}

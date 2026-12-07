@@ -385,6 +385,16 @@ select.input.is-ghost { color: var(--placeholder); font-style: italic; }
     outline-offset: 0;
 }
 
+.field input.is-readonly,
+.field input.is-readonly:hover,
+.field input.is-readonly:focus {
+    background: var(--bg-soft);
+    color: var(--muted);
+    border-color: var(--border);
+    cursor: default;
+    outline: none;
+}
+
 .input::placeholder,
 .field input::placeholder { color: var(--placeholder); }
 
@@ -2869,7 +2879,6 @@ html.landing-page body {
 .field-supplier-narrow { max-width: 248px; }
 
 /* Reset password holds only two stacked fields — narrower still. */
-.modal-reset { width: min(360px, 100%); }
 
 /* Single-rule password strength indicator (minimum 6 characters). */
 .password-strength {
@@ -3491,6 +3500,14 @@ html.landing-page body {
 /* Two-select variant (Stock In recent deliveries): search + 2 selects + clear */
 .filter-grid-2 {
     grid-template-columns: 1.4fr 1fr 1fr auto;
+}
+
+.filter-grid-users {
+    grid-template-columns: minmax(0, 1.4fr) minmax(160px, 1fr) minmax(160px, 1fr) auto;
+}
+
+.user-accounts-table {
+    margin-top: 16px;
 }
 
 /* Header above a filter row (title + helper text) */
@@ -4583,6 +4600,9 @@ button.pos-card:disabled { cursor: not-allowed; }
     .stat-grid { grid-template-columns: repeat(2, 1fr); }
     .split-2 { grid-template-columns: 1fr; }
     .filter-grid { grid-template-columns: 1fr 1fr; }
+    .filter-grid-users { grid-template-columns: 1fr 1fr; }
+    .filter-grid-users .user-search-field { grid-column: 1 / -1; }
+    .filter-grid-users .user-clear-field { grid-column: 1 / -1; }
     .pos-workspace { grid-template-columns: 1fr; }
 }
 

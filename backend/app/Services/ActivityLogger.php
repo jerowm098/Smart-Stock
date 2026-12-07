@@ -353,7 +353,7 @@ class ActivityLogger
                     ['field' => 'username', 'text' => 'Username '.$account->username],
                     ['field' => 'email', 'text' => 'Email '.$account->email],
                     ['field' => 'role', 'text' => 'Role '.ucfirst((string) $account->role)],
-                    ['field' => 'is_active', 'text' => 'Status Active'],
+                    ['field' => 'is_active', 'text' => 'Status Pending (awaiting password setup)'],
                 ],
             ],
         ]);

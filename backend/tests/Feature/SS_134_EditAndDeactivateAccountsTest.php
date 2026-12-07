@@ -44,6 +44,7 @@ class SS_134_EditAndDeactivateAccountsTest extends TestCase
         ])->assertOk();
 
         $this->assertSame('Staff Updated', $staff->fresh()->name);
+        $this->assertSame('staffone@example.com', $staff->fresh()->email);
 
         // Deactivate account
         $this->actingAs($admin)->postJson("/api/users/{$staff->id}/deactivate")

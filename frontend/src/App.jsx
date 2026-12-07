@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Route, Routes } from 'react-router-dom';
 import { ProtectedRoute, RequireRole } from './components/Guards.jsx';
 import { PageLoadbarProvider } from './components/PageLoadbar.jsx';
@@ -6,6 +7,7 @@ import Home from './pages/Home.jsx';
 import Login from './pages/Login.jsx';
 import ForgotPassword from './pages/ForgotPassword.jsx';
 import ResetPassword from './pages/ResetPassword.jsx';
+import CompleteAccountSetup from './pages/CompleteAccountSetup.jsx';
 import Products from './pages/admin/Products.jsx';
 import Categories from './pages/admin/Categories.jsx';
 import StockIn from './pages/admin/StockIn.jsx';
@@ -19,8 +21,11 @@ import Backups from './pages/admin/Backups.jsx';
 import AdminPos from './pages/admin/Pos.jsx';
 import Pos from './pages/cashier/Pos.jsx';
 import NotFound from './pages/NotFound.jsx';
+import { installInputValidation } from './lib/inputValidation.js';
 
 export default function App() {
+    useEffect(() => installInputValidation(), []);
+
     return (
         <PageLoadbarProvider>
             <Routes>
@@ -30,6 +35,7 @@ export default function App() {
                 <Route path="/reset-password" element={<ResetPassword />} />
 
                 <Route element={<ProtectedRoute />}>
+                    <Route path="/complete-account-setup" element={<CompleteAccountSetup />} />
                     <Route element={<AppLayout />}>
                         <Route element={<RequireRole role="admin" />}>
                             <Route path="/dashboard" element={<Dashboard />} />

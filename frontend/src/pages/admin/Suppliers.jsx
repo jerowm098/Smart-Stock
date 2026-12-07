@@ -14,11 +14,11 @@ import { formatDate } from '../../lib/format.js';
 import { notifyConnectedNav } from '../../lib/navBadges.js';
 
 const SUPPLIER_PLACEHOLDER_POOL = [
-    { name: 'e.g. Metro Steel & Hardware Supply', email: 'e.g. sales@metrosteel.ph', contact_person: 'e.g. Juan Dela Cruz', phone: 'e.g. 0917-123-4567' },
-    { name: 'e.g. Pacific Paint & Coatings Co.', email: 'e.g. orders@pacificpaint.ph', contact_person: 'e.g. Maria Santos', phone: 'e.g. 0918-445-8821' },
-    { name: 'e.g. Luzon Electrical Distributors', email: 'e.g. inquiry@luzonelectric.ph', contact_person: 'e.g. Carlo Mendoza', phone: 'e.g. 0919-772-3104' },
-    { name: 'e.g. Prime Plumbing & Pipe Corp.', email: 'e.g. supply@primepipe.ph', contact_person: 'e.g. Ana Reyes', phone: 'e.g. 0927-609-5518' },
-    { name: 'e.g. Apex Power Tools Trading', email: 'e.g. trade@apextools.ph', contact_person: 'e.g. Mark Villanueva', phone: 'e.g. 0915-883-2490' },
+    { name: 'e.g. Metro Steel & Hardware Supply', email: 'e.g. sales@metrosteel.ph', contact_person: 'e.g. Juan Dela Cruz', phone: 'e.g. 09171231234' },
+    { name: 'e.g. Pacific Paint & Coatings Co.', email: 'e.g. orders@pacificpaint.ph', contact_person: 'e.g. Maria Santos', phone: 'e.g. 09184458821' },
+    { name: 'e.g. Luzon Electrical Distributors', email: 'e.g. inquiry@luzonelectric.ph', contact_person: 'e.g. Carlo Mendoza', phone: 'e.g. 09197723104' },
+    { name: 'e.g. Prime Plumbing & Pipe Corp.', email: 'e.g. supply@primepipe.ph', contact_person: 'e.g. Ana Reyes', phone: 'e.g. 09276095518' },
+    { name: 'e.g. Apex Power Tools Trading', email: 'e.g. trade@apextools.ph', contact_person: 'e.g. Mark Villanueva', phone: 'e.g. 09158832490' },
 ];
 
 function normalizeSupPlaceholder(value) {
@@ -61,16 +61,16 @@ const EMPTY = {
 };
 
 const SUPPLIER_PRESETS = [
-    { name: 'Metro Hardware Trading', email: 'sales@metrohardware.ph', contact_person: 'Ramon Reyes', phone: '0917-555-0101' },
-    { name: 'BuildRight Supply Corp.', email: 'orders@buildright.ph', contact_person: 'Elena Cruz', phone: '0918-555-0102' },
-    { name: 'PrimeCoat & Electrical Co.', email: 'dispatch@primecoat.ph', contact_person: 'Marco Santos', phone: '0919-555-0103' },
-    { name: 'FlowLine Plumbing Depot', email: 'supply@flowline.ph', contact_person: 'Liza Mendoza', phone: '0920-555-0104' },
-    { name: 'VoltEdge Electrical Supplies', email: 'sales@voltedge.ph', contact_person: 'Carlos Villanueva', phone: '0921-555-0105' },
-    { name: 'SteelGrip Fasteners Inc.', email: 'orders@steelgrip.ph', contact_person: 'Grace Bautista', phone: '0922-555-0106' },
-    { name: 'Apex Power Tools Distribution', email: 'support@apexpowertools.ph', contact_person: 'Dennis Aquino', phone: '0923-555-0107' },
-    { name: 'Pacific Paint & Coatings Co.', email: 'orders@pacificpaint.ph', contact_person: 'Maria Santos', phone: '0918-445-8821' },
-    { name: 'Luzon Electrical Distributors', email: 'inquiry@luzonelectric.ph', contact_person: 'Carlo Mendoza', phone: '0919-772-3104' },
-    { name: 'SolidBuild Lumber & Steel', email: 'sales@solidbuild.ph', contact_person: 'Paolo Navarro', phone: '0917-820-4412' },
+    { name: 'Metro Hardware Trading', email: 'sales@metrohardware.ph', contact_person: 'Ramon Reyes', phone: '09175550101' },
+    { name: 'BuildRight Supply Corp.', email: 'orders@buildright.ph', contact_person: 'Elena Cruz', phone: '09185550102' },
+    { name: 'PrimeCoat & Electrical Co.', email: 'dispatch@primecoat.ph', contact_person: 'Marco Santos', phone: '09195550103' },
+    { name: 'FlowLine Plumbing Depot', email: 'supply@flowline.ph', contact_person: 'Liza Mendoza', phone: '09205550104' },
+    { name: 'VoltEdge Electrical Supplies', email: 'sales@voltedge.ph', contact_person: 'Carlos Villanueva', phone: '09215550105' },
+    { name: 'SteelGrip Fasteners Inc.', email: 'orders@steelgrip.ph', contact_person: 'Grace Bautista', phone: '09225550106' },
+    { name: 'Apex Power Tools Distribution', email: 'support@apexpowertools.ph', contact_person: 'Dennis Aquino', phone: '09235550107' },
+    { name: 'Pacific Paint & Coatings Co.', email: 'orders@pacificpaint.ph', contact_person: 'Maria Santos', phone: '09184458821' },
+    { name: 'Luzon Electrical Distributors', email: 'inquiry@luzonelectric.ph', contact_person: 'Carlo Mendoza', phone: '09197723104' },
+    { name: 'SolidBuild Lumber & Steel', email: 'sales@solidbuild.ph', contact_person: 'Paolo Navarro', phone: '09178204412' },
 ];
 const PER_PAGE = 6;
 
@@ -1144,6 +1144,7 @@ export default function Suppliers() {
                                                                 className="choice-item-input"
                                                                 style={{ flex: 1 }}
                                                                 maxLength={50}
+                                                                data-numeric-only="true"
                                                                 disabled={saving}
                                                                 placeholder={supPlaceholder.phone}
                                                                 value={form.phone}
@@ -1217,6 +1218,7 @@ export default function Suppliers() {
                                 <input
                                     type="text"
                                     maxLength={50}
+                                    data-numeric-only="true"
                                     value={editForm.phone}
                                     onChange={(e) => setEditForm((c) => ({ ...c, phone: e.target.value }))}
                                 />

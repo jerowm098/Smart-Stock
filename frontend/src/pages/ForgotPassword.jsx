@@ -49,7 +49,7 @@ export default function ForgotPassword() {
                     <ul className="auth-points">
                         <li>Reset tokens expire automatically after 30 minutes</li>
                         <li>Tokens are stored hashed and cleared immediately after use</li>
-                        <li>Admins can also reset staff passwords from Users</li>
+                        <li>Only the account owner can set the new password from the reset link</li>
                     </ul>
                 </aside>
 

@@ -16,7 +16,7 @@ export default function Login() {
     const [submitting, setSubmitting] = useState(false);
 
     if (user) {
-        return <Navigate to={homeFor(user)} replace />;
+        return <Navigate to={user.password_setup_pending ? '/complete-account-setup' : homeFor(user)} replace />;
     }
 
     async function handleSubmit(event) {
@@ -26,7 +26,7 @@ export default function Login() {
 
         try {
             const signedIn = await login(username.trim(), password);
-            navigate(homeFor(signedIn), { replace: true });
+            navigate(signedIn.password_setup_pending ? '/complete-account-setup' : homeFor(signedIn), { replace: true });
         } catch (err) {
             setError(
                 err.status === 401
