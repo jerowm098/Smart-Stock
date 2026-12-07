@@ -98,6 +98,8 @@ class AuthController extends Controller
         Auth::login($user, $request->boolean('remember'));
         $request->session()->regenerate();
 
+        ActivityLogger::safe(fn () => ActivityLogger::userLoggedIn($user, $request->ip()));
+
         return response()->json([
             'message' => 'Login successful.',
             // SPA landing path per role. Admin -> Stock Inventory (the first
@@ -120,6 +122,11 @@ class AuthController extends Controller
      */
     public function apiLogout(Request $request): \Illuminate\Http\JsonResponse
     {
+        $user = Auth::user();
+        if ($user instanceof User) {
+            ActivityLogger::safe(fn () => ActivityLogger::userLoggedOut($user, $request->ip()));
+        }
+
         Auth::logout();
 
         $request->session()->invalidate();

@@ -515,10 +515,7 @@ export default function Categories() {
         setFieldErrors([]);
     }
 
-    async function handleCreate(event) {
-        event.preventDefault();
-        if (saving) return;
-
+    function resolveAddCategoryPayload() {
         const resolvedName = form.category_choice === 'other'
             ? form.category_other.trim()
             : form.category_choice.trim();
@@ -530,7 +527,7 @@ export default function Categories() {
                     : 'Please select a category name.',
             );
             setFieldErrors([]);
-            return;
+            return null;
         }
 
         let resolvedDescription = '';
@@ -546,6 +543,26 @@ export default function Categories() {
         if (resolvedDescription.length > 255) {
             resolvedDescription = resolvedDescription.slice(0, 255).trim();
         }
+        if (!resolvedDescription) {
+            setFormError('Please enter or select a category description.');
+            setFieldErrors([]);
+            return null;
+        }
+
+        return { resolvedName, resolvedDescription };
+    }
+
+    function validateAddCategory() {
+        return resolveAddCategoryPayload() !== null;
+    }
+
+    async function handleCreate(event) {
+        event.preventDefault();
+        if (saving) return;
+
+        const payload = resolveAddCategoryPayload();
+        if (!payload) return;
+        const { resolvedName, resolvedDescription } = payload;
 
         setSaving(true);
         setFormError(null);
@@ -576,16 +593,35 @@ export default function Categories() {
         setEditError(null);
     }
 
+    function validateEditCategory() {
+        if (!editForm) return false;
+        const trimmedName = editForm.name.trim();
+        const trimmedDescription = editForm.description.trim();
+        if (!trimmedName) {
+            setEditError('Please enter a category name.');
+            return false;
+        }
+        if (!trimmedDescription) {
+            setEditError('Please enter a category description.');
+            return false;
+        }
+        return true;
+    }
+
     async function handleEdit(event) {
         event.preventDefault();
-        if (editing || !editCategory) return;
+        if (editing || !editCategory || !validateEditCategory()) return;
+
+        const trimmedName = editForm.name.trim();
+        const trimmedDescription = editForm.description.trim();
+
         setEditing(true);
         setEditError(null);
 
         try {
             const response = await put(`/api/categories/${editCategory.id}`, {
-                name: editForm.name,
-                description: editForm.description || null,
+                name: trimmedName,
+                description: trimmedDescription,
             });
             setToast(response?.message ?? 'Category updated successfully.');
             setEditCategory(null);
@@ -1113,7 +1149,7 @@ export default function Categories() {
                     loading={saving}
                     onClose={closeAddModal}
                 >
-                    <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Add this category?', description: 'The category will be added to the catalogue.', confirmLabel: 'Add category' }, handleCreate)} noValidate>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Add this category?', description: 'The category will be added to the catalogue.', confirmLabel: 'Add category' }, handleCreate, validateAddCategory)} noValidate>
                         <div className="field">
                             <span className="field-label">
                                 Category name
@@ -1209,7 +1245,8 @@ export default function Categories() {
                         <div className="field">
                             <span className="field-label">
                                 Description
-                                <InfoTip text="Optional short note describing the items in this category." />
+                                <InfoTip text="Short note describing the items in this category." />
+                                <span className="text-danger">*</span>
                             </span>
 
                             {form.category_choice === 'other' ? (
@@ -1395,7 +1432,7 @@ export default function Categories() {
                     loading={editing}
                     onClose={() => { if (!editing) setEditCategory(null); }}
                 >
-                    <form className="form" onSubmit={confirmBefore({ tone: 'warning', title: 'Save category changes?', description: 'The category details will be updated.', confirmLabel: 'Save changes' }, handleEdit)}>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'warning', title: 'Save category changes?', description: 'The category details will be updated.', confirmLabel: 'Save changes' }, handleEdit, validateEditCategory)} noValidate>
                         <label className="field">
                             <span className="field-label">Category name <span className="text-danger">*</span></span>
                             <input
@@ -1408,11 +1445,12 @@ export default function Categories() {
                             />
                         </label>
                         <label className="field">
-                            <span className="field-label">Description</span>
+                            <span className="field-label">Description <span className="text-danger">*</span></span>
                             <input
                                 type="text"
+                                required
                                 maxLength={255}
-                                placeholder="Optional description"
+                                placeholder="e.g. Nails, screws, bolts"
                                 value={editForm.description}
                                 onChange={(e) => setEditForm((c) => ({ ...c, description: e.target.value }))}
                             />

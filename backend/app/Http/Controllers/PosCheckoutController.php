@@ -87,16 +87,12 @@ class PosCheckoutController extends Controller
         $search = trim((string) $request->query('search', ''));
 
         $query = Product::query()
-            ->where(function ($q) use ($devMode) {
-                $q->where(function ($listed) use ($devMode) {
-                    $listed->where('is_listed', true)
-                        ->where('price', $devMode ? '>=' : '>', 0);
-                })->orWhere('is_defect', true);
-            })
+            ->where('is_listed', true)
+            ->where('is_active', true)
+            ->where('is_defect', false)
+            ->where('price', $devMode ? '>=' : '>', 0)
             // reorder_threshold is included because the POS stock badge needs it to
             // show the same low/out-of-stock styling as the Admin inventory list.
-            // is_active & is_defect are included so deactivated/defect products remain
-            // visible in the catalog with a status pill (disabled from checkout).
             ->select([
                 'id', 'name', 'sku', 'category', 'price', 'current_stock',
                 'reorder_threshold', 'receiving_unit', 'pieces_per_receiving_unit',
@@ -141,17 +137,20 @@ class PosCheckoutController extends Controller
             });
         }
 
-        // Most recently bought products float to the very start of the POS
-        // catalog; items never sold yet follow in newest-updated order.
+        // Float both newly added/updated products and recently sold products to
+        // the start of the POS catalog by their latest activity timestamp.
         $ordered = $query->get()->sort(function (Product $a, Product $b) {
             $aSold = $a->last_sold_at ? strtotime((string) $a->last_sold_at) : 0;
             $bSold = $b->last_sold_at ? strtotime((string) $b->last_sold_at) : 0;
-            if ($aSold !== $bSold) {
-                return $bSold <=> $aSold;
-            }
             $aUpd = $a->updated_at ? $a->updated_at->getTimestamp() : 0;
             $bUpd = $b->updated_at ? $b->updated_at->getTimestamp() : 0;
-            return $bUpd <=> $aUpd;
+
+            $aLatest = max($aSold, $aUpd);
+            $bLatest = max($bSold, $bUpd);
+            if ($aLatest !== $bLatest) {
+                return $bLatest <=> $aLatest;
+            }
+            return $b->id <=> $a->id;
         })->values();
 
         return response()->json($ordered->map(fn (Product $product) => $this->formatCatalogProduct($product)));

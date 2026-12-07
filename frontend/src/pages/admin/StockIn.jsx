@@ -790,6 +790,45 @@ export default function StockIn() {
         }) ?? null;
     }, [products, selectedExistingId, addForm.name, addForm.spec_value, addForm.unit_choice, addForm.unit_other]);
 
+    useEffect(() => {
+        if (!addOpen || !matchedExistingProduct) return;
+        const p = matchedExistingProduct;
+        const parsed = splitProductNameSize(p.name || '', p.receiving_unit || '');
+        const existingSup = p.last_supplier_id && p.last_supplier_active !== false
+            ? String(p.last_supplier_id)
+            : '';
+
+        setAddForm((current) => {
+            const nextSpec = parsed.specValue || '';
+            const nextUnit = parsed.unitChoice || 'piece';
+            const nextUnitOther = parsed.unitOther || '';
+            const nextSku = p.sku || '';
+            const nextCategory = p.category && p.category !== 'Uncategorized' ? p.category : current.category;
+            const nextSupplier = existingSup || current.supplier_id;
+
+            if (
+                current.spec_value === nextSpec
+                && current.unit_choice === nextUnit
+                && current.unit_other === nextUnitOther
+                && current.sku === nextSku
+                && current.category === nextCategory
+                && current.supplier_id === nextSupplier
+            ) {
+                return current;
+            }
+
+            return {
+                ...current,
+                spec_value: nextSpec,
+                unit_choice: nextUnit,
+                unit_other: nextUnitOther,
+                sku: nextSku,
+                category: nextCategory,
+                supplier_id: nextSupplier,
+            };
+        });
+    }, [addOpen, matchedExistingProduct]);
+
     const autocompleteOptions = useMemo(
         () => buildProductAutocomplete(addForm.name, products, RECEIVING_UNIT_OPTIONS, 8),
         [addForm.name, products],
@@ -877,7 +916,7 @@ export default function StockIn() {
                 if (!skuTouchedRef.current) {
                     const uMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === next.unit_choice);
                     const uSuffix = next.unit_choice === 'other' ? String(next.unit_other ?? '').trim() : (uMeta?.suffix ?? '');
-                    next.sku = s.sku || buildClientSku(next.name, next.spec_value, uSuffix, products);
+                    next.sku = buildClientSku(next.name, next.spec_value, uSuffix, products) || s.sku || '';
                 }
                 if (!reorderTouchedRef.current && String(current.quantity_received ?? '').trim() === '' && s.reorder_threshold != null) {
                     next.reorder_threshold = String(s.reorder_threshold);
@@ -3163,7 +3202,15 @@ export default function StockIn() {
                                                         const trimmedNext = nextName.trim();
                                                         const rule = matchUnitSuggestion(nextName);
                                                         const localHw = checkLocalHardware(nextName, products);
+                                                        const wasExisting = selectedExistingId != null;
                                                         setSelectedExistingId(null);
+                                                        if (wasExisting) {
+                                                            unitTouchedRef.current = false;
+                                                            sizeTouchedRef.current = false;
+                                                            skuTouchedRef.current = false;
+                                                            categoryTouchedRef.current = false;
+                                                            reorderTouchedRef.current = false;
+                                                        }
                                                         setNameDropdownOpen(trimmedNext.length > 0);
                                                         setActiveSuggestIndex(-1);
                                                         setShowAllUnits(false);
@@ -3302,6 +3349,7 @@ export default function StockIn() {
                                                         inputMode="text"
                                                         className="input"
                                                         maxLength={12}
+                                                        disabled={Boolean(matchedExistingProduct)}
                                                         placeholder={sizePlaceholder}
                                                         value={addForm.spec_value}
                                                         onChange={(event) => {
@@ -3335,13 +3383,21 @@ export default function StockIn() {
                                                                 maxLength={20}
                                                                 placeholder="Specify unit…"
                                                                 autoFocus
+                                                                disabled={Boolean(matchedExistingProduct)}
                                                                 value={addForm.unit_other}
                                                                 onChange={(event) => {
                                                                     const customUnit = event.target.value;
                                                                     setSelectedExistingId(null);
-                                                                    setAddForm((current) => ({ ...current, unit_other: customUnit }));
+                                                                    setAddForm((current) => {
+                                                                        const next = { ...current, unit_other: customUnit };
+                                                                        if (!skuTouchedRef.current && next.name.trim()) {
+                                                                            next.sku = buildClientSku(next.name, next.spec_value, customUnit.trim(), products);
+                                                                        }
+                                                                        return next;
+                                                                    });
                                                                 }}
                                                             />
+                                                            {!matchedExistingProduct && (
                                                             <button
                                                                 type="button"
                                                                 onClick={() => {
@@ -3372,10 +3428,12 @@ export default function StockIn() {
                                                                     <polyline points="6 9 12 15 18 9" />
                                                                 </svg>
                                                             </button>
+                                                            )}
                                                         </div>
                                                     ) : (
                                                         <select
                                                             className="input"
+                                                            disabled={Boolean(matchedExistingProduct)}
                                                             value={addForm.unit_choice}
                                                             onChange={(event) => {
                                                                 const val = event.target.value;
@@ -3500,6 +3558,7 @@ export default function StockIn() {
                                                 type="text"
                                                 className="mono"
                                                 maxLength={50}
+                                                disabled={Boolean(matchedExistingProduct)}
                                                 placeholder={suggestions.sku || placeholderSample.sku}
                                                 value={addForm.sku}
                                                 onChange={(event) => {
@@ -3561,7 +3620,7 @@ export default function StockIn() {
                                             key={suppliers.length > 0 ? `suppliers-${suppliers.length}` : 'suppliers-empty'}
                                             className="input"
                                             required
-                                            disabled={suppliers.length === 0}
+                                            disabled={suppliers.length === 0 || Boolean(matchedExistingProduct && addForm.supplier_id)}
                                             value={String(addForm.supplier_id ?? '')}
                                             onChange={(event) => {
                                                 supplierTouchedRef.current = event.target.value !== '';
@@ -3618,7 +3677,7 @@ export default function StockIn() {
                                                     key={allCats.length > 0 ? `categories-${allCats.length}` : 'categories-empty'}
                                                     className="input"
                                                     required
-                                                    disabled={!hasCategories}
+                                                    disabled={!hasCategories || Boolean(matchedExistingProduct && addForm.category)}
                                                     value={String(addForm.category ?? '')}
                                                     onChange={(event) => {
                                                         const val = event.target.value;

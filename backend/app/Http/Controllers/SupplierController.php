@@ -39,9 +39,13 @@ class SupplierController extends Controller
 
         $validated = $request->validate([
             'name' => 'required|string|max:255',
-            'contact_person' => 'nullable|string|max:255',
-            'phone' => 'nullable|string|max:50',
-            'email' => 'nullable|email|max:255',
+            'contact_person' => ['required', 'string', 'max:30', 'regex:/^[A-Za-zÑñ ]+$/u'],
+            'phone' => ['required', 'string', 'max:20', 'regex:/^[0-9\s\-+()]+$/'],
+            'email' => ['required', 'string', 'email', 'max:255', 'regex:/^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$/'],
+        ], [
+            'contact_person.regex' => 'Contact person may only contain letters and spaces.',
+            'phone.regex' => 'Phone number may only contain digits and spaces.',
+            'email.regex' => 'Please enter a valid email address (e.g. name@company.com).',
         ]);
 
         $dupErrors = [];
@@ -82,9 +86,13 @@ class SupplierController extends Controller
 
         $validated = $request->validate([
             'name' => 'required|string|max:255',
-            'contact_person' => 'nullable|string|max:255',
-            'phone' => 'nullable|string|max:50',
-            'email' => 'nullable|email|max:255',
+            'contact_person' => ['required', 'string', 'max:30', 'regex:/^[A-Za-zÑñ ]+$/u'],
+            'phone' => ['required', 'string', 'max:20', 'regex:/^[0-9\s\-+()]+$/'],
+            'email' => ['required', 'string', 'email', 'max:255', 'regex:/^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$/'],
+        ], [
+            'contact_person.regex' => 'Contact person may only contain letters and spaces.',
+            'phone.regex' => 'Phone number may only contain digits and spaces.',
+            'email.regex' => 'Please enter a valid email address (e.g. name@company.com).',
         ]);
 
         $dupErrors = [];

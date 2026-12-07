@@ -68,6 +68,8 @@ class ActivityLogController extends Controller
                 'backup_created',
                 'backup_deleted',
                 'backup_downloaded',
+                'user_logged_in',
+                'user_logged_out',
             ]);
         }
 
@@ -164,8 +166,9 @@ class ActivityLogController extends Controller
             return response()->json(['message' => 'Authentication required.'], 401);
         }
 
-        $perPage = max(1, min((int) $request->query('per_page', 6), 50));
-        $page = max(1, (int) $request->query('page', 1));
+        $isExport = $request->boolean('export');
+        $perPage = $isExport ? 2000 : max(1, min((int) $request->query('per_page', 6), 50));
+        $page = $isExport ? 1 : max(1, (int) $request->query('page', 1));
         $search = trim((string) $request->query('search', ''));
         $module = trim((string) $request->query('module', ''));
         $dateFrom = trim((string) $request->query('date_from', ''));
@@ -179,6 +182,7 @@ class ActivityLogController extends Controller
             'transaction' => ['sale_completed', 'sale_refunded', 'transactions_exported'],
             'suggestion'  => ['suggestion_ordered', 'suggestion_dismissed'],
             'user'        => ['user_created', 'user_updated', 'user_deactivated', 'user_reactivated', 'user_password_reset', 'password_reset_requested'],
+            'session'     => ['user_logged_in', 'user_logged_out'],
             'backup'      => ['backup_created', 'backup_deleted', 'backup_downloaded'],
         ];
 
@@ -222,6 +226,7 @@ class ActivityLogController extends Controller
                     str_starts_with($log->action, 'supplier_') => 'Suppliers',
                     str_starts_with($log->action, 'sale_'), str_starts_with($log->action, 'transactions_') => 'Transactions',
                     str_starts_with($log->action, 'suggestion_') => 'Order Suggestions',
+                    in_array($log->action, ['user_logged_in', 'user_logged_out'], true) => 'Sessions',
                     str_starts_with($log->action, 'user_') => 'Users',
                     str_starts_with($log->action, 'backup_') => 'Backups',
                     default => ucfirst((string) ($log->subject_type ?? 'System')),
@@ -309,8 +314,9 @@ class ActivityLogController extends Controller
             return response()->json(['message' => 'Authentication required.'], 401);
         }
 
-        $perPage = max(1, min((int) $request->query('per_page', 6), 50));
-        $page = max(1, (int) $request->query('page', 1));
+        $isExport = $request->boolean('export');
+        $perPage = $isExport ? 2000 : max(1, min((int) $request->query('per_page', 6), 50));
+        $page = $isExport ? 1 : max(1, (int) $request->query('page', 1));
         $search = trim((string) $request->query('search', ''));
         $module = trim((string) $request->query('module', ''));
         $dateFrom = trim((string) $request->query('date_from', ''));
@@ -318,6 +324,7 @@ class ActivityLogController extends Controller
 
         $moduleMap = [
             'transaction' => ['sale_completed', 'sale_refunded', 'transactions_exported'],
+            'session'     => ['user_logged_in', 'user_logged_out'],
             'user'        => ['user_updated', 'user_password_reset', 'password_reset_requested'],
         ];
 
@@ -357,6 +364,7 @@ class ActivityLogController extends Controller
             ->map(function (ActivityLog $log) {
                 $moduleLabel = match (true) {
                     str_starts_with($log->action, 'sale_'), str_starts_with($log->action, 'transactions_') => 'Transactions',
+                    in_array($log->action, ['user_logged_in', 'user_logged_out'], true) => 'Sessions',
                     str_starts_with($log->action, 'user_'), str_starts_with($log->action, 'password_') => 'Users',
                     default => ucfirst((string) ($log->subject_type ?? 'System')),
                 };

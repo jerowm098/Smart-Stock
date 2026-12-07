@@ -4688,6 +4688,7 @@ button.pos-card:disabled { cursor: not-allowed; }
     .stat-grid { grid-template-columns: repeat(2, 1fr); }
     .split-2 { grid-template-columns: 1fr; }
     .filter-grid { grid-template-columns: 1fr 1fr; }
+    .filter-grid.filter-grid-single { grid-template-columns: 1fr; }
     .pos-workspace { grid-template-columns: 1fr; }
 }
 

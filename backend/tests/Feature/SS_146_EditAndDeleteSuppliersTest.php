@@ -38,7 +38,7 @@ class SS_146_EditAndDeleteSuppliersTest extends TestCase
         // Edit supplier
         $this->actingAs($admin)->putJson("/api/suppliers/{$supplier->id}", [
             'name' => 'FlowLine Plumbing Corp.',
-            'contact_person' => 'Liza M.',
+            'contact_person' => 'Liza Mendoza',
             'phone' => '0920-555-9999',
             'email' => 'sales@flowline.ph',
         ])->assertOk();

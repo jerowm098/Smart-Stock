@@ -316,6 +316,12 @@ Route::middleware(['auth', EnsureAccountSetupComplete::class])->group(function (
     Route::get('/api/backups', [BackupController::class, 'list'])
         ->name('backups.list')
         ->middleware(EnsureUserIsAdmin::class);
+    Route::get('/api/backups/schedule', [BackupController::class, 'getSchedule'])
+        ->name('backups.schedule.get')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::put('/api/backups/schedule', [BackupController::class, 'updateSchedule'])
+        ->name('backups.schedule.update')
+        ->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/backups/run', [BackupController::class, 'run'])
         ->name('backups.run')
         ->middleware(EnsureUserIsAdmin::class);

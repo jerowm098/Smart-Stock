@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\ActivityLogger;
+use App\Services\BackupScheduleService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -54,6 +55,19 @@ class BackupController extends Controller
             return response()->json(['message' => 'Unauthenticated'], 401);
         }
 
+        // Catch-up automatic backup if the scheduled time (default 5:00 AM Manila)
+        // has passed and today's backup has not run yet.
+        if (BackupScheduleService::isDue(null, false) && Cache::add('backup_auto_catchup', true, now()->addSeconds(30))) {
+            $exit = Artisan::call('backup:run', ['--keep' => 7]);
+            if ($exit === 0) {
+                BackupScheduleService::markRan();
+                $output = trim(Artisan::output());
+                preg_match('/(smart-stock-backup-\d{8}-\d{6}\.json)/', $output, $matches);
+                $autoFile = $matches[1] ?? null;
+                ActivityLogger::safe(fn () => ActivityLogger::backupCreated($user, $autoFile, 7));
+            }
+        }
+
         $items = [];
 
         if (Schema::hasTable('backups')) {
@@ -88,11 +102,54 @@ class BackupController extends Controller
         // Filenames are timestamps (Ymd-His), so reverse key sort = newest first.
         krsort($items);
 
+        $schedule = BackupScheduleService::get();
+
         return response()->json([
             'count' => count($items),
             'backups' => array_values($items),
-            'schedule' => 'Automatic backup daily at 2:00 AM (Manila)',
+            'schedule' => BackupScheduleService::describe($schedule),
+            'schedule_config' => $schedule,
             'driver' => config('database.default') . ' / ' . config('database.connections.' . config('database.default') . '.driver'),
+        ]);
+    }
+
+    /**
+     * Get the automatic backup schedule configuration.
+     */
+    public function getSchedule(): JsonResponse
+    {
+        $schedule = BackupScheduleService::get();
+
+        return response()->json([
+            'schedule' => $schedule,
+            'summary' => BackupScheduleService::describe($schedule),
+        ]);
+    }
+
+    /**
+     * Update the automatic backup schedule configuration (Admin Account Settings).
+     */
+    public function updateSchedule(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'enabled' => ['required', 'boolean'],
+            'frequency' => ['required', 'string', 'in:daily,every_3_days,weekly,custom_days'],
+            'interval_days' => ['nullable', 'integer', 'min:1', 'max:30'],
+            'time' => ['required', 'string', 'regex:/^(?:[01]\d|2[0-3]):[0-5]\d$/'],
+        ]);
+
+        $saved = BackupScheduleService::save([
+            'enabled' => $validated['enabled'],
+            'frequency' => $validated['frequency'],
+            'interval_days' => $validated['interval_days'] ?? 1,
+            'time' => $validated['time'],
+            'format' => 'xlsx',
+        ]);
+
+        return response()->json([
+            'message' => 'Backup schedule updated.',
+            'schedule' => $saved,
+            'summary' => BackupScheduleService::describe($saved),
         ]);
     }
 
@@ -104,6 +161,19 @@ class BackupController extends Controller
         $user = Auth::user();
         if (! $user) {
             return response()->json(['message' => 'Unauthenticated'], 401);
+        }
+
+        // Catch-up automatic backup if the scheduled time (default 5:00 AM Manila)
+        // has passed and today's backup has not run yet.
+        if (BackupScheduleService::isDue(null, false) && Cache::add('backup_auto_catchup', true, now()->addSeconds(30))) {
+            $exit = Artisan::call('backup:run', ['--keep' => 7]);
+            if ($exit === 0) {
+                BackupScheduleService::markRan();
+                $output = trim(Artisan::output());
+                preg_match('/(smart-stock-backup-\d{8}-\d{6}\.json)/', $output, $matches);
+                $autoFile = $matches[1] ?? null;
+                ActivityLogger::safe(fn () => ActivityLogger::backupCreated($user, $autoFile, 7));
+            }
         }
 
         // Validate inputs BEFORE acquiring the dedup lock so invalid requests
@@ -258,6 +328,19 @@ class BackupController extends Controller
             return response()->json(['message' => 'Unauthenticated'], 401);
         }
 
+        // Catch-up automatic backup if the scheduled time (default 5:00 AM Manila)
+        // has passed and today's backup has not run yet.
+        if (BackupScheduleService::isDue(null, false) && Cache::add('backup_auto_catchup', true, now()->addSeconds(30))) {
+            $exit = Artisan::call('backup:run', ['--keep' => 7]);
+            if ($exit === 0) {
+                BackupScheduleService::markRan();
+                $output = trim(Artisan::output());
+                preg_match('/(smart-stock-backup-\d{8}-\d{6}\.json)/', $output, $matches);
+                $autoFile = $matches[1] ?? null;
+                ActivityLogger::safe(fn () => ActivityLogger::backupCreated($user, $autoFile, 7));
+            }
+        }
+
         if (! Schema::hasTable('backups')) {
             return response()->json(['message' => 'The backups table is not available.'], 422);
         }
@@ -316,6 +399,19 @@ class BackupController extends Controller
         $user = Auth::user();
         if (! $user) {
             return response()->json(['message' => 'Unauthenticated'], 401);
+        }
+
+        // Catch-up automatic backup if the scheduled time (default 5:00 AM Manila)
+        // has passed and today's backup has not run yet.
+        if (BackupScheduleService::isDue(null, false) && Cache::add('backup_auto_catchup', true, now()->addSeconds(30))) {
+            $exit = Artisan::call('backup:run', ['--keep' => 7]);
+            if ($exit === 0) {
+                BackupScheduleService::markRan();
+                $output = trim(Artisan::output());
+                preg_match('/(smart-stock-backup-\d{8}-\d{6}\.json)/', $output, $matches);
+                $autoFile = $matches[1] ?? null;
+                ActivityLogger::safe(fn () => ActivityLogger::backupCreated($user, $autoFile, 7));
+            }
         }
 
         $deleted = 0;
