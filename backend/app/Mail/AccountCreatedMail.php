@@ -63,7 +63,7 @@ class AccountCreatedMail extends Mailable
             . $passwordHtmlRow
             . "<li><strong>Role:</strong> {$safeRole}</li>"
             . '</ul>'
-            . '<p>You can sign in using the link below and change your password anytime from your Account Settings or via Forgot Password:</p>'
+            . '<p>Your account is pending until you sign in with the temporary password and set a new password.</p>'
             . '<p><a href="' . $safeUrl . '" style="background:#1F3864;color:#fff;padding:10px 16px;'
             . 'text-decoration:none;border-radius:4px;display:inline-block">Sign in to Smart-Stock</a></p>'
             . '<p style="font-size:12px;color:#555;word-break:break-all">Or copy and paste this link into your browser:<br>'
@@ -79,7 +79,7 @@ class AccountCreatedMail extends Mailable
             . $passwordTextLine
             . "- Role: {$this->roleLabel}\n\n"
             . "Sign in here: {$loginUrl}\n"
-            . "You can change your password anytime from your Account Settings or via Forgot Password.\n\n"
+            . "Your account will be activated after you set a new password.\n\n"
             . "Smart-Stock account notice for {$username} ({$sentAt})\n";
     }
 
@@ -87,7 +87,7 @@ class AccountCreatedMail extends Mailable
     {
         return $this
             ->from($this->fromEmail, $this->fromName)
-            ->subject('Your Smart-Stock account is ready')
+            ->subject('Complete your Smart-Stock account setup')
             ->html($this->htmlBody)
             ->withSymfonyMessage(function ($message): void {
                 $message->text($this->textBody);

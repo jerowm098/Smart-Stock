@@ -15,6 +15,7 @@ use App\Http\Controllers\UserController;
 use App\Http\Controllers\Auth\AuthController;
 use App\Http\Middleware\EnsureUserIsAdmin;
 use App\Http\Middleware\EnsureUserIsCashier;
+use App\Http\Middleware\EnsureAccountSetupComplete;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -82,7 +83,7 @@ Route::get('/api/public/stats', [DashboardController::class, 'publicStats'])->na
 // ------------------------------------------------------------------
 // Authenticated API
 // ------------------------------------------------------------------
-Route::middleware('auth')->group(function () {
+Route::middleware(['auth', EnsureAccountSetupComplete::class])->group(function () {
     // API routes — read-only for cashier, write ops admin-only per BRD
     Route::post('/api/inventory/add', [InventoryController::class, 'store'])->name('inventory.add')->middleware(EnsureUserIsAdmin::class);
     Route::put('/api/inventory/update', [InventoryController::class, 'updateProduct'])->name('inventory.update.product')->middleware(EnsureUserIsAdmin::class);
@@ -180,6 +181,8 @@ Route::middleware('auth')->group(function () {
     // The header account menu edits the "Currently Using" account from here;
     // /api/users remains the Admin-only surface for every OTHER account.
     Route::put('/api/account', [AccountController::class, 'update'])->name('account.update');
+    Route::post('/api/account/complete-password-setup', [AccountController::class, 'completePasswordSetup'])
+        ->name('account.complete-setup');
     Route::get('/api/account/default-cashier', [AccountController::class, 'defaultCashier'])
         ->name('account.defaultCashier')
         ->middleware(EnsureUserIsAdmin::class);
@@ -217,7 +220,6 @@ Route::middleware('auth')->group(function () {
     Route::post('/api/users/{user}/activate', [UserController::class, 'activate'])->where('user', '[0-9]{1,18}')->name('users.activate')->middleware(EnsureUserIsAdmin::class);
     // BRD Constraint: "No external email service integration; all password
     // resets must be done manually by the Admin within the system."
-    Route::post('/api/users/{user}/reset-password', [UserController::class, 'resetPassword'])->where('user', '[0-9]{1,18}')->name('user.reset-password')->middleware(EnsureUserIsAdmin::class);
 
     // Order Suggestions API (Admin only) — BRD (Demand Forecasting)
     // BRD Security: "Any attempt to access the suggestion export endpoint

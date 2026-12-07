@@ -57,8 +57,9 @@ class UserController extends Controller
             // 'hashed', but we hash explicitly for clarity.
             'password'              => Hash::make($plainPassword),
             'default_password_hint' => $this->maskPasswordHint($plainPassword),
+            'password_setup_pending' => true,
             'role'                  => $data['role'],
-            'is_active'             => true,
+            'is_active'             => false,
         ]);
 
         ActivityLogger::safe(fn () => ActivityLogger::userCreated($request->user(), $user));
@@ -108,7 +109,6 @@ class UserController extends Controller
         $data = $request->validate([
             'name'     => ['sometimes', 'required', 'string', 'max:100', 'regex:/^[A-Za-zÑñ]+(?: [A-Za-zÑñ]+)*$/'],
             'username' => ['sometimes', 'required', 'string', 'min:3', 'max:255', 'regex:/^[A-Za-z0-9]+$/', Rule::unique('users', 'username')->ignore($user->id)],
-            'email'    => ['sometimes', 'required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
             'role'     => ['sometimes', 'required', Rule::in(self::ROLES)],
         ], [
             'name.regex' => 'Full name may only contain letters and spaces.',
@@ -177,6 +177,12 @@ class UserController extends Controller
      */
     public function activate(Request $request, User $user): JsonResponse
     {
+        if ($user->password_setup_pending) {
+            return response()->json([
+                'message' => 'The user must set their password before the account can be activated.',
+            ], 422);
+        }
+
         $user->update(['is_active' => true]);
 
         ActivityLogger::safe(fn () => ActivityLogger::userReactivated($request->user(), $user));
@@ -184,33 +190,6 @@ class UserController extends Controller
         return response()->json([
             'message' => 'Account reactivated.',
             'user'    => $this->present($user->fresh()),
-        ]);
-    }
-
-    /**
-     * Manually reset a user's password (Admin only, no email involved).
-     */
-    public function resetPassword(Request $request, User $user): JsonResponse
-    {
-        if (! $user->is_active) {
-            return response()->json([
-                'message' => 'Reactivate the account first before resetting its password.',
-            ], 422);
-        }
-
-        $data = $request->validate([
-            'password' => ['required', 'string', 'min:6', 'confirmed'],
-        ]);
-
-        $user->update([
-            'password'              => Hash::make($data['password']),
-            'default_password_hint' => null,
-        ]);
-
-        ActivityLogger::safe(fn () => ActivityLogger::userPasswordReset($request->user(), $user));
-
-        return response()->json([
-            'message' => 'Password reset successfully.',
         ]);
     }
 
@@ -261,6 +240,7 @@ class UserController extends Controller
                 'email' => $email,
                 'password' => $hash,
                 'role' => $sample['role'],
+                'password_setup_pending' => false,
                 'is_active' => true,
             ]);
             $created++;
@@ -322,12 +302,13 @@ class UserController extends Controller
         $data = $request->validate([
             'name'     => ['required', 'string', 'max:100', 'regex:/^[A-Za-zÑñ]+(?: [A-Za-zÑñ]+)*$/'],
             'username' => ['required', 'string', 'min:3', 'max:255', 'regex:/^[A-Za-z0-9]+$/', Rule::unique('users', 'username')],
-            'email'    => ['required', 'email', 'max:255', Rule::unique('users', 'email')],
+            'email'    => ['required', 'email', 'max:255', 'regex:/^[^@\s]+@gmail\.com$/i', Rule::unique('users', 'email')],
             'role'     => ['required', Rule::in(self::ROLES)],
-            'password' => ['nullable', 'string', 'min:6', 'confirmed'],
+            'password' => ['nullable', 'string', 'min:6', 'max:30', 'confirmed'],
         ], [
             'name.regex' => 'Full name may only contain letters and spaces.',
             'username.regex' => 'Username may only contain letters and numbers, no special characters.',
+            'email.regex' => 'Please use a Gmail address ending in @gmail.com.',
         ]);
 
         $this->assertNoDuplicateUser($data, null, false);
@@ -450,6 +431,7 @@ class UserController extends Controller
             'email'                 => $user->email,
             'role'                  => $user->role,
             'is_active'             => (bool) $user->is_active,
+            'password_setup_pending' => (bool) $user->password_setup_pending,
             'default_password_hint' => $user->default_password_hint,
             'created_at'            => optional($user->created_at)->diffForHumans(),
             'created_at_formatted'  => optional($user->created_at)->format('M d, Y g:i A'),

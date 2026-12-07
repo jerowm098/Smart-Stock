@@ -21,7 +21,7 @@ class SS_129_ForgotAndResetPasswordTest extends TestCase
             'name' => 'Reset User',
             'username' => 'resetuser',
             'email' => 'resetuser@example.com',
-            'password' => Hash::make('OldPass123'),
+            'password' => Hash::make('CurrentPassword123!'),
             'role' => 'cashier',
             'is_active' => true,
         ]);
@@ -38,8 +38,9 @@ class SS_129_ForgotAndResetPasswordTest extends TestCase
         $user->forceFill(['reset_token_expires_at' => now()->subMinute()])->save();
         $this->postJson('/api/auth/reset-password', [
             'token' => $token,
-            'password' => 'NewPass456',
-            'password_confirmation' => 'NewPass456',
+            'current_password' => 'CurrentPassword123!',
+            'password' => 'SecureNewPass123!',
+            'password_confirmation' => 'SecureNewPass123!',
         ])->assertStatus(422);
 
         // Request a fresh valid token -> reset succeeds
@@ -50,10 +51,41 @@ class SS_129_ForgotAndResetPasswordTest extends TestCase
 
         $this->postJson('/api/auth/reset-password', [
             'token' => $freshToken,
-            'password' => 'NewPass456',
-            'password_confirmation' => 'NewPass456',
+            'current_password' => 'WrongCurrentPass123!',
+            'password' => 'SecureNewPass123!',
+            'password_confirmation' => 'SecureNewPass123!',
+        ])->assertStatus(422)->assertJsonValidationErrors(['current_password']);
+
+        $this->postJson('/api/auth/reset-password', [
+            'token' => $freshToken,
+            'current_password' => 'CurrentPassword123!',
+            'password' => 'weakpass',
+            'password_confirmation' => 'weakpass',
+        ])->assertStatus(422)->assertJsonValidationErrors(['password']);
+
+        $tooLongPassword = str_repeat('Aa1!', 8);
+        $this->postJson('/api/auth/reset-password', [
+            'token' => $freshToken,
+            'current_password' => 'CurrentPassword123!',
+            'password' => $tooLongPassword,
+            'password_confirmation' => $tooLongPassword,
+        ])->assertStatus(422)->assertJsonValidationErrors(['password']);
+
+        $this->postJson('/api/auth/reset-password', [
+            'token' => $freshToken,
+            'current_password' => 'CurrentPassword123!',
+            'password' => 'CurrentPassword123!',
+            'password_confirmation' => 'CurrentPassword123!',
+        ])->assertStatus(422)->assertJsonValidationErrors(['password']);
+
+        $this->postJson('/api/auth/reset-password', [
+            'token' => $freshToken,
+            'current_password' => 'CurrentPassword123!',
+            'password' => 'SecureNewPass123!',
+            'password_confirmation' => 'SecureNewPass123!',
         ])->assertOk();
 
-        $this->assertTrue(Hash::check('NewPass456', $user->fresh()->password));
+        $this->assertTrue(Hash::check('SecureNewPass123!', $user->fresh()->password));
+        $this->assertGuest();
     }
 }

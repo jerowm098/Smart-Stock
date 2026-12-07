@@ -910,6 +910,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                 <input
                                                     type={showPassword ? 'text' : 'password'}
                                                     minLength={6}
+                                                    maxLength={30}
                                                     autoComplete="new-password"
                                                     placeholder="******"
                                                     value={currentForm.password}
@@ -970,6 +971,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                 <input
                                                     type={showConfirm ? 'text' : 'password'}
                                                     minLength={6}
+                                                    maxLength={30}
                                                     autoComplete="new-password"
                                                     placeholder="******"
                                                     value={currentForm.password_confirmation}

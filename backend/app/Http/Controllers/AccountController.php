@@ -23,6 +23,41 @@ use Illuminate\Validation\ValidationException;
  */
 class AccountController extends Controller
 {
+    /** Complete first-login setup and activate a provisioned account. */
+    public function completePasswordSetup(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        if (! $user || ! $user->password_setup_pending) {
+            return response()->json(['message' => 'No initial password setup is pending.'], 422);
+        }
+
+        $data = $request->validate([
+            'password' => ['required', 'string', 'max:30', 'regex:/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{16,}$/', 'confirmed'],
+        ], [
+            'password.regex' => 'Password must be at least 16 characters and include an uppercase letter, a lowercase letter, a special symbol, and a number.',
+        ]);
+
+        $user->forceFill([
+            'password' => Hash::make($data['password']),
+            'default_password_hint' => null,
+            'password_setup_pending' => false,
+            'is_active' => true,
+        ])->save();
+
+        return response()->json([
+            'message' => 'Password set successfully. Your account is now active.',
+            'user' => [
+                'id' => $user->id,
+                'name' => $user->name,
+                'username' => $user->username,
+                'email' => $user->email,
+                'role' => $user->role,
+                'password_setup_pending' => false,
+            ],
+        ]);
+    }
+
     /**
      * Update the authenticated user's own account.
      */
@@ -39,7 +74,7 @@ class AccountController extends Controller
             'username' => ['sometimes', 'required', 'string', 'min:3', 'max:255', 'regex:/^[A-Za-z0-9]+$/', Rule::unique('users', 'username')->ignore($user->id)],
             'email'    => ['sometimes', 'required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
             // Optional: an empty password keeps the current one.
-            'password' => ['nullable', 'string', 'min:6', 'confirmed'],
+            'password' => ['nullable', 'string', 'min:6', 'max:30', 'confirmed'],
         ], [
             'name.regex' => 'Full name may only contain letters and spaces.',
             'username.regex' => 'Username may only contain letters and numbers, no special characters.',
@@ -116,7 +151,7 @@ class AccountController extends Controller
             'name'     => ['required', 'string', 'max:100', 'regex:/^[A-Za-zÑñ]+(?: [A-Za-zÑñ]+)*$/'],
             'username' => ['required', 'string', 'min:3', 'max:255', 'regex:/^[A-Za-z0-9]+$/', Rule::unique('users', 'username')->ignore($ignoreId)],
             'email'    => ['required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($ignoreId)],
-            'password' => [$cashier ? 'nullable' : 'required', 'string', 'min:6', 'confirmed'],
+            'password' => [$cashier ? 'nullable' : 'required', 'string', 'min:6', 'max:30', 'confirmed'],
         ], [
             'name.regex' => 'Full name may only contain letters and spaces.',
             'username.regex' => 'Username may only contain letters and numbers, no special characters.',

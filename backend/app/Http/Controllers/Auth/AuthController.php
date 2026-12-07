@@ -11,6 +11,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
@@ -54,6 +55,7 @@ class AuthController extends Controller
                 'username' => $user->username,
                 'email'    => $user->email,
                 'role'     => $user->role,
+                'password_setup_pending' => (bool) $user->password_setup_pending,
             ] : null,
         ]);
     }
@@ -87,7 +89,7 @@ class AuthController extends Controller
             $user?->password ?? '$2y$12$pYR/XLCnZWxT4j7B.T6xTOkgzIzzkTC3MmqmkosY1gYk50ayejHiK'
         );
 
-        if (! $user || ! $user->isActive() || ! $passwordOk) {
+        if (! $user || (! $user->isActive() && ! $user->password_setup_pending) || ! $passwordOk) {
             return response()->json([
                 'message' => 'The provided credentials do not match our records.',
             ], 401);
@@ -108,6 +110,7 @@ class AuthController extends Controller
                 'username' => $user->username,
                 'email'    => $user->email,
                 'role'     => $user->role,
+                'password_setup_pending' => (bool) $user->password_setup_pending,
             ],
         ]);
     }
@@ -161,7 +164,7 @@ class AuthController extends Controller
             ], 404);
         }
 
-        if (! $user->isActive()) {
+        if (! $user->isActive() && ! $user->password_setup_pending) {
             return response()->json([
                 'message' => 'This account is inactive. Please contact an administrator.',
             ], 403);
@@ -230,13 +233,16 @@ class AuthController extends Controller
     {
         $validated = $request->validate([
             'token' => ['required', 'string'],
-            'password' => ['required', 'string', 'min:6', 'confirmed'],
+            'current_password' => ['required', 'string', 'max:30'],
+            'password' => ['required', 'string', 'max:30', 'regex:/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{16,}$/', 'confirmed'],
+        ], [
+            'password.regex' => 'Password must be at least 16 characters and include an uppercase letter, a lowercase letter, a special symbol, and a number.',
         ]);
 
         $hashedToken = hash('sha256', trim($validated['token']));
         $user = User::where('reset_token', $hashedToken)->first();
 
-        if (! $user || ! $user->isActive()) {
+        if (! $user || (! $user->isActive() && ! $user->password_setup_pending)) {
             return response()->json([
                 'message' => 'This password reset token is invalid.',
             ], 422);
@@ -253,10 +259,25 @@ class AuthController extends Controller
             ], 422);
         }
 
+        if (! Hash::check($validated['current_password'], $user->password)) {
+            throw ValidationException::withMessages([
+                'current_password' => 'The current password is incorrect.',
+            ]);
+        }
+
+        if (Hash::check($validated['password'], $user->password)) {
+            throw ValidationException::withMessages([
+                'password' => 'Your new password must be different from your current password.',
+            ]);
+        }
+
         $user->forceFill([
             'password' => Hash::make($validated['password']),
             'reset_token' => null,
             'reset_token_expires_at' => null,
+            'default_password_hint' => null,
+            'password_setup_pending' => false,
+            'is_active' => true,
         ])->save();
 
         return response()->json([

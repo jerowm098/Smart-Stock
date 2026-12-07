@@ -26,6 +26,14 @@ export function ProtectedRoute() {
         return <Navigate to="/login" replace state={{ from: location }} />;
     }
 
+    if (user.password_setup_pending && location.pathname !== '/complete-account-setup') {
+        return <Navigate to="/complete-account-setup" replace />;
+    }
+
+    if (!user.password_setup_pending && location.pathname === '/complete-account-setup') {
+        return <Navigate to={homeFor(user)} replace />;
+    }
+
     return <Outlet />;
 }
 
