@@ -107,7 +107,10 @@ function activityChangesLabel(action) {
     return 'Changes made';
 }
 
+import { useConfirm } from '../../components/ConfirmProvider.jsx';
+
 export default function Backups() {
+    const { confirmBefore } = useConfirm();
     const [data, setData] = useState(null);
     const [loading, setLoading] = useState(true);
     usePageLoadbar(loading);
@@ -1059,7 +1062,7 @@ export default function Backups() {
                         }
                     }}
                 >
-                    <form className="form" onSubmit={runBackup} noValidate>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Create a backup?', description: 'This creates a new database backup file now.', confirmLabel: 'Create backup' }, runBackup)} noValidate>
                         {runModalError && (
                             <Alert tone="error" onClose={() => setRunModalError(null)}>
                                 {runModalError}

@@ -41,6 +41,8 @@ class Sale extends Model
         'payment_reference',
         'refunded_at',
         'refunded_by',
+        'refund_method',
+        'refund_reason',
         // BRD (Demand Forecasting): the 30-day velocity window is derived from
         // historical sales, so the transaction timestamp must be settable when
         // backfilling or testing historical data.

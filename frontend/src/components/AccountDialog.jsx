@@ -4,6 +4,7 @@ import Modal from './Modal.jsx';
 import InfoTip from './InfoTip.jsx';
 import { put, validationMessages } from '../lib/api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
+import { useConfirm } from './ConfirmProvider.jsx';
 
 /**
  * Account settings for the signed-in ("Currently Using") account.
@@ -22,6 +23,7 @@ const sanitizeName = (value) => value.replace(/[^A-Za-zÃ‘Ã± ]/g, '');
 
 export default function AccountDialog({ onClose, onSaved }) {
     const { user, refresh } = useAuth();
+    const { askConfirm } = useConfirm();
 
     const [form, setForm] = useState({
         name: user?.name ?? '',
@@ -43,6 +45,31 @@ export default function AccountDialog({ onClose, onSaved }) {
     // Both password fields stay untouched unless the user starts typing; the
     // section is optional so saving details alone never requires a password.
     const passwordTouched = form.password.length > 0 || form.password_confirmation.length > 0;
+
+    function requestSave(event) {
+        event.preventDefault();
+        setError(null);
+
+        if (passwordTouched) {
+            if (form.password.length < 6) {
+                setError('The new password must be at least 6 characters.');
+                return;
+            }
+            if (form.password !== form.password_confirmation) {
+                setError('The password confirmation does not match.');
+                return;
+            }
+        }
+
+        askConfirm({
+            tone: 'warning',
+            title: 'Save account changes?',
+            description: passwordTouched
+                ? 'Your account details and password will be updated.'
+                : 'Your account details will be updated.',
+            confirmLabel: 'Save changes',
+        }, handleSubmit);
+    }
 
     async function handleSubmit(event) {
         event.preventDefault();
@@ -95,7 +122,7 @@ export default function AccountDialog({ onClose, onSaved }) {
             noClose
             onClose={onClose}
         >
-            <form className="form" onSubmit={handleSubmit}>
+            <form className="form" onSubmit={requestSave}>
                 <label className="field">
                     <span className="field-label">Full name *</span>
                     <div className="input-prefix-wrap has-icon">

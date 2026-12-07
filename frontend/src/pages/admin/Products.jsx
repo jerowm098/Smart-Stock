@@ -314,7 +314,10 @@ function stockState(product) {
     return { label: 'In stock', className: 'pill-ok', key: 'in' };
 }
 
+import { useConfirm } from '../../components/ConfirmProvider.jsx';
+
 export default function Products() {
+    const { confirmBefore } = useConfirm();
     const [products, setProducts] = useState([]);
     const [suppliers, setSuppliers] = useState([]);
     const [categoriesList, setCategoriesList] = useState([]);
@@ -2421,7 +2424,7 @@ export default function Products() {
                         Add product
                     </span>
                 )} onClose={resetAdd} noClose loading={suggesting}>
-                    <form className="form" onSubmit={handleAdd}>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Add this product?', description: 'The product will be added to the catalogue.', confirmLabel: 'Add product' }, handleAdd)}>
                         <div className="field-row">
                             <label className="field">
                                 <span className="field-label">Product name <InfoTip text="What the product is called in the catalogue." /><span className="text-danger">*</span></span>
@@ -2544,7 +2547,7 @@ export default function Products() {
                     className="modal-receive-wide"
                     onClose={() => { setEditProduct(null); setEditFromQueue(false); }}
                 >
-                    <form className="form" onSubmit={handleEdit}>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'warning', title: 'Save product changes?', description: 'The product details will be updated.', confirmLabel: 'Save changes' }, handleEdit)}>
                         <div className="receive-modal-grid">
                             <div className="receive-modal-main">
                                 <div className="field-row">
@@ -2691,7 +2694,7 @@ export default function Products() {
                     className="modal-adjust"
                     onClose={() => setAdjustProduct(null)}
                 >
-                    <form className="form" onSubmit={handleAdjust}>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'warning', title: 'Apply stock adjustment?', description: 'The on-hand count will change and be logged in the audit trail.', confirmLabel: 'Apply adjustment' }, handleAdjust)}>
                         <div className="field">
                             <span className="field-label">Product</span>
                             <div className="readonly-value readonly-static">{adjustProduct.name}</div>
@@ -2835,7 +2838,7 @@ export default function Products() {
                         }
                     }}
                 >
-                    <form className="form" onSubmit={handleSavePrice}>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Save this price?', description: 'The selling price will be updated.', confirmLabel: 'Save price' }, handleSavePrice)}>
                         <div className="field">
                             <span className="field-label">Product</span>
                             <div className="readonly-field">{priceProduct.name}</div>

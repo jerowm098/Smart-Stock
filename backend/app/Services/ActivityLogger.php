@@ -252,34 +252,44 @@ class ActivityLogger
     /**
      * Transactions feed: a completed sale was refunded and its items returned to stock.
      */
-    public static function saleRefunded(User $user, Sale $sale, array $lines = []): void
+    public static function saleRefunded(User $user, Sale $sale, array $lines = [], bool $routedToDefect = false): void
     {
-        $receipt = 'SS-' . str_pad((string) $sale->id, 6, '0', STR_PAD_LEFT);
-        $total   = number_format((float) $sale->total_amount, 2);
-        $method  = ($sale->payment_method ?? 'cash') === 'gcash' ? 'GCash' : 'Cash';
+        $receipt      = 'SS-' . str_pad((string) $sale->id, 6, '0', STR_PAD_LEFT);
+        $total        = number_format((float) $sale->total_amount, 2);
+        $paidMethod   = ($sale->payment_method ?? 'cash') === 'gcash' ? 'GCash' : 'Cash';
+        $refundRaw    = $sale->refund_method ?? ($sale->payment_method ?? 'cash');
+        $refundMethod = $refundRaw === 'gcash' ? 'GCash' : 'Cash';
+        $reason       = trim((string) ($sale->refund_reason ?? ''));
 
-        $changes = [
+        $changes = array_values(array_filter([
             ['field' => 'receipt', 'text' => "Receipt {$receipt}"],
-            ['field' => 'payment', 'text' => "Payment method {$method}"],
+            ['field' => 'payment', 'text' => "Paid via {$paidMethod}"],
+            ['field' => 'refund_method', 'text' => "Refunded via {$refundMethod}"],
+            $reason !== '' ? ['field' => 'reason', 'text' => "Reason {$reason}"] : null,
             ['field' => 'total', 'text' => "Refunded \u{20B1}{$total}"],
-        ];
+        ]));
         foreach ($lines as $line) {
             $changes[] = [
                 'field' => 'item',
-                'text'  => "Returned {$line['quantity']}\u{00D7} {$line['name']} to stock",
+                'text'  => $routedToDefect
+                    ? "Moved {$line['quantity']}\u{00D7} {$line['name']} to Defect Items"
+                    : "Returned {$line['quantity']}\u{00D7} {$line['name']} to stock",
             ];
         }
 
-        self::log($user, 'sale_refunded', "Refunded sale #{$receipt} ({$method})", [
+        self::log($user, 'sale_refunded', "Refunded sale #{$receipt} via {$refundMethod}", [
             'subject_type' => 'sale',
             'subject_id'   => $sale->id,
             'subject_name' => $receipt,
             'meta' => [
-                'receipt_no'     => $receipt,
-                'payment_method' => $sale->payment_method ?? 'cash',
-                'total_amount'   => (float) $sale->total_amount,
-                'items'          => $lines,
-                'changes'        => $changes,
+                'receipt_no'       => $receipt,
+                'payment_method'   => $sale->payment_method ?? 'cash',
+                'refund_method'    => $refundRaw,
+                'refund_reason'    => $reason !== '' ? $reason : null,
+                'routed_to_defect' => $routedToDefect,
+                'total_amount'     => (float) $sale->total_amount,
+                'items'            => $lines,
+                'changes'          => $changes,
             ],
         ]);
     }

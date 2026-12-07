@@ -7,6 +7,12 @@ import { loadSavedPlaceholder, savePlaceholder } from '../../lib/placeholderStor
 import { timeAgo } from '../../lib/format.js';
 import { clearConnectedNav, notifyConnectedNav } from '../../lib/navBadges.js';
 import { prefetchPriceHint } from '../../lib/priceHints.js';
+import {
+    buildClientSku,
+    buildProductAutocomplete,
+    checkLocalHardware,
+    resolveBestStoreCategory,
+} from '../../lib/hardwareCatalog.js';
 import Modal from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
@@ -370,6 +376,22 @@ const EMPTY_RECEIVE_FORM = {
     note: '',
 };
 
+function composeFullProductName(baseNameRaw, specValueRaw, unitChoice, unitOtherRaw) {
+    const baseName = String(baseNameRaw ?? '').trim();
+    if (!baseName) return '';
+    const specDigits = String(specValueRaw ?? '').replace(/[^0-9/ ]/g, '').replace(/\s+/g, ' ').trim();
+    const unitMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === unitChoice);
+    const unitSuffix = unitChoice === 'other'
+        ? String(unitOtherRaw ?? '').trim()
+        : (unitMeta?.suffix ?? '');
+    const specSuffix = specDigits
+        ? (unitSuffix === 'AWG' ? `${specDigits} ${unitSuffix}` : `${specDigits}${unitSuffix}`)
+        : '';
+    return specSuffix && !baseName.toLowerCase().endsWith(specSuffix.toLowerCase())
+        ? `${baseName} ${specSuffix}`
+        : baseName;
+}
+
 const EMPTY_ADD_STOCK_FORM = {
     product_id: '',
     product_name: '',
@@ -377,6 +399,7 @@ const EMPTY_ADD_STOCK_FORM = {
     supplier_id: '',
     unit_of_measure: '',
     quantity_received: '',
+    defect_quantity: '',
     note_type: '',
     note: '',
 };
@@ -390,6 +413,7 @@ const EMPTY_ADD_FORM = {
     unit_choice: '',
     unit_other: '',
     quantity_received: '',
+    defect_quantity: '',
     reorder_threshold: '',
     note_type: '',
     note: '',
@@ -450,9 +474,9 @@ const STOCK_TABS = [
         key: 'defect',
         label: 'Defect Items',
         title: 'Defect Items',
-        description: 'Damaged items deducted via stock adjustments.',
+        description: 'Defective items sorted during receiving or deducted via stock adjustments.',
         emptyTitle: 'No defect items yet',
-        emptySub: 'Damaged items deducted via stock adjustments will appear here.',
+        emptySub: 'Defective items sorted on receive or deducted via stock adjustments will appear here.',
     },
     {
         key: 'no_supplier',
@@ -517,7 +541,10 @@ function stockStatusPill(product) {
     return { label: 'In stock', className: 'pill-ok', rank: 5 };
 }
 
+import { useConfirm } from '../../components/ConfirmProvider.jsx';
+
 export default function StockIn() {
+    const { confirmBefore } = useConfirm();
     const navigate = useNavigate();
     const location = useLocation();
     const stockTableRef = useRef(null);
@@ -568,8 +595,16 @@ export default function StockIn() {
     const currentNameRef = useRef('');
     const reorderTouchedRef = useRef(false);
     const unitTouchedRef = useRef(false);
+    const sizeTouchedRef = useRef(false);
+    const skuTouchedRef = useRef(false);
     const categoryTouchedRef = useRef(false);
+    const supplierTouchedRef = useRef(false);
     const draftRestoredRef = useRef(false);
+    const autocompleteWrapRef = useRef(null);
+    const [selectedExistingId, setSelectedExistingId] = useState(null);
+    const [nameDropdownOpen, setNameDropdownOpen] = useState(false);
+    const [activeSuggestIndex, setActiveSuggestIndex] = useState(-1);
+    const [hardwareError, setHardwareError] = useState(null);
     const [showAllUnits, setShowAllUnits] = useState(false);
     const [showAllCategories, setShowAllCategories] = useState(false);
     const [draftSupplierName, setDraftSupplierName] = useState('');
@@ -705,74 +740,18 @@ export default function StockIn() {
         refresh();
     }, [refresh]);
 
-    // Ghost hints for the new-product form: debounce the name, then ask the
-    // suggestion endpoint for a code + category. Values are only ever shown as
-    // placeholders (never committed), and a failure is silent.
-    const runSuggest = useCallback(async (name, spec = '') => {
-        const clean = name.trim();
-        if (clean.length < 2) {
-            return;
-        }
-
-        const key = `${clean}|${spec}`;
-        setSuggesting(true);
-
-        try {
-            const response = await post('/api/inventory/suggest', {
-                name: clean,
-                spec: spec || undefined,
-            });
-
-            // Ignore stale responses: only apply if the box still holds this name+spec.
-            if (currentNameRef.current !== key) {
-                return;
-            }
-
-            const s = response.suggestion || {};
-            setSuggestions({ sku: s.sku || '', category: s.category || '' });
-            lastSuggestedName.current = key;
-        } catch {
-            if (currentNameRef.current === key) {
-                setSuggestions({});
-            }
-        } finally {
-            if (currentNameRef.current === key) {
-                setSuggesting(false);
-            }
-        }
-    }, []);
-
+    // Close product autocomplete dropdown on outside click.
     useEffect(() => {
-        const baseName = addForm.name.trim();
-        const specDigits = String(addForm.spec_value ?? '').replace(/[^0-9/ ]/g, '').replace(/\s+/g, ' ').trim();
-        const unitMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === addForm.unit_choice);
-        const unitSuffix = addForm.unit_choice === 'other'
-            ? String(addForm.unit_other ?? '').trim()
-            : (unitMeta?.suffix ?? '');
-        const specSuffix = specDigits ? `${specDigits}${unitSuffix}` : '';
-        const key = `${baseName}|${specSuffix}`;
-
-        currentNameRef.current = key;
-
-        if (!addOpen) {
-            return undefined;
-        }
-
-        if (baseName.length < 2) {
-            clearTimeout(suggestTimer.current);
-            setSuggestions({});
-            setSuggesting(false);
-            lastSuggestedName.current = '';
-            return undefined;
-        }
-
-        if (key !== lastSuggestedName.current) {
-            clearTimeout(suggestTimer.current);
-            suggestTimer.current = setTimeout(() => runSuggest(baseName, specSuffix), 250);
-        }
-
-        return () => clearTimeout(suggestTimer.current);
-    }, [addForm.name, addForm.spec_value, addForm.unit_choice, addForm.unit_other, addOpen, runSuggest]);
+        if (!nameDropdownOpen) return undefined;
+        const onDown = (event) => {
+            if (autocompleteWrapRef.current && !autocompleteWrapRef.current.contains(event.target)) {
+                setNameDropdownOpen(false);
+                setActiveSuggestIndex(-1);
+            }
+        };
+        document.addEventListener('mousedown', onDown);
+        return () => document.removeEventListener('mousedown', onDown);
+    }, [nameDropdownOpen]);
 
     const categories = useMemo(
         () => [...new Set(products.map((product) => product.category).filter(Boolean))]
@@ -790,6 +769,178 @@ export default function StockIn() {
         });
         return [...set].sort((a, b) => a.localeCompare(b));
     }, [categoriesList, products]);
+
+    const matchedExistingProduct = useMemo(() => {
+        const nonDefect = products.filter((p) => !p.is_defect);
+        if (selectedExistingId != null) {
+            const byId = nonDefect.find((p) => String(p.id) === String(selectedExistingId));
+            if (byId) return byId;
+        }
+        const composed = composeFullProductName(
+            addForm.name,
+            addForm.spec_value,
+            addForm.unit_choice,
+            addForm.unit_other,
+        ).toLowerCase();
+        const rawTrim = String(addForm.name ?? '').trim().toLowerCase();
+        if (!composed && !rawTrim) return null;
+        return nonDefect.find((p) => {
+            const pLower = String(p.name ?? '').trim().toLowerCase();
+            return pLower === composed || pLower === rawTrim;
+        }) ?? null;
+    }, [products, selectedExistingId, addForm.name, addForm.spec_value, addForm.unit_choice, addForm.unit_other]);
+
+    const autocompleteOptions = useMemo(
+        () => buildProductAutocomplete(addForm.name, products, RECEIVING_UNIT_OPTIONS, 8),
+        [addForm.name, products],
+    );
+
+    const pickDefaultSupplierId = useCallback((preferredCategory = '') => {
+        if (suppliers.length === 1) {
+            return String(suppliers[0].id);
+        }
+        if (preferredCategory && suppliers.length > 1) {
+            const withCat = products.find(
+                (p) => !p.is_defect
+                    && p.category === preferredCategory
+                    && p.last_supplier_id
+                    && suppliers.some((s) => String(s.id) === String(p.last_supplier_id)),
+            );
+            if (withCat) {
+                return String(withCat.last_supplier_id);
+            }
+        }
+        return '';
+    }, [suppliers, products]);
+
+    // AI auto-fill + hardware equipment check for the Receive New Stock form.
+    const runSuggest = useCallback(async (name, spec = '') => {
+        const clean = name.trim();
+        if (clean.length < 2) {
+            return;
+        }
+
+        const key = `${clean}|${spec}`;
+        setSuggesting(true);
+
+        try {
+            const response = await post('/api/inventory/suggest', {
+                name: clean,
+                spec: spec || undefined,
+            });
+
+            if (currentNameRef.current !== key) {
+                return;
+            }
+
+            const s = response.suggestion || {};
+            lastSuggestedName.current = key;
+
+            if (s.is_hardware === false) {
+                setHardwareError(
+                    s.rejection_reason
+                    || `"${clean}" is not hardware equipment or construction supply. Choose from the suggested products.`,
+                );
+                setSuggestions({});
+                return;
+            }
+
+            setHardwareError(null);
+            const resolvedCat = resolveBestStoreCategory(s.category || '', clean, dropdownCategories);
+            setSuggestions({
+                sku: s.sku || '',
+                category: resolvedCat || s.category || '',
+                receiving_unit: s.receiving_unit || '',
+                spec_value: s.spec_value ?? '',
+                reorder_threshold: s.reorder_threshold ?? '',
+            });
+
+            setAddForm((current) => {
+                // Never overwrite an explicitly selected existing product's fields.
+                if (selectedExistingId != null) {
+                    return current;
+                }
+                const next = { ...current };
+                if (!unitTouchedRef.current && s.receiving_unit && RECEIVING_UNIT_OPTIONS.some((u) => u.value === s.receiving_unit)) {
+                    next.unit_choice = s.receiving_unit;
+                }
+                if (!sizeTouchedRef.current && s.spec_value !== undefined && s.spec_value !== '' && !current.spec_value) {
+                    next.spec_value = String(s.spec_value);
+                }
+                if (!categoryTouchedRef.current && resolvedCat) {
+                    next.category = resolvedCat;
+                }
+                if (!supplierTouchedRef.current && !next.supplier_id) {
+                    const autoSup = pickDefaultSupplierId(resolvedCat || next.category);
+                    if (autoSup) next.supplier_id = autoSup;
+                }
+                if (!skuTouchedRef.current) {
+                    const uMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === next.unit_choice);
+                    const uSuffix = next.unit_choice === 'other' ? String(next.unit_other ?? '').trim() : (uMeta?.suffix ?? '');
+                    next.sku = s.sku || buildClientSku(next.name, next.spec_value, uSuffix, products);
+                }
+                if (!reorderTouchedRef.current && String(current.quantity_received ?? '').trim() === '' && s.reorder_threshold != null) {
+                    next.reorder_threshold = String(s.reorder_threshold);
+                }
+                return next;
+            });
+        } catch {
+            if (currentNameRef.current === key) {
+                setSuggestions({});
+            }
+        } finally {
+            if (currentNameRef.current === key) {
+                setSuggesting(false);
+            }
+        }
+    }, [dropdownCategories, pickDefaultSupplierId, products, selectedExistingId]);
+
+    useEffect(() => {
+        const baseName = addForm.name.trim();
+        const specDigits = String(addForm.spec_value ?? '').replace(/[^0-9/ ]/g, '').replace(/\s+/g, ' ').trim();
+        const unitMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === addForm.unit_choice);
+        const unitSuffix = addForm.unit_choice === 'other'
+            ? String(addForm.unit_other ?? '').trim()
+            : (unitMeta?.suffix ?? '');
+        const specSuffix = specDigits ? `${specDigits}${unitSuffix}` : '';
+        const key = `${baseName}|${specSuffix}`;
+
+        currentNameRef.current = key;
+
+        if (!addOpen) {
+            return undefined;
+        }
+
+        if (baseName.length < 2 || matchedExistingProduct) {
+            clearTimeout(suggestTimer.current);
+            if (matchedExistingProduct) {
+                setHardwareError(null);
+            } else {
+                setSuggestions({});
+                setHardwareError(null);
+            }
+            setSuggesting(false);
+            lastSuggestedName.current = '';
+            return undefined;
+        }
+
+        const localCheck = checkLocalHardware(baseName, products);
+        if (localCheck.status === 'invalid') {
+            clearTimeout(suggestTimer.current);
+            setHardwareError(localCheck.message);
+            setSuggestions({});
+            setSuggesting(false);
+            lastSuggestedName.current = key;
+            return undefined;
+        }
+
+        if (key !== lastSuggestedName.current) {
+            clearTimeout(suggestTimer.current);
+            suggestTimer.current = setTimeout(() => runSuggest(baseName, specSuffix), 250);
+        }
+
+        return () => clearTimeout(suggestTimer.current);
+    }, [addForm.name, addForm.spec_value, addForm.unit_choice, addForm.unit_other, addOpen, matchedExistingProduct, products, runSuggest]);
 
     const unitOptions = useMemo(
         () => [...new Set(products.map((product) => product.receiving_unit).filter(Boolean))]
@@ -1079,13 +1230,20 @@ export default function StockIn() {
 
     function openAdd() {
         setAddForm(EMPTY_ADD_FORM);
+        setSelectedExistingId(null);
+        setNameDropdownOpen(false);
+        setActiveSuggestIndex(-1);
+        setHardwareError(null);
         setSuggestions({});
         setSuggesting(false);
         lastSuggestedName.current = '';
         currentNameRef.current = '';
         reorderTouchedRef.current = false;
         unitTouchedRef.current = false;
+        sizeTouchedRef.current = false;
+        skuTouchedRef.current = false;
         categoryTouchedRef.current = false;
+        supplierTouchedRef.current = false;
         setShowAllUnits(false);
         setShowAllCategories(false);
         setAddAttempted(false);
@@ -1099,19 +1257,97 @@ export default function StockIn() {
         clearTimeout(suggestTimer.current);
         setAddOpen(false);
         setAddForm(EMPTY_ADD_FORM);
+        setSelectedExistingId(null);
+        setNameDropdownOpen(false);
+        setActiveSuggestIndex(-1);
+        setHardwareError(null);
         setSuggestions({});
         setSuggesting(false);
         lastSuggestedName.current = '';
         currentNameRef.current = '';
         reorderTouchedRef.current = false;
         unitTouchedRef.current = false;
+        sizeTouchedRef.current = false;
+        skuTouchedRef.current = false;
         categoryTouchedRef.current = false;
+        supplierTouchedRef.current = false;
         setShowAllUnits(false);
         setShowAllCategories(false);
         setAddAttempted(false);
         setAddError(null);
         setAddFieldErrors({});
         try { sessionStorage.removeItem(RECEIVE_DRAFT_KEY); } catch {}
+    }
+
+    function applyAutocompleteChoice(option) {
+        setNameDropdownOpen(false);
+        setActiveSuggestIndex(-1);
+        setHardwareError(null);
+        setAddFieldErrors((prev) => ({ ...prev, new_product_name: undefined, custom_sku: undefined }));
+
+        if (option.source === 'existing' && option.product) {
+            const p = option.product;
+            const parsed = splitProductNameSize(p.name || '', p.receiving_unit || '');
+            const existingSup = p.last_supplier_id && p.last_supplier_active !== false
+                ? String(p.last_supplier_id)
+                : (addForm.supplier_id || pickDefaultSupplierId(p.category));
+
+            setSelectedExistingId(p.id);
+            unitTouchedRef.current = true;
+            sizeTouchedRef.current = true;
+            skuTouchedRef.current = true;
+            categoryTouchedRef.current = Boolean(p.category && p.category !== 'Uncategorized');
+            reorderTouchedRef.current = true;
+
+            setAddForm((current) => ({
+                ...current,
+                name: parsed.baseName || p.name || '',
+                spec_value: parsed.specValue || '',
+                unit_choice: parsed.unitChoice || 'piece',
+                unit_other: parsed.unitOther || '',
+                sku: p.sku || '',
+                category: p.category && p.category !== 'Uncategorized' ? p.category : current.category,
+                reorder_threshold: String(p.reorder_threshold ?? 0),
+                supplier_id: existingSup || current.supplier_id,
+            }));
+            return;
+        }
+
+        if (option.source === 'catalog' && option.item) {
+            const item = option.item;
+            const resolvedCat = resolveBestStoreCategory(item.category, item.baseName, dropdownCategories);
+            const uMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === item.unit);
+            const uSuffix = uMeta?.suffix ?? '';
+            const generatedSku = buildClientSku(item.baseName, item.size, uSuffix, products);
+            const autoSup = addForm.supplier_id || pickDefaultSupplierId(resolvedCat);
+
+            setSelectedExistingId(null);
+            unitTouchedRef.current = false;
+            sizeTouchedRef.current = false;
+            skuTouchedRef.current = false;
+            categoryTouchedRef.current = false;
+
+            setAddForm((current) => {
+                const qtyNum = Number(current.quantity_received);
+                const defNum = Number(current.defect_quantity || 0);
+                const goodNum = Math.max(0, qtyNum - (Number.isFinite(defNum) ? defNum : 0));
+                const computedReorder = current.quantity_received !== '' && Number.isFinite(qtyNum)
+                    ? String(Math.floor(goodNum / 2))
+                    : String(item.reorder ?? 10);
+
+                return {
+                    ...current,
+                    name: item.baseName,
+                    spec_value: item.size || '',
+                    unit_choice: item.unit || 'piece',
+                    unit_other: '',
+                    sku: generatedSku,
+                    category: resolvedCat || current.category,
+                    reorder_threshold: reorderTouchedRef.current ? current.reorder_threshold : computedReorder,
+                    supplier_id: current.supplier_id || autoSup,
+                };
+            });
+        }
     }
 
     function navigateFromReceiveModal(targetPath) {
@@ -1318,7 +1554,19 @@ export default function StockIn() {
 
     function stockInToast(response) {
         const name = response.product?.name ?? response.stock_in?.product_name;
-        const { stock_before: before, stock_after: after, piece_delta: added } = response.stock_in ?? {};
+        const {
+            stock_before: before,
+            stock_after: after,
+            piece_delta: added,
+            defect_quantity: defectQty = 0,
+        } = response.stock_in ?? {};
+
+        if (Number(defectQty) > 0) {
+            if (Number(added) > 0) {
+                return `${name}: +${added} active stock (${before} to ${after}), ${defectQty} sorted to Defect Items`;
+            }
+            return `${name}: ${defectQty} defective item(s) sorted directly to Defect Items`;
+        }
 
         return `${response.message} — ${name}: ${before} to ${after} (+${added} pcs)`;
     }
@@ -1386,6 +1634,14 @@ export default function StockIn() {
         setAddStockError(null);
         setAddStockFieldErrors([]);
 
+        const totalQty = Number(addStockForm.quantity_received);
+        const defectQty = addStockForm.defect_quantity !== '' ? Number(addStockForm.defect_quantity) : 0;
+        if (!Number.isInteger(defectQty) || defectQty < 0 || defectQty > totalQty) {
+            setAddStockError('Defect quantity must be between 0 and the quantity received.');
+            setAddStockSubmitting(false);
+            return;
+        }
+
         try {
             const resolvedNote = addStockForm.note_type === 'other'
                 ? (addStockForm.note.trim() || null)
@@ -1394,7 +1650,8 @@ export default function StockIn() {
             const response = await post('/api/inventory/stock-in', {
                 product_id: addStockForm.product_id || null,
                 supplier_id: addStockForm.supplier_id || null,
-                quantity_received: addStockForm.quantity_received,
+                quantity_received: totalQty,
+                defect_quantity: defectQty,
                 unit_of_measure: addStockForm.unit_of_measure || null,
                 note: resolvedNote,
             });
@@ -1402,6 +1659,11 @@ export default function StockIn() {
             setToast(stockInToast(response));
             setAddStockOpen(false);
             notifyConnectedNav('stockReceived', 1);
+            if (defectQty > 0 && totalQty === defectQty) {
+                setStockTab('defect');
+                setActiveStat(null);
+                setPage(1);
+            }
             await refresh();
         } catch (err) {
             setAddStockError(err.message);
@@ -1493,53 +1755,93 @@ export default function StockIn() {
         try {
             const merged = mergeSuggestions();
             setAddAttempted(true);
+
+            const baseName = String(merged.name ?? '').trim();
+            if (!matchedExistingProduct) {
+                const localHw = checkLocalHardware(baseName, products);
+                if (hardwareError || localHw.status === 'invalid') {
+                    const msg = hardwareError
+                        || localHw.message
+                        || 'Only hardware equipment and construction supplies are allowed.';
+                    setHardwareError(msg);
+                    setAddFieldErrors({ new_product_name: msg });
+                    setAddSubmitting(false);
+                    return;
+                }
+            }
+
             if (suppliers.length === 0 || !merged.supplier_id || categoriesList.length === 0 || !String(merged.category ?? '').trim()) {
                 setAddSubmitting(false);
                 return;
             }
-            const baseName = String(merged.name ?? '').trim();
-            const specDigits = String(merged.spec_value ?? '').replace(/[^0-9/ ]/g, '').replace(/\s+/g, ' ').trim();
-            const unitMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === merged.unit_choice);
-            const unitSuffix = merged.unit_choice === 'other'
-                ? String(merged.unit_other ?? '').trim()
-                : (unitMeta?.suffix ?? '');
-            const specSuffix = specDigits
-                ? (unitSuffix === 'AWG'
-                    ? `${specDigits} ${unitSuffix}`
-                    : `${specDigits}${unitSuffix}`)
-                : '';
-            const fullProductName = specSuffix && !baseName.toLowerCase().endsWith(specSuffix.toLowerCase())
-                ? `${baseName} ${specSuffix}`
-                : baseName;
 
-            const response = await post('/api/inventory/stock-in', {
-                new_product_name: fullProductName,
-                custom_sku: merged.sku || null,
-                custom_category: merged.category || null,
-                unit_of_measure: merged.unit_choice === 'other' ? (merged.unit_other.trim() || null) : merged.unit_choice,
-                supplier_id: merged.supplier_id || null,
-                quantity_received: merged.quantity_received,
-                reorder_threshold: merged.reorder_threshold !== '' ? Number(merged.reorder_threshold) : 0,
-                note: merged.note_type === 'others' ? (merged.note || null) : 'Received',
-            });
+            const totalQty = Number(merged.quantity_received);
+            const defectQty = merged.defect_quantity !== '' ? Number(merged.defect_quantity) : 0;
+            if (!Number.isInteger(defectQty) || defectQty < 0 || defectQty > totalQty) {
+                setAddFieldErrors({ defect_quantity: 'Defect quantity cannot exceed quantity received.' });
+                setAddSubmitting(false);
+                return;
+            }
+
+            const resolvedUnit = merged.unit_choice === 'other'
+                ? (merged.unit_other.trim() || 'piece')
+                : (merged.unit_choice || 'piece');
+            const fullProductName = composeFullProductName(
+                merged.name,
+                merged.spec_value,
+                merged.unit_choice,
+                merged.unit_other,
+            );
+
+            const payload = matchedExistingProduct
+                ? {
+                    product_id: matchedExistingProduct.id,
+                    supplier_id: merged.supplier_id || null,
+                    unit_of_measure: resolvedUnit,
+                    quantity_received: totalQty,
+                    defect_quantity: defectQty,
+                    reorder_threshold: merged.reorder_threshold !== '' ? Number(merged.reorder_threshold) : undefined,
+                    note: merged.note_type === 'others' ? (merged.note || null) : 'Received',
+                }
+                : {
+                    new_product_name: fullProductName,
+                    restock_if_exists: true,
+                    custom_sku: merged.sku || null,
+                    custom_category: merged.category || null,
+                    unit_of_measure: resolvedUnit,
+                    supplier_id: merged.supplier_id || null,
+                    quantity_received: totalQty,
+                    defect_quantity: defectQty,
+                    reorder_threshold: merged.reorder_threshold !== '' ? Number(merged.reorder_threshold) : 0,
+                    note: merged.note_type === 'others' ? (merged.note || null) : 'Received',
+                };
+
+            const response = await post('/api/inventory/stock-in', payload);
 
             clearTimeout(suggestTimer.current);
             setToast(stockInToast(response));
             setAddOpen(false);
             rotatePlaceholderSample(placeholderSample.name, [fullProductName]);
             setAddForm(EMPTY_ADD_FORM);
+            setSelectedExistingId(null);
+            setNameDropdownOpen(false);
+            setHardwareError(null);
             setSuggestions({});
             setSuggesting(false);
             lastSuggestedName.current = '';
             currentNameRef.current = '';
-            notifyConnectedNav('stockReceivedNew', 1);
-            if (response?.product?.id) {
-                // Pre-fetch AI price suggestion in the background so Products -> Add Price is instant.
+            notifyConnectedNav(matchedExistingProduct ? 'stockReceived' : 'stockReceivedNew', 1);
+            if (!matchedExistingProduct && response?.product?.id) {
                 prefetchPriceHint(
                     response.product.id,
                     response.product.name || fullProductName,
                     response.product.receiving_unit || resolvedUnit || 'piece',
                 );
+            }
+            if (defectQty > 0 && totalQty === defectQty) {
+                setStockTab('defect');
+                setActiveStat(null);
+                setPage(1);
             }
             await refresh();
         } catch (err) {
@@ -1552,8 +1854,11 @@ export default function StockIn() {
             if (!fieldMap.custom_sku && /sku/i.test(err.message ?? '')) {
                 fieldMap.custom_sku = err.message;
             }
-            if (!fieldMap.new_product_name && /product with this name/i.test(err.message ?? '')) {
+            if (!fieldMap.new_product_name && /product with this name|hardware/i.test(err.message ?? '')) {
                 fieldMap.new_product_name = err.message;
+            }
+            if (fieldMap.new_product_name && /hardware/i.test(fieldMap.new_product_name)) {
+                setHardwareError(fieldMap.new_product_name);
             }
             setAddFieldErrors(fieldMap);
             setAddError(Object.keys(fieldMap).length === 0 ? (validationMessages(err)[0] ?? err.message) : null);
@@ -2344,7 +2649,7 @@ export default function StockIn() {
                     className="modal-adjust"
                     onClose={() => setAdjustProduct(null)}
                 >
-                    <form className="form" onSubmit={handleAdjust}>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'warning', title: 'Apply stock adjustment?', description: 'The on-hand count will change and be logged in the audit trail.', confirmLabel: 'Apply adjustment' }, handleAdjust)}>
                         <div className="field">
                             <span className="field-label">Product</span>
                             <div className="readonly-value readonly-static">{adjustProduct.name}</div>
@@ -2458,7 +2763,7 @@ export default function StockIn() {
                     className="modal-receive-wide"
                     onClose={resetReceive}
                 >
-                    <form className="form" onSubmit={handleReceive}>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'warning', title: 'Save stock changes?', description: 'The stock details will be updated.', confirmLabel: 'Save changes' }, handleReceive)}>
 
                         <div className="receive-modal-grid">
                             <div className="receive-modal-main">
@@ -2631,516 +2936,749 @@ export default function StockIn() {
                 </Modal>
             )}
 
-            {addStockOpen && (
-                <Modal
-                    title="Add Stock"
-                    titleIcon={(
-                        <span className="modal-title-icon" aria-hidden="true">
-                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M12 5v14M5 12h14" />
-                            </svg>
-                        </span>
-                    )}
-                    noClose
-                    className="modal-adjust"
-                    onClose={resetAddStock}
-                >
-                    <form className="form" onSubmit={handleAddStock}>
-                        <div className="field">
-                            <span className="field-label">Product</span>
-                            <div className="readonly-field">{addStockForm.product_name}</div>
-                        </div>
-                        <div className="field">
-                            <span className="field-label">Note</span>
-                            {addStockForm.note_type === 'other' ? (
-                                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                                    <input
-                                        type="text"
-                                        className="input"
-                                        style={{ paddingRight: 36 }}
-                                        maxLength={255}
-                                        placeholder="Delivery receipt number, remarks…"
-                                        autoFocus
-                                        value={addStockForm.note}
-                                        onChange={(event) => setAddStockForm((c) => ({ ...c, note: event.target.value }))}
-                                    />
-                                    <button
-                                        type="button"
-                                        onClick={() => setAddStockForm((c) => ({ ...c, note_type: '', note: '' }))}
-                                        title="Back to note list"
-                                        aria-label="Back to note list"
-                                        style={{
-                                            position: 'absolute',
-                                            right: 4,
-                                            top: '50%',
-                                            transform: 'translateY(-50%)',
-                                            width: 28,
-                                            height: 28,
-                                            border: 'none',
-                                            background: 'transparent',
-                                            color: 'var(--muted)',
-                                            cursor: 'pointer',
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            justifyContent: 'center',
-                                            borderRadius: 6,
-                                        }}
-                                    >
-                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                                            <polyline points="6 9 12 15 18 9" />
-                                        </svg>
-                                    </button>
-                                </div>
-                            ) : (
-                                <select
-                                    className="input"
-                                    value={addStockForm.note_type}
-                                    onChange={(event) => setAddStockForm((c) => ({
-                                        ...c,
-                                        note_type: event.target.value,
-                                        note: '',
-                                    }))}
-                                >
-                                    <option value="" disabled hidden>Select note</option>
-                                    <option value="Received">Received</option>
-                                    <option value="other">Other…</option>
-                                </select>
-                            )}
-                        </div>
-                        <div className="field-row">
-                            <div className="field">
-                                <span className="field-label">Current stock</span>
-                                <div className="readonly-field">{addStockForm.current_stock}</div>
-                            </div>
-                            <label className="field">
-                                <span className="field-label">Quantity to add <span className="text-danger">*</span></span>
-                                <input
-                                    type="number"
-                                    className="input"
-                                    min="1"
-                                    step="1"
-                                    required
-                                    autoFocus
-                                    placeholder="e.g. 10"
-                                    value={addStockForm.quantity_received}
-                                    onChange={(event) => setAddStockForm((c) => ({ ...c, quantity_received: event.target.value }))}
-                                />
-                            </label>
-                        </div>
+            {addStockOpen && (() => {
+                const addTotal = Number(addStockForm.quantity_received);
+                const hasValidTotal = addStockForm.quantity_received !== '' && Number.isFinite(addTotal) && addTotal > 0;
 
-                        <div className="modal-actions modal-actions-center">
-                            <button type="button" className="btn btn-ghost" onClick={resetAddStock}>Cancel</button>
-                            <button type="submit" className="btn btn-primary" disabled={addStockSubmitting}>
-                                {addStockSubmitting ? 'Adding…' : 'Add stock'}
-                            </button>
-                        </div>
-                    </form>
-                </Modal>
-            )}
-
-            {addOpen && (
-                <Modal
-                    title={(
-                        <span className="activity-detail-title">
-                            <span className="activity-detail-infoicon" aria-hidden="true">
+                return (
+                    <Modal
+                        title="Add Stock"
+                        titleIcon={(
+                            <span className="modal-title-icon" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M12 3v9" />
-                                    <path d="m9 9 3 3 3-3" />
-                                    <rect x="3" y="13" width="18" height="8" rx="2" />
+                                    <path d="M12 5v14M5 12h14" />
                                 </svg>
                             </span>
-                            Receive New Stock
-                        </span>
-                    )}
-                    className="modal-receive-wide"
-                    onClose={resetAdd}
-                    noClose
-                    loading={suggesting}
-                >
-                    <form className="form" onSubmit={handleAdd}>
-                        <div className="receive-modal-grid">
-                            <div className="receive-modal-main">
-                                <div className="field-row">
-                                    <label className="field">
-                                        <span className="field-label">New product name <InfoTip text="The product name as it will appear in the catalogue." /><span className="text-danger">*</span></span>
-                                        <input
-                                            type="text"
-                                            required
-                                            maxLength={255}
-                                            placeholder={placeholderSample.name}
-                                            autoFocus
-                                            value={addForm.name}
-                                            onChange={(event) => {
-                                                const nextName = event.target.value;
-                                                const rule = matchUnitSuggestion(nextName);
-                                                setShowAllUnits(false);
-                                                setShowAllCategories(false);
-                                                setAddForm((current) => {
-                                                    const next = { ...current, name: nextName };
-                                                    if (!unitTouchedRef.current && rule) {
-                                                        next.unit_choice = rule.defaultUnit;
-                                                    }
-                                                    return next;
-                                                });
-                                                if (addFieldErrors.new_product_name) {
-                                                    setAddFieldErrors((prev) => ({ ...prev, new_product_name: undefined }));
-                                                }
-                                            }}
-                                        />
-                                    </label>
-                                    <span aria-hidden="true" />
+                        )}
+                        noClose
+                        className="modal-adjust"
+                        onClose={resetAddStock}
+                    >
+                        <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Add this stock?', description: 'The quantity will be recorded as a delivery. Defective units go to Defect Items.', confirmLabel: 'Add stock' }, handleAddStock)}>
+                            <div className="field">
+                                <span className="field-label">Product</span>
+                                <div className="readonly-field">{addStockForm.product_name}</div>
+                            </div>
+                            <div className="field-row">
+                                <div className="field">
+                                    <span className="field-label">Current stock</span>
+                                    <div className="readonly-field">{addStockForm.current_stock}</div>
                                 </div>
-                                {(() => {
-                                    const rule = matchUnitSuggestion(addForm.name);
-                                    const unitOptionsToShow = rule && !showAllUnits
-                                        ? RECEIVING_UNIT_OPTIONS.filter((opt) => rule.units.includes(opt.value) || opt.value === addForm.unit_choice)
-                                        : RECEIVING_UNIT_OPTIONS;
-                                    const activeMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === addForm.unit_choice);
-                                    const sizePlaceholder = activeMeta?.sizePlaceholder ?? rule?.sizePlaceholder ?? 'e.g. 1';
+                                <label className="field">
+                                    <span className="field-label">Quantity received <span className="text-danger">*</span></span>
+                                    <input
+                                        type="number"
+                                        className="input"
+                                        min="1"
+                                        step="1"
+                                        required
+                                        autoFocus
+                                        placeholder="e.g. 10"
+                                        value={addStockForm.quantity_received}
+                                        onChange={(event) => setAddStockForm((c) => ({ ...c, quantity_received: event.target.value }))}
+                                    />
+                                </label>
+                            </div>
+                            <div className="field-row">
+                                <label className="field">
+                                    <span className="field-label">
+                                        Defect quantity
+                                        <InfoTip text="Defective items received in this batch. Good items go to active stock; defects sort into Defect Items." />
+                                    </span>
+                                    <input
+                                        type="number"
+                                        className="input"
+                                        min="0"
+                                        max={hasValidTotal ? addTotal : undefined}
+                                        step="1"
+                                        placeholder="0"
+                                        value={addStockForm.defect_quantity}
+                                        onChange={(event) => {
+                                            const clean = event.target.value.replace(/[^0-9]/g, '');
+                                            setAddStockForm((c) => ({ ...c, defect_quantity: clean }));
+                                        }}
+                                    />
+                                </label>
+                                <div className="field">
+                                    <span className="field-label">Note</span>
+                                    {addStockForm.note_type === 'other' ? (
+                                        <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                            <input
+                                                type="text"
+                                                className="input"
+                                                style={{ paddingRight: 36 }}
+                                                maxLength={255}
+                                                placeholder="Delivery receipt, remarks…"
+                                                autoFocus
+                                                value={addStockForm.note}
+                                                onChange={(event) => setAddStockForm((c) => ({ ...c, note: event.target.value }))}
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() => setAddStockForm((c) => ({ ...c, note_type: '', note: '' }))}
+                                                title="Back to note list"
+                                                aria-label="Back to note list"
+                                                style={{
+                                                    position: 'absolute',
+                                                    right: 4,
+                                                    top: '50%',
+                                                    transform: 'translateY(-50%)',
+                                                    width: 28,
+                                                    height: 28,
+                                                    border: 'none',
+                                                    background: 'transparent',
+                                                    color: 'var(--muted)',
+                                                    cursor: 'pointer',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    borderRadius: 6,
+                                                }}
+                                            >
+                                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                                    <polyline points="6 9 12 15 18 9" />
+                                                </svg>
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <select
+                                            className="input"
+                                            value={addStockForm.note_type}
+                                            onChange={(event) => setAddStockForm((c) => ({
+                                                ...c,
+                                                note_type: event.target.value,
+                                                note: '',
+                                            }))}
+                                        >
+                                            <option value="" disabled hidden>Select note</option>
+                                            <option value="Received">Received</option>
+                                            <option value="other">Other…</option>
+                                        </select>
+                                    )}
+                                </div>
+                            </div>
 
-                                    return (
-                                        <div className="field-row field-row-reverse">
-                                            <label className="field">
-                                                <span className="field-label">Product size <InfoTip text="Optional whole number or fraction size/spec (e.g. 2, 1/2, 1 1/2). Combined with the unit." /></span>
+                            <div className="modal-actions modal-actions-center">
+                                <button type="button" className="btn btn-ghost" onClick={resetAddStock}>Cancel</button>
+                                <button type="submit" className="btn btn-primary" disabled={addStockSubmitting}>
+                                    {addStockSubmitting ? 'Adding…' : 'Add stock'}
+                                </button>
+                            </div>
+                        </form>
+                    </Modal>
+                );
+            })()}
+
+            {addOpen && (() => {
+                const totalReceivedNum = Number(addForm.quantity_received);
+                const hasQty = addForm.quantity_received !== '' && Number.isFinite(totalReceivedNum) && totalReceivedNum > 0;
+                const existingOptions = autocompleteOptions.filter((o) => o.source === 'existing');
+                const catalogOptions = autocompleteOptions.filter((o) => o.source === 'catalog');
+
+                return (
+                    <Modal
+                        title={(
+                            <span className="activity-detail-title">
+                                <span className="activity-detail-infoicon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <path d="M12 3v9" />
+                                        <path d="m9 9 3 3 3-3" />
+                                        <rect x="3" y="13" width="18" height="8" rx="2" />
+                                    </svg>
+                                </span>
+                                Receive New Stock
+                            </span>
+                        )}
+                        className="modal-receive-wide"
+                        onClose={resetAdd}
+                        noClose
+                        loading={suggesting}
+                    >
+                        <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Receive this stock?', description: 'The delivery will be recorded. Defective units go to Defect Items.', confirmLabel: 'Receive' }, handleAdd)}>
+                            <div className="receive-modal-grid">
+                                <div className="receive-modal-main">
+                                    <div className="field-row field-row-full">
+                                        <div className="field" ref={autocompleteWrapRef}>
+                                            <span className="field-label">
+                                                Product name
+                                                <InfoTip text="Pick from existing products to add stock, or enter hardware equipment to auto-fill details. Non-hardware items are blocked." />
+                                                <span className="text-danger">*</span>
+                                            </span>
+                                            <div className="product-autocomplete-wrap">
                                                 <input
                                                     type="text"
-                                                    inputMode="text"
                                                     className="input"
-                                                    maxLength={12}
-                                                    placeholder={sizePlaceholder}
-                                                    value={addForm.spec_value}
-                                                    onChange={(event) => {
-                                                        const clean = event.target.value
-                                                            .replace(/[^0-9/ ]/g, '')
-                                                            .replace(/\s{2,}/g, ' ');
-                                                        setAddForm((current) => ({ ...current, spec_value: clean }));
+                                                    required
+                                                    maxLength={255}
+                                                    autoComplete="off"
+                                                    placeholder={placeholderSample.name}
+                                                    autoFocus
+                                                    aria-expanded={nameDropdownOpen && addForm.name.trim().length > 0 && autocompleteOptions.length > 0}
+                                                    aria-autocomplete="list"
+                                                    value={addForm.name}
+                                                    onFocus={() => {
+                                                        if (addForm.name.trim().length > 0) {
+                                                            setNameDropdownOpen(true);
+                                                        }
                                                     }}
-                                                />
-                                            </label>
-                                            <div className="field">
-                                                <span className="field-label">Receiving unit <InfoTip text="Unit of measure for this product. Choose 'Other' to specify a custom unit." /></span>
-                                                {addForm.unit_choice === 'other' ? (
-                                                    <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                                                        <input
-                                                            type="text"
-                                                            className="input"
-                                                            style={{ paddingRight: 36 }}
-                                                            maxLength={20}
-                                                            placeholder="Specify unit…"
-                                                            autoFocus
-                                                            value={addForm.unit_other}
-                                                            onChange={(event) => setAddForm((current) => ({ ...current, unit_other: event.target.value }))}
-                                                        />
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                unitTouchedRef.current = true;
-                                                                setAddForm((current) => ({ ...current, unit_choice: '', unit_other: '' }));
-                                                            }}
-                                                            title="Back to unit list"
-                                                            aria-label="Back to unit list"
-                                                            style={{
-                                                                position: 'absolute',
-                                                                right: 4,
-                                                                top: '50%',
-                                                                transform: 'translateY(-50%)',
-                                                                width: 28,
-                                                                height: 28,
-                                                                border: 'none',
-                                                                background: 'transparent',
-                                                                color: 'var(--muted)',
-                                                                cursor: 'pointer',
-                                                                display: 'inline-flex',
-                                                                alignItems: 'center',
-                                                                justifyContent: 'center',
-                                                                borderRadius: 6,
-                                                            }}
-                                                        >
-                                                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                                                                <polyline points="6 9 12 15 18 9" />
-                                                            </svg>
-                                                        </button>
-                                                    </div>
-                                                ) : (
-                                                    <select
-                                                        className="input"
-                                                        value={addForm.unit_choice}
-                                                        onChange={(event) => {
-                                                            const val = event.target.value;
-                                                            if (val === '__all__') {
-                                                                setShowAllUnits(true);
+                                                    onKeyDown={(event) => {
+                                                        if (event.key === 'Escape') {
+                                                            if (nameDropdownOpen) {
+                                                                event.stopPropagation();
+                                                                setNameDropdownOpen(false);
+                                                                setActiveSuggestIndex(-1);
+                                                            }
+                                                            return;
+                                                        }
+                                                        if (event.key === 'ArrowDown') {
+                                                            if (addForm.name.trim().length === 0 || autocompleteOptions.length === 0) {
                                                                 return;
                                                             }
-                                                            unitTouchedRef.current = val !== '';
-                                                            setAddForm((current) => ({ ...current, unit_choice: val }));
-                                                        }}
-                                                    >
-                                                        <option value="" disabled hidden>Select unit</option>
-                                                        {unitOptionsToShow.map((opt) => (
-                                                            <option key={opt.value} value={opt.value}>
-                                                                {opt.label}
-                                                            </option>
-                                                        ))}
-                                                        {rule && !showAllUnits && (
-                                                            <option value="__all__">Show all units…</option>
-                                                        )}
-                                                        <option value="other">Other…</option>
-                                                    </select>
+                                                            event.preventDefault();
+                                                            setNameDropdownOpen(true);
+                                                            setActiveSuggestIndex((idx) => (idx + 1) % autocompleteOptions.length);
+                                                            return;
+                                                        }
+                                                        if (event.key === 'ArrowUp') {
+                                                            if (addForm.name.trim().length === 0 || autocompleteOptions.length === 0) {
+                                                                return;
+                                                            }
+                                                            event.preventDefault();
+                                                            setNameDropdownOpen(true);
+                                                            setActiveSuggestIndex((idx) => (idx <= 0 ? autocompleteOptions.length - 1 : idx - 1));
+                                                            return;
+                                                        }
+                                                        if (event.key === 'Enter' && nameDropdownOpen && activeSuggestIndex >= 0 && autocompleteOptions[activeSuggestIndex]) {
+                                                            event.preventDefault();
+                                                            applyAutocompleteChoice(autocompleteOptions[activeSuggestIndex]);
+                                                            return;
+                                                        }
+                                                        if (event.key === 'Tab') {
+                                                            setNameDropdownOpen(false);
+                                                            setActiveSuggestIndex(-1);
+                                                        }
+                                                    }}
+                                                    onChange={(event) => {
+                                                        const nextName = event.target.value;
+                                                        const trimmedNext = nextName.trim();
+                                                        const rule = matchUnitSuggestion(nextName);
+                                                        const localHw = checkLocalHardware(nextName, products);
+                                                        setSelectedExistingId(null);
+                                                        setNameDropdownOpen(trimmedNext.length > 0);
+                                                        setActiveSuggestIndex(-1);
+                                                        setShowAllUnits(false);
+                                                        setShowAllCategories(false);
+
+                                                        if (trimmedNext === '') {
+                                                            setHardwareError(null);
+                                                            setAddForm((current) => ({
+                                                                ...current,
+                                                                name: nextName,
+                                                                spec_value: sizeTouchedRef.current ? current.spec_value : '',
+                                                                unit_choice: unitTouchedRef.current ? current.unit_choice : '',
+                                                                sku: skuTouchedRef.current ? current.sku : '',
+                                                                category: categoryTouchedRef.current ? current.category : '',
+                                                                supplier_id: supplierTouchedRef.current ? current.supplier_id : '',
+                                                                reorder_threshold: reorderTouchedRef.current || current.quantity_received !== ''
+                                                                    ? current.reorder_threshold
+                                                                    : '',
+                                                            }));
+                                                            if (addFieldErrors.new_product_name) {
+                                                                setAddFieldErrors((prev) => ({ ...prev, new_product_name: undefined }));
+                                                            }
+                                                            return;
+                                                        }
+
+                                                        if (localHw.status === 'invalid') {
+                                                            setHardwareError(localHw.message);
+                                                        } else {
+                                                            setHardwareError(null);
+                                                        }
+
+                                                        setAddForm((current) => {
+                                                            const next = { ...current, name: nextName };
+                                                            if (trimmedNext.length < 2) {
+                                                                return next;
+                                                            }
+                                                            if (localHw.status === 'invalid') {
+                                                                if (!skuTouchedRef.current) next.sku = '';
+                                                                if (!categoryTouchedRef.current) next.category = '';
+                                                                return next;
+                                                            }
+                                                            if (!unitTouchedRef.current && rule) {
+                                                                next.unit_choice = rule.defaultUnit;
+                                                            }
+                                                            if (!sizeTouchedRef.current && rule && !next.spec_value) {
+                                                                const sampleDigits = String(rule.sizePlaceholder ?? '').replace(/^e\.g\.\s*/i, '').trim();
+                                                                if (sampleDigits) next.spec_value = sampleDigits;
+                                                            }
+                                                            const localCat = resolveBestStoreCategory('', nextName, dropdownCategories);
+                                                            if (!categoryTouchedRef.current && localCat) {
+                                                                next.category = localCat;
+                                                            }
+                                                            if (!supplierTouchedRef.current && !next.supplier_id) {
+                                                                const autoSup = pickDefaultSupplierId(localCat || next.category);
+                                                                if (autoSup) next.supplier_id = autoSup;
+                                                            }
+                                                            if (!skuTouchedRef.current) {
+                                                                const uMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === next.unit_choice);
+                                                                const uSuffix = next.unit_choice === 'other'
+                                                                    ? String(next.unit_other ?? '').trim()
+                                                                    : (uMeta?.suffix ?? '');
+                                                                next.sku = buildClientSku(nextName, next.spec_value, uSuffix, products);
+                                                            }
+                                                            return next;
+                                                        });
+                                                        if (addFieldErrors.new_product_name) {
+                                                            setAddFieldErrors((prev) => ({ ...prev, new_product_name: undefined }));
+                                                        }
+                                                    }}
+                                                />
+                                                {nameDropdownOpen && addForm.name.trim().length > 0 && autocompleteOptions.length > 0 && (
+                                                    <div className="product-autocomplete-menu" role="listbox" aria-label="Suggested hardware products">
+                                                        {existingOptions.map((opt) => {
+                                                            const flatIdx = autocompleteOptions.indexOf(opt);
+                                                            const p = opt.product;
+                                                            return (
+                                                                <button
+                                                                    key={`existing-${p.id}`}
+                                                                    type="button"
+                                                                    role="option"
+                                                                    aria-selected={activeSuggestIndex === flatIdx}
+                                                                    className={`product-autocomplete-item${activeSuggestIndex === flatIdx ? ' is-highlighted' : ''}`}
+                                                                    onMouseDown={(e) => e.preventDefault()}
+                                                                    onClick={() => applyAutocompleteChoice(opt)}
+                                                                >
+                                                                    <span className="product-autocomplete-name">
+                                                                        {highlight(p.name, addForm.name.trim())}
+                                                                    </span>
+                                                                    <span className="product-autocomplete-meta">
+                                                                        {p.category || 'Hardware'}
+                                                                    </span>
+                                                                </button>
+                                                            );
+                                                        })}
+                                                        {catalogOptions.map((opt) => {
+                                                            const flatIdx = autocompleteOptions.indexOf(opt);
+                                                            const resolvedCat = resolveBestStoreCategory(opt.item.category, opt.item.baseName, dropdownCategories) || opt.item.category;
+                                                            return (
+                                                                <button
+                                                                    key={`catalog-${opt.item.baseName}`}
+                                                                    type="button"
+                                                                    role="option"
+                                                                    aria-selected={activeSuggestIndex === flatIdx}
+                                                                    className={`product-autocomplete-item${activeSuggestIndex === flatIdx ? ' is-highlighted' : ''}`}
+                                                                    onMouseDown={(e) => e.preventDefault()}
+                                                                    onClick={() => applyAutocompleteChoice(opt)}
+                                                                >
+                                                                    <span className="product-autocomplete-name">
+                                                                        {highlight(opt.label, addForm.name.trim())}
+                                                                    </span>
+                                                                    <span className="product-autocomplete-meta">
+                                                                        {resolvedCat}
+                                                                    </span>
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
                                                 )}
                                             </div>
+                                            {hardwareError && !matchedExistingProduct && (
+                                                <span className="product-error-hint" role="alert">{hardwareError}</span>
+                                            )}
                                         </div>
-                                    );
-                                })()}
-                                <div className="field-row">
-                                    <label className="field">
-                                        <span className="field-label">Quantity received <InfoTip text="How many units were received in this stock-in." /><span className="text-danger">*</span></span>
-                                        <input
-                                            type="number"
-                                            min="1"
-                                            step="1"
-                                            required
-                                            placeholder={placeholderSample.quantity}
-                                            value={addForm.quantity_received}
-                                            onChange={(event) => {
-                                                const raw = event.target.value;
-                                                setAddForm((current) => {
-                                                    if (reorderTouchedRef.current) {
-                                                        return { ...current, quantity_received: raw };
+                                    </div>
+                                    {(() => {
+                                        const rule = matchUnitSuggestion(addForm.name);
+                                        const activeMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === addForm.unit_choice);
+                                        const sizePlaceholder = activeMeta?.sizePlaceholder ?? rule?.sizePlaceholder ?? 'e.g. 1';
+
+                                        return (
+                                            <div className="field-row field-row-equal">
+                                                <label className="field">
+                                                    <span className="field-label">Product size <InfoTip text="Optional whole number or fraction size/spec (e.g. 2, 1/2, 1 1/2). Combined with the unit." /></span>
+                                                    <input
+                                                        type="text"
+                                                        inputMode="text"
+                                                        className="input"
+                                                        maxLength={12}
+                                                        placeholder={sizePlaceholder}
+                                                        value={addForm.spec_value}
+                                                        onChange={(event) => {
+                                                            const clean = event.target.value
+                                                                .replace(/[^0-9/ ]/g, '')
+                                                                .replace(/\s{2,}/g, ' ');
+                                                            sizeTouchedRef.current = clean.trim() !== '';
+                                                            setSelectedExistingId(null);
+                                                            setAddForm((current) => {
+                                                                const next = { ...current, spec_value: clean };
+                                                                if (!skuTouchedRef.current && next.name.trim()) {
+                                                                    const uMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === next.unit_choice);
+                                                                    const uSuffix = next.unit_choice === 'other'
+                                                                        ? String(next.unit_other ?? '').trim()
+                                                                        : (uMeta?.suffix ?? '');
+                                                                    next.sku = buildClientSku(next.name, clean, uSuffix, products);
+                                                                }
+                                                                return next;
+                                                            });
+                                                        }}
+                                                    />
+                                                </label>
+                                                <div className="field">
+                                                    <span className="field-label">Receiving unit <InfoTip text="Unit of measure for this product. Auto-suggested by AI; choose 'Other' for a custom unit." /></span>
+                                                    {addForm.unit_choice === 'other' ? (
+                                                        <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                                            <input
+                                                                type="text"
+                                                                className="input"
+                                                                style={{ paddingRight: 36 }}
+                                                                maxLength={20}
+                                                                placeholder="Specify unit…"
+                                                                autoFocus
+                                                                value={addForm.unit_other}
+                                                                onChange={(event) => {
+                                                                    const customUnit = event.target.value;
+                                                                    setSelectedExistingId(null);
+                                                                    setAddForm((current) => ({ ...current, unit_other: customUnit }));
+                                                                }}
+                                                            />
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    unitTouchedRef.current = true;
+                                                                    setSelectedExistingId(null);
+                                                                    setAddForm((current) => ({ ...current, unit_choice: '', unit_other: '' }));
+                                                                }}
+                                                                title="Back to unit list"
+                                                                aria-label="Back to unit list"
+                                                                style={{
+                                                                    position: 'absolute',
+                                                                    right: 4,
+                                                                    top: '50%',
+                                                                    transform: 'translateY(-50%)',
+                                                                    width: 28,
+                                                                    height: 28,
+                                                                    border: 'none',
+                                                                    background: 'transparent',
+                                                                    color: 'var(--muted)',
+                                                                    cursor: 'pointer',
+                                                                    display: 'inline-flex',
+                                                                    alignItems: 'center',
+                                                                    justifyContent: 'center',
+                                                                    borderRadius: 6,
+                                                                }}
+                                                            >
+                                                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                                                    <polyline points="6 9 12 15 18 9" />
+                                                                </svg>
+                                                            </button>
+                                                        </div>
+                                                    ) : (
+                                                        <select
+                                                            className="input"
+                                                            value={addForm.unit_choice}
+                                                            onChange={(event) => {
+                                                                const val = event.target.value;
+                                                                unitTouchedRef.current = val !== '';
+                                                                setSelectedExistingId(null);
+                                                                setAddForm((current) => {
+                                                                    const next = { ...current, unit_choice: val };
+                                                                    if (!skuTouchedRef.current && next.name.trim() && val !== 'other') {
+                                                                        const uMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === val);
+                                                                        next.sku = buildClientSku(next.name, next.spec_value, uMeta?.suffix ?? '', products);
+                                                                    }
+                                                                    return next;
+                                                                });
+                                                            }}
+                                                        >
+                                                            <option value="" disabled hidden>Select unit</option>
+                                                            {RECEIVING_UNIT_OPTIONS.map((opt) => (
+                                                                <option key={opt.value} value={opt.value}>
+                                                                    {opt.label}
+                                                                </option>
+                                                            ))}
+                                                            <option value="other">Other…</option>
+                                                        </select>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        );
+                                    })()}
+                                    <div className="field-row field-row-equal">
+                                        <label className="field">
+                                            <span className="field-label">Quantity received <InfoTip text="Total units received in this delivery (good + any defective items)." /><span className="text-danger">*</span></span>
+                                            <input
+                                                type="number"
+                                                min="1"
+                                                step="1"
+                                                required
+                                                placeholder={placeholderSample.quantity}
+                                                value={addForm.quantity_received}
+                                                onChange={(event) => {
+                                                    const raw = event.target.value;
+                                                    setAddForm((current) => {
+                                                        if (reorderTouchedRef.current || matchedExistingProduct) {
+                                                            return { ...current, quantity_received: raw };
+                                                        }
+                                                        const num = Number(raw);
+                                                        const def = Number(current.defect_quantity || 0);
+                                                        const good = Math.max(0, num - (Number.isFinite(def) ? def : 0));
+                                                        const half = raw !== '' && Number.isFinite(num) && num >= 0
+                                                            ? String(Math.floor(good / 2))
+                                                            : (suggestions.reorder_threshold != null ? String(suggestions.reorder_threshold) : '');
+                                                        return { ...current, quantity_received: raw, reorder_threshold: half };
+                                                    });
+                                                }}
+                                            />
+                                        </label>
+                                        <label className="field">
+                                            <span className="field-label">
+                                                Defect quantity
+                                                <InfoTip text="Defective or damaged units in this delivery. Good units go to active stock; defect units automatically sort into the Defect Items tab." />
+                                            </span>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                max={hasQty ? totalReceivedNum : undefined}
+                                                step="1"
+                                                placeholder="0"
+                                                value={addForm.defect_quantity}
+                                                onChange={(event) => {
+                                                    const clean = event.target.value.replace(/[^0-9]/g, '');
+                                                    setAddForm((current) => {
+                                                        const next = { ...current, defect_quantity: clean };
+                                                        if (!reorderTouchedRef.current && !matchedExistingProduct && current.quantity_received !== '') {
+                                                            const num = Number(current.quantity_received);
+                                                            const def = Number(clean || 0);
+                                                            const good = Math.max(0, num - def);
+                                                            if (Number.isFinite(num) && num >= 0) {
+                                                                next.reorder_threshold = String(Math.floor(good / 2));
+                                                            }
+                                                        }
+                                                        return next;
+                                                    });
+                                                    if (addFieldErrors.defect_quantity) {
+                                                        setAddFieldErrors((prev) => ({ ...prev, defect_quantity: undefined }));
                                                     }
-                                                    const num = Number(raw);
-                                                    const half = raw !== '' && Number.isFinite(num) && num >= 0
-                                                        ? String(Math.floor(num / 2))
-                                                        : '';
-                                                    return { ...current, quantity_received: raw, reorder_threshold: half };
-                                                });
-                                            }}
-                                        />
-                                    </label>
-                                    <label className="field">
-                                        <span className="field-label">Reorder threshold <InfoTip text="Low-stock alert threshold for this product. Defaults to half of Quantity received." /></span>
-                                        <input
-                                            type="text"
-                                            inputMode="numeric"
-                                            placeholder={placeholderSample.reorder}
-                                            value={addForm.reorder_threshold}
-                                            onKeyDown={(event) => {
-                                                if (event.key === '-') {
-                                                    event.preventDefault();
+                                                }}
+                                            />
+                                        </label>
+                                    </div>
+                                    <div className="field-row field-row-equal">
+                                        <label className="field">
+                                            <span className="field-label">Reorder threshold <InfoTip text="Low-stock alert threshold. Auto-suggested by AI or half of good quantity received." /></span>
+                                            <input
+                                                type="text"
+                                                inputMode="numeric"
+                                                placeholder={placeholderSample.reorder}
+                                                value={addForm.reorder_threshold}
+                                                onKeyDown={(event) => {
+                                                    if (event.key === '-') {
+                                                        event.preventDefault();
+                                                        setAddFieldErrors((prev) => ({
+                                                            ...prev,
+                                                            reorder_threshold: 'Negative values are not allowed.',
+                                                        }));
+                                                    }
+                                                }}
+                                                onChange={(event) => {
+                                                    const raw = event.target.value;
+                                                    const hasNeg = raw.includes('-');
+                                                    const val = raw.replace(/[^0-9]/g, '');
+                                                    reorderTouchedRef.current = val !== '';
+                                                    setAddForm((current) => ({ ...current, reorder_threshold: val }));
                                                     setAddFieldErrors((prev) => ({
                                                         ...prev,
-                                                        reorder_threshold: 'Negative values are not allowed.',
+                                                        reorder_threshold: hasNeg ? 'Negative values are not allowed.' : undefined,
                                                     }));
-                                                }
-                                            }}
-                                            onChange={(event) => {
-                                                const raw = event.target.value;
-                                                const hasNeg = raw.includes('-');
-                                                const val = raw.replace(/[^0-9]/g, '');
-                                                reorderTouchedRef.current = val !== '';
-                                                setAddForm((current) => ({ ...current, reorder_threshold: val }));
-                                                setAddFieldErrors((prev) => ({
-                                                    ...prev,
-                                                    reorder_threshold: hasNeg ? 'Negative values are not allowed.' : undefined,
-                                                }));
-                                            }}
-                                        />
-                                    </label>
-                                </div>
-                                <div className="field-row">
-                                    <label className="field">
-                                        <span className="field-label">SKU <InfoTip text="Item code used to identify the product." /></span>
-                                        <input
-                                            type="text"
-                                            className="mono"
-                                            maxLength={50}
-                                            placeholder={suggestions.sku || placeholderSample.sku}
-                                            value={addForm.sku}
-                                            onChange={(event) => {
-                                                setAddForm((current) => ({ ...current, sku: event.target.value }));
-                                                setAddFieldErrors((prev) => ({ ...prev, custom_sku: undefined }));
-                                            }}
-                                            onKeyDown={handleSuggestionTab('sku')}
-                                            disabled={suggesting}
-                                        />
-                                    </label>
-                                    <span aria-hidden="true" />
-                                </div>
-                                <div className="choice-field">
-                                    <span className="field-label">Note <InfoTip text="Optional remarks such as delivery receipt number." /></span>
-                                    <div className="choice-list">
-                                        <label className="choice-item">
-                                            <input
-                                                type="checkbox"
-                                                name="note_type"
-                                                value="received"
-                                                checked={addForm.note_type === 'received'}
-                                                onChange={() => setAddForm((current) => ({ ...current, note_type: current.note_type === 'received' ? '' : 'received' }))}
+                                                }}
                                             />
-                                            <span>Received</span>
                                         </label>
-                                        <div className="choice-item choice-item-other">
-                                            <label className="choice-item-radio">
+                                        <label className="field">
+                                            <span className="field-label">SKU <InfoTip text="Item code auto-generated from the product name and size, or editable manually." /></span>
+                                            <input
+                                                type="text"
+                                                className="mono"
+                                                maxLength={50}
+                                                placeholder={suggestions.sku || placeholderSample.sku}
+                                                value={addForm.sku}
+                                                onChange={(event) => {
+                                                    const val = event.target.value;
+                                                    skuTouchedRef.current = val.trim() !== '';
+                                                    setAddForm((current) => ({ ...current, sku: val }));
+                                                    setAddFieldErrors((prev) => ({ ...prev, custom_sku: undefined }));
+                                                }}
+                                                onKeyDown={handleSuggestionTab('sku')}
+                                            />
+                                        </label>
+                                    </div>
+                                    <div className="choice-field">
+                                        <span className="field-label">Note <InfoTip text="Optional remarks such as delivery receipt number." /></span>
+                                        <div className="choice-list">
+                                            <label className="choice-item">
                                                 <input
                                                     type="checkbox"
                                                     name="note_type"
-                                                    value="others"
-                                                    checked={addForm.note_type === 'others'}
-                                                    onChange={() => setAddForm((current) => ({ ...current, note_type: current.note_type === 'others' ? '' : 'others' }))}
+                                                    value="received"
+                                                    checked={addForm.note_type === 'received'}
+                                                    onChange={() => setAddForm((current) => ({ ...current, note_type: current.note_type === 'received' ? '' : 'received' }))}
                                                 />
-                                                <span>Others:</span>
+                                                <span>Received</span>
                                             </label>
-                                            <input
-                                                type="text"
-                                                className="input choice-item-input"
-                                                maxLength={255}
-                                                placeholder={placeholderSample.note}
-                                                value={addForm.note}
-                                                onChange={(event) => setAddForm((current) => ({ ...current, note: event.target.value }))}
-                                                disabled={addForm.note_type !== 'others'}
-                                            />
+                                            <div className="choice-item choice-item-other">
+                                                <label className="choice-item-radio">
+                                                    <input
+                                                        type="checkbox"
+                                                        name="note_type"
+                                                        value="others"
+                                                        checked={addForm.note_type === 'others'}
+                                                        onChange={() => setAddForm((current) => ({ ...current, note_type: current.note_type === 'others' ? '' : 'others' }))}
+                                                    />
+                                                    <span>Others:</span>
+                                                </label>
+                                                <input
+                                                    type="text"
+                                                    className="input choice-item-input"
+                                                    maxLength={255}
+                                                    placeholder={placeholderSample.note}
+                                                    value={addForm.note}
+                                                    onChange={(event) => setAddForm((current) => ({ ...current, note: event.target.value }))}
+                                                    disabled={addForm.note_type !== 'others'}
+                                                />
+                                            </div>
                                         </div>
                                     </div>
                                 </div>
-                            </div>
 
-                            <div className="receive-modal-aside">
-                                <label className="field">
-                                    <span className="field-label">
-                                        Supplier
-                                        <InfoTip text="Supplier who delivered the stock." />
-                                        <span className="text-danger">*</span>
-                                    </span>
-                                    <select
-                                        key={suppliers.length > 0 ? `suppliers-${suppliers.length}` : 'suppliers-empty'}
-                                        className="input"
-                                        required
-                                        disabled={suppliers.length === 0}
-                                        value={String(addForm.supplier_id ?? '')}
-                                        onChange={(event) => setAddForm((current) => ({ ...current, supplier_id: event.target.value }))}
-                                    >
-                                        <option value="" disabled hidden>
-                                            {suppliers.length === 0 ? 'No suppliers yet' : 'Select supplier'}
-                                        </option>
-                                        {addForm.supplier_id
-                                            && !suppliers.some((s) => String(s.id) === String(addForm.supplier_id))
-                                            && (
-                                                <option value={String(addForm.supplier_id)}>
-                                                    {draftSupplierName || 'Selected supplier'}
-                                                </option>
-                                            )}
-                                        {suppliers.map((supplier) => (
-                                            <option key={supplier.id} value={String(supplier.id)}>
-                                                {supplier.name}
+                                <div className="receive-modal-aside">
+                                    <label className="field">
+                                        <span className="field-label">
+                                            Supplier
+                                            <InfoTip text="Supplier who delivered the stock." />
+                                            <span className="text-danger">*</span>
+                                        </span>
+                                        <select
+                                            key={suppliers.length > 0 ? `suppliers-${suppliers.length}` : 'suppliers-empty'}
+                                            className="input"
+                                            required
+                                            disabled={suppliers.length === 0}
+                                            value={String(addForm.supplier_id ?? '')}
+                                            onChange={(event) => {
+                                                supplierTouchedRef.current = event.target.value !== '';
+                                                setAddForm((current) => ({ ...current, supplier_id: event.target.value }));
+                                            }}
+                                        >
+                                            <option value="" disabled hidden>
+                                                {suppliers.length === 0 ? 'No suppliers yet' : 'Select supplier'}
                                             </option>
-                                        ))}
-                                    </select>
-                                    {!loading && addAttempted && suppliers.length === 0 && (
-                                        <span className="field-note field-empty-cta" role="alert">
-                                            No suppliers yet, go{' '}
-                                            <button
-                                                type="button"
-                                                className="link field-inline-link"
-                                                onClick={() => navigateFromReceiveModal('/suppliers')}
-                                            >
-                                                add
-                                            </button>
-                                            .
-                                        </span>
-                                    )}
-                                    {!loading && addAttempted && suppliers.length > 0 && !addForm.supplier_id && (
-                                        <span className="field-note field-empty-cta" role="alert">
-                                            Please select a supplier.
-                                        </span>
-                                    )}
-                                </label>
-                                {(() => {
-                                    const hasCategories = categoriesList.length > 0;
-                                    const localCat = hasCategories ? matchCategorySuggestion(addForm.name, dropdownCategories) : '';
-                                    const aiCat = hasCategories ? resolveListedCategory(suggestions.category) : '';
-                                    const matchedCat = localCat || aiCat;
-                                    const allCats = hasCategories ? dropdownCategories : [];
-                                    const categoryOptionsToShow = matchedCat && !showAllCategories
-                                        ? [...new Set([matchedCat, addForm.category].filter((c) => c && dropdownCategories.includes(c)))]
-                                        : allCats;
-
-                                    return (
-                                        <label className="field">
-                                            <span className="field-label">
-                                                Category
-                                                <InfoTip text="Groups products for easier filtering." />
-                                                <span className="text-danger">*</span>
-                                            </span>
-                                            <select
-                                                key={categoryOptionsToShow.length > 0 ? `categories-${categoryOptionsToShow.length}` : 'categories-empty'}
-                                                className="input"
-                                                required
-                                                disabled={!hasCategories}
-                                                value={String(addForm.category ?? '')}
-                                                onChange={(event) => {
-                                                    const val = event.target.value;
-                                                    if (val === '__all__') {
-                                                        setShowAllCategories(true);
-                                                        return;
-                                                    }
-                                                    categoryTouchedRef.current = val !== '';
-                                                    setAddForm((current) => ({ ...current, category: val }));
-                                                }}
-                                            >
-                                                <option value="" disabled hidden>
-                                                    {!hasCategories ? 'No categories yet' : 'Select category'}
+                                            {addForm.supplier_id
+                                                && !suppliers.some((s) => String(s.id) === String(addForm.supplier_id))
+                                                && (
+                                                    <option value={String(addForm.supplier_id)}>
+                                                        {draftSupplierName || 'Selected supplier'}
+                                                    </option>
+                                                )}
+                                            {suppliers.map((supplier) => (
+                                                <option key={supplier.id} value={String(supplier.id)}>
+                                                    {supplier.name}
                                                 </option>
-                                                {addForm.category && !categoryOptionsToShow.includes(addForm.category) && (
-                                                    <option value={addForm.category}>
-                                                        {addForm.category}
-                                                    </option>
-                                                )}
-                                                {categoryOptionsToShow.map((cat) => (
-                                                    <option key={cat} value={cat}>
-                                                        {cat}
-                                                    </option>
-                                                ))}
-                                                {matchedCat && !showAllCategories && (
-                                                    <option value="__all__">Show all categories…</option>
-                                                )}
-                                            </select>
-                                            {!loading && addAttempted && !hasCategories && (
-                                                <span className="field-note field-empty-cta" role="alert">
-                                                    No categories yet, go{' '}
-                                                    <button
-                                                        type="button"
-                                                        className="link field-inline-link"
-                                                        onClick={() => navigateFromReceiveModal('/categories')}
-                                                    >
-                                                        add
-                                                    </button>
-                                                    .
-                                                </span>
-                                            )}
-                                            {!loading && addAttempted && hasCategories && !addForm.category && (
-                                                <span className="field-note field-empty-cta" role="alert">
-                                                    Please select a category.
-                                                </span>
-                                            )}
-                                        </label>
-                                    );
-                                })()}
-                            </div>
-                        </div>
+                                            ))}
+                                        </select>
+                                        {!loading && addAttempted && suppliers.length === 0 && (
+                                            <span className="field-note field-empty-cta" role="alert">
+                                                No suppliers yet, go{' '}
+                                                <button
+                                                    type="button"
+                                                    className="link field-inline-link"
+                                                    onClick={() => navigateFromReceiveModal('/suppliers')}
+                                                >
+                                                    add
+                                                </button>
+                                                .
+                                            </span>
+                                        )}
+                                        {!loading && addAttempted && suppliers.length > 0 && !addForm.supplier_id && (
+                                            <span className="field-note field-empty-cta" role="alert">
+                                                Please select a supplier.
+                                            </span>
+                                        )}
+                                    </label>
+                                    {(() => {
+                                        const hasCategories = categoriesList.length > 0;
+                                        const allCats = hasCategories ? dropdownCategories : [];
 
-                        <div className="modal-actions modal-actions-center">
-                            <button type="button" className="btn btn-ghost" onClick={resetAdd}>Cancel</button>
-                            <button
-                                type="submit"
-                                className="btn btn-primary"
-                                disabled={addSubmitting}
-                                onClick={() => setAddAttempted(true)}
-                            >
-                                {addSubmitting ? 'Receiving…' : 'Receive'}
-                            </button>
-                        </div>
-                    </form>
-                </Modal>
-            )}
+                                        return (
+                                            <label className="field">
+                                                <span className="field-label">
+                                                    Category
+                                                    <InfoTip text="Auto-suggested by AI from the product name; editable anytime." />
+                                                    <span className="text-danger">*</span>
+                                                </span>
+                                                <select
+                                                    key={allCats.length > 0 ? `categories-${allCats.length}` : 'categories-empty'}
+                                                    className="input"
+                                                    required
+                                                    disabled={!hasCategories}
+                                                    value={String(addForm.category ?? '')}
+                                                    onChange={(event) => {
+                                                        const val = event.target.value;
+                                                        categoryTouchedRef.current = val !== '';
+                                                        setAddForm((current) => ({ ...current, category: val }));
+                                                    }}
+                                                >
+                                                    <option value="" disabled hidden>
+                                                        {!hasCategories ? 'No categories yet' : 'Select category'}
+                                                    </option>
+                                                    {addForm.category && !allCats.includes(addForm.category) && (
+                                                        <option value={addForm.category}>
+                                                            {addForm.category}
+                                                        </option>
+                                                    )}
+                                                    {allCats.map((cat) => (
+                                                        <option key={cat} value={cat}>
+                                                            {cat}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                                {!loading && addAttempted && !hasCategories && (
+                                                    <span className="field-note field-empty-cta" role="alert">
+                                                        No categories yet, go{' '}
+                                                        <button
+                                                            type="button"
+                                                            className="link field-inline-link"
+                                                            onClick={() => navigateFromReceiveModal('/categories')}
+                                                        >
+                                                            add
+                                                        </button>
+                                                        .
+                                                    </span>
+                                                )}
+                                                {!loading && addAttempted && hasCategories && !addForm.category && (
+                                                    <span className="field-note field-empty-cta" role="alert">
+                                                        Please select a category.
+                                                    </span>
+                                                )}
+                                            </label>
+                                        );
+                                    })()}
+                                </div>
+                            </div>
+
+                            <div className="modal-actions modal-actions-center">
+                                <button type="button" className="btn btn-ghost" onClick={resetAdd}>Cancel</button>
+                                <button
+                                    type="submit"
+                                    className="btn btn-primary"
+                                    disabled={addSubmitting}
+                                    onClick={() => setAddAttempted(true)}
+                                >
+                                    {addSubmitting ? 'Receiving…' : 'Receive'}
+                                </button>
+                            </div>
+                        </form>
+                    </Modal>
+                );
+            })()}
 
             {activityDetail && (
                 <Modal

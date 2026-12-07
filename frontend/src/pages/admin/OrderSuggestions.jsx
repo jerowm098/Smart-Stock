@@ -127,7 +127,10 @@ function activityChanges(item) {
     return lines;
 }
 
+import { useConfirm } from '../../components/ConfirmProvider.jsx';
+
 export default function OrderSuggestions() {
+    const { askConfirm } = useConfirm();
     const [status, setStatus] = useState('active');
     const [search, setSearch] = useState('');
     const [urgencyFilter, setUrgencyFilter] = useState('');
@@ -801,7 +804,7 @@ export default function OrderSuggestions() {
                                 <button
                                     type="button"
                                     className="btn btn-primary"
-                                    onClick={runForecast}
+                                    onClick={() => askConfirm({ tone: 'info', title: 'Run the forecast now?', description: 'Order suggestions will be recalculated from recent sales.', confirmLabel: 'Run forecast' }, runForecast)}
                                     disabled={forecasting}
                                 >
                                     {forecasting ? 'Computing…' : 'Run forecast'}

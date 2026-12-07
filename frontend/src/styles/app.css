@@ -2813,6 +2813,102 @@ html.landing-page body {
 .receive-modal-main .field-row.field-row-reverse {
     grid-template-columns: minmax(0, 1fr) 260px;
 }
+.receive-modal-main .field-row.field-row-full {
+    grid-template-columns: minmax(0, 1fr);
+}
+.receive-modal-main .field-row.field-row-equal {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Autocomplete combobox for Receive New Stock product suggestions */
+.product-autocomplete-wrap {
+    position: relative;
+    width: 100%;
+}
+
+.product-autocomplete-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    z-index: 45;
+    max-height: 236px;
+    overflow-y: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.product-autocomplete-group {
+    padding: 7px 12px 4px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+    background: var(--bg-soft);
+    border-bottom: 1px solid var(--border-soft);
+}
+
+.product-autocomplete-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border: none;
+    border-bottom: 1px solid var(--border-soft);
+    background-color: var(--surface);
+    color: var(--text);
+    text-align: left;
+    font: inherit;
+    font-size: 13.5px;
+    cursor: pointer;
+}
+
+.product-autocomplete-item:last-child {
+    border-bottom: none;
+}
+
+.product-autocomplete-item:hover,
+.product-autocomplete-item.is-highlighted {
+    background-color: var(--surface);
+    background-image: linear-gradient(var(--row-hover), var(--row-hover));
+}
+
+.product-autocomplete-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.product-autocomplete-name {
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.product-autocomplete-meta {
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.product-autocomplete-badge {
+    flex-shrink: 0;
+}
+
+.product-error-hint {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--danger);
+}
 
 .receive-modal-main .choice-item-other {
     max-width: 75%;
@@ -3500,14 +3596,6 @@ html.landing-page body {
 /* Two-select variant (Stock In recent deliveries): search + 2 selects + clear */
 .filter-grid-2 {
     grid-template-columns: 1.4fr 1fr 1fr auto;
-}
-
-.filter-grid-users {
-    grid-template-columns: minmax(0, 1.4fr) minmax(160px, 1fr) minmax(160px, 1fr) auto;
-}
-
-.user-accounts-table {
-    margin-top: 16px;
 }
 
 /* Header above a filter row (title + helper text) */
@@ -4600,9 +4688,6 @@ button.pos-card:disabled { cursor: not-allowed; }
     .stat-grid { grid-template-columns: repeat(2, 1fr); }
     .split-2 { grid-template-columns: 1fr; }
     .filter-grid { grid-template-columns: 1fr 1fr; }
-    .filter-grid-users { grid-template-columns: 1fr 1fr; }
-    .filter-grid-users .user-search-field { grid-column: 1 / -1; }
-    .filter-grid-users .user-clear-field { grid-column: 1 / -1; }
     .pos-workspace { grid-template-columns: 1fr; }
 }
 
@@ -4804,3 +4889,7 @@ button.pos-card:disabled { cursor: not-allowed; }
     background-color: var(--surface);
     background-image: linear-gradient(var(--row-hover), var(--row-hover));
 }
+
+/* Confirmation dialogs always sit above any form modal (or portaled dialog) that opened them. */
+.modal-overlay:has(> .modal-confirm) { z-index: 120; }
+

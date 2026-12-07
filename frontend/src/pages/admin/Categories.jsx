@@ -274,7 +274,10 @@ function activityChanges(item) {
     return [];
 }
 
+import { useConfirm } from '../../components/ConfirmProvider.jsx';
+
 export default function Categories() {
+    const { confirmBefore } = useConfirm();
     const [categories, setCategories] = useState([]);
     const [loading, setLoading] = useState(true);
     usePageLoadbar(loading);
@@ -1110,7 +1113,7 @@ export default function Categories() {
                     loading={saving}
                     onClose={closeAddModal}
                 >
-                    <form className="form" onSubmit={handleCreate} noValidate>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Add this category?', description: 'The category will be added to the catalogue.', confirmLabel: 'Add category' }, handleCreate)} noValidate>
                         <div className="field">
                             <span className="field-label">
                                 Category name
@@ -1392,7 +1395,7 @@ export default function Categories() {
                     loading={editing}
                     onClose={() => { if (!editing) setEditCategory(null); }}
                 >
-                    <form className="form" onSubmit={handleEdit}>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'warning', title: 'Save category changes?', description: 'The category details will be updated.', confirmLabel: 'Save changes' }, handleEdit)}>
                         <label className="field">
                             <span className="field-label">Category name <span className="text-danger">*</span></span>
                             <input
