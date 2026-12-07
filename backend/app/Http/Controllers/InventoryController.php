@@ -721,13 +721,15 @@ public function getProducts(Request $request): JsonResponse
             ]);
         }
 
-        $product->update(['is_active' => false]);
+        $snapshot = $product->toArray();
 
         ActivityLogger::safe(fn () => ActivityLogger::productDeactivated($user, $product));
 
+        $product->delete();
+
         return response()->json([
-            'message' => 'Product deactivated successfully',
-            'product' => $product->fresh(),
+            'message' => 'Product permanently deleted.',
+            'product' => $snapshot,
         ]);
     }
 

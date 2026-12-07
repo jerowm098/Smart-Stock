@@ -37,10 +37,15 @@ class SecurityHeaders
         $headers->set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
         $headers->set('Cross-Origin-Opener-Policy', 'same-origin');
         $headers->set('Cross-Origin-Resource-Policy', 'same-origin');
-        $headers->set(
-            'Content-Security-Policy',
-            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-        );
+
+        // Scramble interactive API docs (/docs/api) renders HTML + Stoplight Elements assets.
+        // Keep the strictest default-src 'none' CSP on every actual /api/* JSON endpoint.
+        if (! $request->is('docs/api') && ! $request->is('docs/api/*')) {
+            $headers->set(
+                'Content-Security-Policy',
+                "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            );
+        }
 
         // Lahat ng API data (presyo, users, sales, backups) ay sensitive —
         // huwag i-store sa browser o shared proxy cache.

@@ -53,6 +53,6 @@ class SS_146_EditAndDeleteSuppliersTest extends TestCase
         $this->actingAs($admin)->deleteJson("/api/suppliers/{$supplier->id}")
             ->assertOk();
 
-        $this->assertFalse((bool) $supplier->fresh()->is_active);
+        $this->assertNull($supplier->fresh());
     }
 }

@@ -39,6 +39,23 @@ export default defineConfig(({ mode }) => {
         '/api': {
             target,
             changeOrigin: true,
+            ...(localHttps
+                ? {
+                    configure: (proxyServer) => {
+                        proxyServer.on('proxyRes', (proxyRes) => {
+                            // Mirror production HTTPS behavior (Render/nginx):
+                            // enforce HSTS and Secure flag on proxied cookies.
+                            proxyRes.headers['strict-transport-security'] = 'max-age=31536000; includeSubDomains';
+                            const setCookie = proxyRes.headers['set-cookie'];
+                            if (Array.isArray(setCookie)) {
+                                proxyRes.headers['set-cookie'] = setCookie.map((cookie) =>
+                                    /;\s*secure\b/i.test(cookie) ? cookie : `${cookie}; Secure`
+                                );
+                            }
+                        });
+                    },
+                }
+                : {}),
         },
     };
 
@@ -56,6 +73,7 @@ export default defineConfig(({ mode }) => {
         'Referrer-Policy': 'strict-origin-when-cross-origin',
         'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
         'Cross-Origin-Opener-Policy': 'same-origin',
+        ...(localHttps ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
         'Content-Security-Policy': [
             "default-src 'self'",
             "script-src 'self' 'sha256-jnrOWuPdLXMKz6tX7qt0wKoV2a3HSdBhleAJ5ecFQj0=' 'sha256-/AwsBS863PdoqDxZYF2wqFjxr6hb0YxNvdJwW/RdwnU='",
