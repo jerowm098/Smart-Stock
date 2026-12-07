@@ -27,8 +27,16 @@ export function ConfirmProvider({ children }) {
         setPending({ config: config ?? {}, handler });
     }, []);
 
-    const confirmBefore = useCallback((config, handler) => (event) => {
+    const confirmBefore = useCallback((config, handler, validate) => (event) => {
         event?.preventDefault?.();
+        const form = event?.currentTarget;
+        if (form instanceof HTMLFormElement && !form.noValidate && !form.checkValidity()) {
+            form.reportValidity();
+            return;
+        }
+        if (typeof validate === 'function' && validate(event) === false) {
+            return;
+        }
         const resolved = typeof config === 'function' ? config() : config;
         setPending({ config: resolved ?? {}, handler });
     }, []);

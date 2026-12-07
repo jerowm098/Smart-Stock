@@ -193,18 +193,20 @@ export default function PosTerminal({ channel = 'cashier' }) {
         const needle = search.trim().toLowerCase();
 
         const rows = items.filter((item) => {
+            if (item.is_defect || item.is_active === false || item.is_active === 0) {
+                return false;
+            }
+
             if (category && item.category !== category) {
                 return false;
             }
 
             if (status) {
                 // Same stock-state rule as the Products table and the card badges.
-                const isDefect = Boolean(item.is_defect);
-                const deactivated = !isDefect && (item.is_active === false || item.is_active === 0);
                 const stock = Number(item.current_stock);
-                const out = !isDefect && !deactivated && stock <= 0;
-                const low = !isDefect && !deactivated && !out && stock <= Number(item.reorder_threshold);
-                const state = isDefect ? 'defect' : deactivated ? 'deactivated' : out ? 'out' : low ? 'low' : 'in';
+                const out = stock <= 0;
+                const low = !out && stock <= Number(item.reorder_threshold);
+                const state = out ? 'out' : low ? 'low' : 'in';
 
                 if (state !== status) {
                     return false;
@@ -811,8 +813,6 @@ export default function PosTerminal({ channel = 'cashier' }) {
                                         <option value="in">In stock</option>
                                         <option value="low">Low stock</option>
                                         <option value="out">Out of stock</option>
-                                        <option value="deactivated">Deactivated</option>
-                                        <option value="defect">Defect items</option>
                                     </select>
                                 </label>
                                 <label className="field">

@@ -2877,6 +2877,25 @@ export default function Products() {
                                     disabled={priceSaving}
                                 />
                             </div>
+                            {priceHintLoading ? (
+                                <span className="field-note">Fetching AI price suggestion…</span>
+                            ) : priceHint ? (
+                                <span className="field-note">
+                                    AI suggested price: <strong>₱{priceHint}</strong>{' '}
+                                    {priceValue !== priceHint && (
+                                        <button
+                                            type="button"
+                                            className="link field-inline-link"
+                                            disabled={priceSaving}
+                                            onClick={() => setPriceValue(priceHint)}
+                                        >
+                                            Use
+                                        </button>
+                                    )}
+                                </span>
+                            ) : (
+                                <span className="field-note">No AI price suggestion available — enter selling price manually.</span>
+                            )}
                         </label>
 
                         <div className="modal-actions modal-actions-center">

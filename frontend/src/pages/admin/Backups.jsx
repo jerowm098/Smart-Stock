@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
 import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import Modal from '../../components/Modal.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
@@ -7,7 +8,7 @@ import SuccessDialog from '../../components/SuccessDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
 import DevOnly from '../../components/DevOnly.jsx';
-import { del, exportFile, get, post, validationMessages } from '../../lib/api.js';
+import { del, get, post, validationMessages } from '../../lib/api.js';
 import { formatDate } from '../../lib/format.js';
 
 const PER_PAGE = 6;
@@ -60,6 +61,38 @@ function stripJsonExt(name) {
     return String(name ?? '').replace(/\.json\b/gi, '');
 }
 
+function formatBackupDisplayName(name) {
+    const clean = stripJsonExt(name);
+    const match = clean.match(/^smart-stock-backup-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/);
+    if (!match) return `${clean}.xlsx`;
+    const [, y, m, d] = match;
+    return `smart-stock-backup-${y}-${m}-${d}.xlsx`;
+}
+
+function downloadDumpAsExcel(dump, baseName) {
+    const tables = dump?.tables ?? {};
+    const workbook = XLSX.utils.book_new();
+    const tableNames = Object.keys(tables);
+
+    if (tableNames.length === 0) {
+        const sheet = XLSX.utils.json_to_sheet([{ Notice: 'No records in this backup.' }]);
+        XLSX.utils.book_append_sheet(workbook, sheet, 'Backup');
+    } else {
+        tableNames.forEach((tableName) => {
+            const rows = Array.isArray(tables[tableName]) ? tables[tableName] : [];
+            const sheetRows = rows.length > 0 ? rows : [{ Info: `No records in ${tableName}` }];
+            const sheet = XLSX.utils.json_to_sheet(sheetRows);
+            XLSX.utils.book_append_sheet(workbook, sheet, tableName.slice(0, 31) || 'Sheet');
+        });
+    }
+
+    const match = stripJsonExt(baseName || '').match(/^smart-stock-backup-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/);
+    const fileName = match
+        ? `smart-stock-backup-${match[1]}-${match[2]}-${match[3]}-${match[4]}${match[5]}.xlsx`
+        : `${stripJsonExt(baseName || 'smart-stock-backup')}.xlsx`;
+    XLSX.writeFile(workbook, fileName);
+}
+
 // One-line row summary, e.g. "Created backup smart-stock-backup-...".
 function activitySummary(item) {
     const verb = ACTIVITY_VERB[item.action];
@@ -107,28 +140,18 @@ function activityChangesLabel(action) {
     return 'Changes made';
 }
 
-import { useConfirm } from '../../components/ConfirmProvider.jsx';
-
 export default function Backups() {
-    const { confirmBefore } = useConfirm();
     const [data, setData] = useState(null);
     const [loading, setLoading] = useState(true);
     usePageLoadbar(loading);
     const [error, setError] = useState(null);
     const [success, setSuccess] = useState(null);
-    const [running, setRunning] = useState(false);
     const [downloading, setDownloading] = useState(null);
     const [downloadConfirm, setDownloadConfirm] = useState(null);
     const [downloadError, setDownloadError] = useState(null);
     const [deleting, setDeleting] = useState(null);
     const [deleteConfirm, setDeleteConfirm] = useState(null);
     const [deleteError, setDeleteError] = useState(null);
-    const [keep, setKeep] = useState(7);
-    const [runModalOpen, setRunModalOpen] = useState(false);
-    const [backupRange, setBackupRange] = useState('');
-    const [backupFrom, setBackupFrom] = useState('');
-    const [backupTo, setBackupTo] = useState('');
-    const [runModalError, setRunModalError] = useState(null);
     const [sortBy, setSortBy] = useState(null);
     const [sortDir, setSortDir] = useState(null);
     const [page, setPage] = useState(1);
@@ -188,6 +211,12 @@ export default function Backups() {
     useEffect(() => {
         load();
     }, [load]);
+
+    useEffect(() => {
+        const onScheduleUpdated = () => refresh();
+        window.addEventListener('smartstock:backup-schedule-updated', onScheduleUpdated);
+        return () => window.removeEventListener('smartstock:backup-schedule-updated', onScheduleUpdated);
+    }, [refresh]);
 
     // Options dropdowns (kebabs) on the Backup Files and Recent Activity card
     // headers: close on outside click and Escape, same behaviour as the other
@@ -289,102 +318,6 @@ export default function Backups() {
         setActivityPage(1);
     }, [activity.length]);
 
-    function isoDateOffset(daysAgo = 0) {
-        const d = new Date();
-        d.setDate(d.getDate() - daysAgo);
-        const y = d.getFullYear();
-        const m = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        return `${y}-${m}-${day}`;
-    }
-
-    function handleRangeChange(nextRange) {
-        setBackupRange(nextRange);
-        setRunModalError(null);
-        if (nextRange === '1d') {
-            setBackupFrom(isoDateOffset(1));
-            setBackupTo(isoDateOffset(0));
-        } else if (nextRange === '1w') {
-            setBackupFrom(isoDateOffset(7));
-            setBackupTo(isoDateOffset(0));
-        } else if (nextRange === '1m') {
-            setBackupFrom(isoDateOffset(30));
-            setBackupTo(isoDateOffset(0));
-        } else if (nextRange === 'all') {
-            setBackupFrom('');
-            setBackupTo('');
-        } else if (nextRange === 'custom') {
-            if (!backupFrom) setBackupFrom(isoDateOffset(7));
-            if (!backupTo) setBackupTo(isoDateOffset(0));
-        }
-    }
-
-    function openRunModal() {
-        setBackupRange('');
-        setBackupFrom('');
-        setBackupTo('');
-        setRunModalError(null);
-        setRunModalOpen(true);
-    }
-
-    async function runBackup(event) {
-        event?.preventDefault();
-
-        if (!backupRange) {
-            setRunModalError('Please select a data range.');
-            return;
-        }
-
-        if (backupRange === 'custom') {
-            if (!backupFrom || !backupTo) {
-                setRunModalError('Please select both From and To dates.');
-                return;
-            }
-            if (backupFrom > backupTo) {
-                setRunModalError('The "From" date cannot be later than the "To" date.');
-                return;
-            }
-        }
-
-        setRunning(true);
-        setRunModalError(null);
-        setSuccess(null);
-        setError(null);
-
-        const rangeLabels = {
-            all: 'all database records',
-            '1d': 'the last 1 day',
-            '1w': 'the last 1 week',
-            '1m': 'the last 1 month',
-            custom: `${backupFrom} to ${backupTo}`,
-        };
-
-        try {
-            const payload = { keep, range: backupRange };
-            if (backupRange === 'custom') {
-                payload.from = backupFrom;
-                payload.to = backupTo;
-            }
-
-            const response = await post('/api/backups/run', payload);
-
-            if (response.success) {
-                setRunModalOpen(false);
-                setSuccess({
-                    title: 'Backup created successfully',
-                    description: `A new database dump (${rangeLabels[backupRange] ?? 'selected range'}) has been saved to the server.`,
-                });
-                await refresh();
-            } else {
-                setRunModalError(response.output || 'The backup did not complete.');
-            }
-        } catch (err) {
-            setRunModalError(validationMessages(err)[0] ?? err.payload?.output ?? err.message);
-        } finally {
-            setRunning(false);
-        }
-    }
-
     // Delete asks through the reusable ConfirmDialog (never the browser's
     // native confirm), mirroring the Clear-activity flow below.
     function openDeleteConfirm(file) {
@@ -444,10 +377,11 @@ export default function Backups() {
         setDownloadError(null);
 
         try {
-            await exportFile(`/api/backups/download/${file}`);
+            const dump = await get(`/api/backups/download/${file}`);
+            downloadDumpAsExcel(dump, file);
 
             setDownloadConfirm(null);
-            setToast({ tone: 'success', text: 'Backup downloaded successfully.' });
+            setToast({ tone: 'success', text: 'Backup downloaded as Excel (.xlsx).' });
 
             const feed = await get('/api/activity/recent', {
                 limit: 12,
@@ -522,14 +456,13 @@ export default function Backups() {
                    progress UI) while these sections paint skeletons mirroring
                    the real page — no spinners anywhere. */
                 <div className="page-loading-phase" aria-busy="true" aria-live="polite">
-                    {/* Run Backup Now panel */}
+                    {/* Automatic Backup panel */}
                     <section className="card panel panel-add">
                         <div className="panel-head">
                             <div>
                                 <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
                                 <span className="skeleton skeleton-line skeleton-sm" />
                             </div>
-                            <span className="skeleton" style={{ width: 118, height: 38, borderRadius: 8 }} />
                         </div>
                     </section>
 
@@ -603,12 +536,9 @@ export default function Backups() {
             <section className="card panel panel-add">
                 <header className="panel-head">
                     <div>
-                        <h3>Run Backup Now</h3>
-                        <p className="muted">Create an immediate on-demand backup of the entire database.</p>
+                        <h3>Automatic Backup</h3>
+                        <p className="muted">{data?.schedule ?? 'Automatic backup daily at 5:00 AM (Manila) · Excel (.xlsx)'}</p>
                     </div>
-                    <button type="button" className="btn btn-primary" onClick={openRunModal} disabled={running}>
-                        {running ? 'Running…' : 'Run backup now'}
-                    </button>
                 </header>
             </section>
 
@@ -737,10 +667,10 @@ export default function Backups() {
                                 <tbody>
                                     {pagedBackups.map((backup) => (
                                         <tr key={backup.name}>
-                                            <td className="mono">{backup.name.replace(/\.json$/i, '')}</td>
-                                            <td>{backup.type}</td>
+                                            <td className="mono">{formatBackupDisplayName(backup.name)}</td>
+                                            <td>Excel (.xlsx)</td>
                                             <td className="text-right">{backup.size_human}</td>
-                                            <td className="muted">{formatDate(backup.modified)}</td>
+                                            <td className="muted">{backup.modified || formatDate(backup.modified)}</td>
                                             <td className="text-right actions-cell">
                                                 <button
                                                     type="button"
@@ -1049,104 +979,12 @@ export default function Backups() {
                 />
             )}
 
-            {runModalOpen && (
-                <Modal
-                    title="Run Backup Now"
-                    className="modal-user-form"
-                    noClose
-                    loading={running}
-                    onClose={() => {
-                        if (!running) {
-                            setRunModalOpen(false);
-                            setRunModalError(null);
-                        }
-                    }}
-                >
-                    <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Create a backup?', description: 'This creates a new database backup file now.', confirmLabel: 'Create backup' }, runBackup)} noValidate>
-                        {runModalError && (
-                            <Alert tone="error" onClose={() => setRunModalError(null)}>
-                                {runModalError}
-                            </Alert>
-                        )}
-
-                        <div className="field">
-                            <label htmlFor="backup-range">Data range</label>
-                            <select
-                                id="backup-range"
-                                value={backupRange}
-                                onChange={(e) => handleRangeChange(e.target.value)}
-                                disabled={running}
-                            >
-                                <option value="" disabled hidden>Select data range</option>
-                                <option value="1d">Per 1 day (Last 24 hours)</option>
-                                <option value="1w">Per 1 week (Last 7 days)</option>
-                                <option value="1m">Per 1 month (Last 30 days)</option>
-                                <option value="all">All data (Full backup)</option>
-                                <option value="custom">Custom date range</option>
-                            </select>
-                        </div>
-
-                        {backupRange === 'custom' && (
-                            <>
-                                <div className="field">
-                                    <label htmlFor="backup-from">From date</label>
-                                    <input
-                                        id="backup-from"
-                                        type="date"
-                                        value={backupFrom}
-                                        max={backupTo || undefined}
-                                        disabled={running}
-                                        onChange={(e) => {
-                                            setBackupRange('custom');
-                                            setBackupFrom(e.target.value);
-                                            setRunModalError(null);
-                                        }}
-                                    />
-                                </div>
-                                <div className="field">
-                                    <label htmlFor="backup-to">To date</label>
-                                    <input
-                                        id="backup-to"
-                                        type="date"
-                                        value={backupTo}
-                                        min={backupFrom || undefined}
-                                        disabled={running}
-                                        onChange={(e) => {
-                                            setBackupRange('custom');
-                                            setBackupTo(e.target.value);
-                                            setRunModalError(null);
-                                        }}
-                                    />
-                                </div>
-                            </>
-                        )}
-
-                        <div className="modal-actions modal-actions-center">
-                            <button
-                                type="button"
-                                className="btn btn-ghost"
-                                disabled={running}
-                                onClick={() => {
-                                    setRunModalOpen(false);
-                                    setRunModalError(null);
-                                }}
-                            >
-                                Cancel
-                            </button>
-                            <button type="submit" className="btn btn-primary" disabled={running}>
-                                {running ? 'Running…' : 'Run backup'}
-                            </button>
-                        </div>
-                    </form>
-                </Modal>
-            )}
-
             {downloadConfirm && (
                 <ConfirmDialog
                     tone="info"
-                    title="Download this backup?"
-                    description={`This saves "${downloadConfirm}" to your device. The backup stays on the server.`}
-                    confirmLabel="Download"
+                    title="Download backup as Excel?"
+                    description={`This saves "${stripJsonExt(downloadConfirm)}.xlsx" to your device. The backup stays on the server.`}
+                    confirmLabel="Download Excel"
                     loadingLabel="Downloading…"
                     loading={downloading != null}
                     error={downloadError}

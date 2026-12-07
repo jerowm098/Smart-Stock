@@ -14,12 +14,24 @@ import { formatDate } from '../../lib/format.js';
 import { notifyConnectedNav } from '../../lib/navBadges.js';
 
 const SUPPLIER_PLACEHOLDER_POOL = [
-    { name: 'e.g. Metro Steel & Hardware Supply', email: 'e.g. sales@metrosteel.ph', contact_person: 'e.g. Juan Dela Cruz', phone: 'e.g. 09171231234' },
-    { name: 'e.g. Pacific Paint & Coatings Co.', email: 'e.g. orders@pacificpaint.ph', contact_person: 'e.g. Maria Santos', phone: 'e.g. 09184458821' },
-    { name: 'e.g. Luzon Electrical Distributors', email: 'e.g. inquiry@luzonelectric.ph', contact_person: 'e.g. Carlo Mendoza', phone: 'e.g. 09197723104' },
-    { name: 'e.g. Prime Plumbing & Pipe Corp.', email: 'e.g. supply@primepipe.ph', contact_person: 'e.g. Ana Reyes', phone: 'e.g. 09276095518' },
-    { name: 'e.g. Apex Power Tools Trading', email: 'e.g. trade@apextools.ph', contact_person: 'e.g. Mark Villanueva', phone: 'e.g. 09158832490' },
+    { name: 'e.g. Metro Steel & Hardware Supply', email: 'e.g. sales@metrosteel.ph', contact_person: 'e.g. Juan Dela Cruz', phone: 'e.g. 0917 123 1234' },
+    { name: 'e.g. Pacific Paint & Coatings Co.', email: 'e.g. orders@pacificpaint.ph', contact_person: 'e.g. Maria Santos', phone: 'e.g. 0918 445 8821' },
+    { name: 'e.g. Luzon Electrical Distributors', email: 'e.g. inquiry@luzonelectric.ph', contact_person: 'e.g. Carlo Mendoza', phone: 'e.g. 0919 772 3104' },
+    { name: 'e.g. Prime Plumbing & Pipe Corp.', email: 'e.g. supply@primepipe.ph', contact_person: 'e.g. Ana Reyes', phone: 'e.g. 0927 609 5518' },
+    { name: 'e.g. Apex Power Tools Trading', email: 'e.g. trade@apextools.ph', contact_person: 'e.g. Mark Villanueva', phone: 'e.g. 0915 883 2490' },
 ];
+
+const sanitizeContactPerson = (value) => String(value ?? '').replace(/[^A-Za-zÑñ ]/g, '').slice(0, 30);
+
+const formatPhoneNumber = (value) => {
+    const digits = String(value ?? '').replace(/\D/g, '').slice(0, 11);
+    if (digits.length <= 4) return digits;
+    if (digits.length <= 7) return `${digits.slice(0, 4)} ${digits.slice(4)}`;
+    return `${digits.slice(0, 4)} ${digits.slice(4, 7)} ${digits.slice(7)}`;
+};
+
+const VALID_EMAIL_REGEX = /^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$/;
+const isValidEmail = (value) => VALID_EMAIL_REGEX.test(value) && !value.includes('..');
 
 function normalizeSupPlaceholder(value) {
     return String(value ?? '')
@@ -53,25 +65,11 @@ function pickRandomSupplierPlaceholder(excludeName = '', existingNames = []) {
 }
 
 const EMPTY = {
-    supplier_choice: '',
-    supplier_other: '',
+    name: '',
     email: '',
     contact_person: '',
     phone: '',
 };
-
-const SUPPLIER_PRESETS = [
-    { name: 'Metro Hardware Trading', email: 'sales@metrohardware.ph', contact_person: 'Ramon Reyes', phone: '09175550101' },
-    { name: 'BuildRight Supply Corp.', email: 'orders@buildright.ph', contact_person: 'Elena Cruz', phone: '09185550102' },
-    { name: 'PrimeCoat & Electrical Co.', email: 'dispatch@primecoat.ph', contact_person: 'Marco Santos', phone: '09195550103' },
-    { name: 'FlowLine Plumbing Depot', email: 'supply@flowline.ph', contact_person: 'Liza Mendoza', phone: '09205550104' },
-    { name: 'VoltEdge Electrical Supplies', email: 'sales@voltedge.ph', contact_person: 'Carlos Villanueva', phone: '09215550105' },
-    { name: 'SteelGrip Fasteners Inc.', email: 'orders@steelgrip.ph', contact_person: 'Grace Bautista', phone: '09225550106' },
-    { name: 'Apex Power Tools Distribution', email: 'support@apexpowertools.ph', contact_person: 'Dennis Aquino', phone: '09235550107' },
-    { name: 'Pacific Paint & Coatings Co.', email: 'orders@pacificpaint.ph', contact_person: 'Maria Santos', phone: '09184458821' },
-    { name: 'Luzon Electrical Distributors', email: 'inquiry@luzonelectric.ph', contact_person: 'Carlo Mendoza', phone: '09197723104' },
-    { name: 'SolidBuild Lumber & Steel', email: 'sales@solidbuild.ph', contact_person: 'Paolo Navarro', phone: '09178204412' },
-];
 const PER_PAGE = 6;
 
 // Column → row-field accessors for the client-side table sort.
@@ -82,6 +80,21 @@ const SORT_FIELDS = {
     email: (supplier) => supplier.email,
     added: (supplier) => supplier.created_at,
 };
+
+// Highlight the search term inside a string — returns an array of plain/marked spans.
+function highlight(text, needle) {
+    if (!needle || !text) return text;
+    const str = String(text);
+    const idx = str.toLowerCase().indexOf(needle.toLowerCase());
+    if (idx === -1) return str;
+    return (
+        <>
+            {str.slice(0, idx)}
+            <mark className="search-highlight">{str.slice(idx, idx + needle.length)}</mark>
+            {str.slice(idx + needle.length)}
+        </>
+    );
+}
 
 // Recent Activity: action → colour tone + short verb, mirroring Products.
 const ACTIVITY_TONE = {
@@ -208,6 +221,7 @@ export default function Suppliers() {
     const [clearError, setClearError] = useState(null);
     const ACTIVITY_PER_PAGE = 3;
 
+    const [search, setSearch] = useState('');
     const [sortBy, setSortBy] = useState(null);
     const [sortDir, setSortDir] = useState(null);
     const [page, setPage] = useState(1);
@@ -290,23 +304,34 @@ export default function Suppliers() {
         }
     }
 
-    // Reset to the first page whenever the sort changes (mirrors Stock Inventory).
+    const filteredSuppliers = useMemo(() => {
+        const needle = search.trim().toLowerCase();
+        if (!needle) return suppliers;
+        return suppliers.filter((supplier) => {
+            const hay = `${supplier.name ?? ''} ${supplier.contact_person ?? ''} ${supplier.phone ?? ''} ${supplier.email ?? ''}`.toLowerCase();
+            return hay.includes(needle);
+        });
+    }, [suppliers, search]);
+
+    const hasSearch = Boolean(search.trim());
+
+    // Reset to the first page whenever the search or sort changes (mirrors Stock Inventory).
     useEffect(() => {
         setPage(1);
-    }, [sortBy, sortDir]);
+    }, [search, sortBy, sortDir]);
 
     const sortedSuppliers = useMemo(() => {
         if (!sortBy) {
-            return suppliers;
+            return filteredSuppliers;
         }
 
         const key = SORT_FIELDS[sortBy];
         if (!key) {
-            return suppliers;
+            return filteredSuppliers;
         }
 
         const dir = sortDir === 'asc' ? 1 : -1;
-        return [...suppliers].sort((a, b) => {
+        return [...filteredSuppliers].sort((a, b) => {
             // Date comparison for the date added
             if (sortBy === 'added') {
                 return ((Date.parse(key(a) ?? '') || 0) - (Date.parse(key(b) ?? '') || 0)) * dir;
@@ -319,7 +344,7 @@ export default function Suppliers() {
             if (av > bv) return 1 * dir;
             return 0;
         });
-    }, [suppliers, sortBy, sortDir]);
+    }, [filteredSuppliers, sortBy, sortDir]);
 
     const lastPage = Math.max(1, Math.ceil(sortedSuppliers.length / PER_PAGE));
     const safePage = Math.min(page, lastPage);
@@ -378,23 +403,51 @@ export default function Suppliers() {
         setFieldErrors([]);
     }
 
-    async function handleSave(event) {
-        event.preventDefault();
-        if (saving) return;
-
-        const resolvedName = form.supplier_choice === 'other'
-            ? form.supplier_other.trim()
-            : form.supplier_choice.trim();
+    function validateAddSupplier() {
+        const resolvedName = form.name.trim();
 
         if (!resolvedName) {
-            setFormError(
-                form.supplier_choice === 'other'
-                    ? 'Please enter a supplier name.'
-                    : 'Please select a supplier name.',
-            );
+            setFormError('Please enter a supplier name.');
             setFieldErrors([]);
-            return;
+            return false;
         }
+
+        const trimmedEmail = form.email.trim();
+        const trimmedContact = form.contact_person.trim();
+        const trimmedPhone = form.phone.trim();
+
+        if (!trimmedEmail) {
+            setFormError('Please enter an email address.');
+            setFieldErrors([]);
+            return false;
+        }
+        if (!isValidEmail(trimmedEmail)) {
+            setFormError('Please enter a valid email address (e.g. name@company.com).');
+            setFieldErrors([]);
+            return false;
+        }
+        if (!trimmedContact) {
+            setFormError('Please enter a contact person.');
+            setFieldErrors([]);
+            return false;
+        }
+        if (!trimmedPhone) {
+            setFormError('Please enter a phone number.');
+            setFieldErrors([]);
+            return false;
+        }
+
+        return true;
+    }
+
+    async function handleSave(event) {
+        event.preventDefault();
+        if (saving || !validateAddSupplier()) return;
+
+        const resolvedName = form.name.trim();
+        const trimmedEmail = form.email.trim();
+        const trimmedContact = form.contact_person.trim();
+        const trimmedPhone = form.phone.trim();
 
         setSaving(true);
         setFormError(null);
@@ -403,9 +456,9 @@ export default function Suppliers() {
         try {
             const response = await post('/api/suppliers', {
                 name: resolvedName,
-                contact_person: form.contact_person.trim() || null,
-                phone: form.phone.trim() || null,
-                email: form.email.trim() || null,
+                contact_person: trimmedContact,
+                phone: trimmedPhone,
+                email: trimmedEmail,
             });
 
             setToast(response.message ?? 'Supplier added successfully.');
@@ -426,25 +479,63 @@ export default function Suppliers() {
         setEditSupplier(supplier);
         setEditForm({
             name: supplier.name ?? '',
-            contact_person: supplier.contact_person ?? '',
-            phone: supplier.phone ?? '',
+            contact_person: sanitizeContactPerson(supplier.contact_person ?? ''),
+            phone: formatPhoneNumber(supplier.phone ?? ''),
             email: supplier.email ?? '',
         });
         setEditError(null);
     }
 
+    function validateEditSupplier() {
+        if (!editForm) return false;
+        const trimmedName = editForm.name.trim();
+        const trimmedContact = editForm.contact_person.trim();
+        const trimmedPhone = editForm.phone.trim();
+        const trimmedEmail = editForm.email.trim();
+
+        if (!trimmedName) {
+            setEditError('Please enter a supplier name.');
+            return false;
+        }
+        if (!trimmedContact) {
+            setEditError('Please enter a contact person.');
+            return false;
+        }
+        if (!trimmedEmail) {
+            setEditError('Please enter an email address.');
+            return false;
+        }
+        if (!isValidEmail(trimmedEmail)) {
+            setEditError('Please enter a valid email address (e.g. name@company.com).');
+            return false;
+        }
+        if (!trimmedPhone) {
+            setEditError('Please enter a phone number.');
+            return false;
+        }
+
+        return true;
+    }
+
     async function handleEdit(event) {
         event.preventDefault();
-        if (editing || !editSupplier) return;
+        if (editing || !editSupplier || !validateEditSupplier()) return;
+
+        const trimmedName = editForm.name.trim();
+        const trimmedContact = editForm.contact_person.trim();
+        const trimmedPhone = editForm.phone.trim();
+        const trimmedEmail = editForm.email.trim();
+
         setEditing(true);
         setEditError(null);
 
         try {
             const response = await put(`/api/suppliers/${editSupplier.id}`, {
                 ...editForm,
-                contact_person: editForm.contact_person || null,
-                phone: editForm.phone || null,
-                email: editForm.email || null,
+                name: trimmedName,
+                contact_person: trimmedContact,
+                phone: trimmedPhone,
+                email: trimmedEmail,
             });
             setToast(response?.message ?? 'Supplier updated successfully.');
             setEditSupplier(null);
@@ -568,6 +659,24 @@ export default function Suppliers() {
                         </div>
                     </section>
 
+                    {/* Search skeleton */}
+                    <section className="card padded">
+                        <div className="filter-head">
+                            <div>
+                                <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
+                                <span className="skeleton skeleton-line skeleton-sm" />
+                            </div>
+                        </div>
+                        <div className="filter-shell">
+                            <div className="filter-grid filter-grid-single">
+                                <div className="field">
+                                    <span className="skeleton skeleton-sm" />
+                                    <span className="skeleton" style={{ height: 42 }} />
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
                     {/* Supplier List table + pagination */}
                     <section className="card padded">
                         <div className="filter-head">
@@ -658,6 +767,28 @@ export default function Suppliers() {
             <section className="card padded">
                 <div className="filter-head">
                     <div>
+                        <h3>Search Suppliers</h3>
+                        <p className="muted">Find suppliers by name, contact person, phone or email.</p>
+                    </div>
+                </div>
+                <div className="filter-shell">
+                    <div className="filter-grid filter-grid-single">
+                        <label className="field">
+                            <span>Search</span>
+                            <input
+                                type="search"
+                                placeholder="Search name, contact, phone or email…"
+                                value={search}
+                                onChange={(event) => setSearch(event.target.value)}
+                            />
+                        </label>
+                    </div>
+                </div>
+            </section>
+
+            <section className="card padded">
+                <div className="filter-head">
+                    <div>
                         <h3>Supplier List</h3>
                         <p className="muted">Every active supplier with its contact details and date added.</p>
                     </div>
@@ -707,7 +838,7 @@ export default function Suppliers() {
                                     onClick={() => {
                                         setSuppliersOptionsOpen(false);
 
-                                        if (sortedSuppliers.length === 0) {
+                                        if (suppliers.length === 0) {
                                             setEmptyNotice({
                                                 title: 'No suppliers to delete',
                                                 description: 'The supplier list is already empty. Add a supplier first.',
@@ -776,10 +907,10 @@ export default function Suppliers() {
                                 <tbody>
                                     {pagedSuppliers.map((supplier) => (
                                         <tr key={supplier.id}>
-                                            <td><strong>{supplier.name}</strong></td>
-                                            <td>{supplier.contact_person || '—'}</td>
-                                            <td className="mono">{supplier.phone || '—'}</td>
-                                            <td>{supplier.email || '—'}</td>
+                                            <td><strong>{highlight(supplier.name, search.trim())}</strong></td>
+                                            <td>{supplier.contact_person ? highlight(supplier.contact_person, search.trim()) : '—'}</td>
+                                            <td className="mono">{supplier.phone ? highlight(supplier.phone, search.trim()) : '—'}</td>
+                                            <td>{supplier.email ? highlight(supplier.email, search.trim()) : '—'}</td>
                                             <td className="muted">{formatDate(supplier.created_at)}</td>
                                             <td className="text-right actions-cell">
                                                 <Tooltip
@@ -823,8 +954,12 @@ export default function Suppliers() {
                                             <path d="M11 8v6M8 11h6" />
                                         </svg>
                                     </span>
-                                    <p className="table-empty-title">No suppliers yet</p>
-                                    <p className="table-empty-sub">Add a supplier to populate this list.</p>
+                                    <p className="table-empty-title">
+                                        {hasSearch ? 'No matching suppliers' : 'No suppliers yet'}
+                                    </p>
+                                    <p className="table-empty-sub">
+                                        {hasSearch ? 'Try adjusting your search.' : 'Add a supplier to populate this list.'}
+                                    </p>
                                 </div>
                             )}
                         </div>
@@ -1010,95 +1145,31 @@ export default function Suppliers() {
                     loading={saving}
                     onClose={closeAddModal}
                 >
-                    <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Add this supplier?', description: 'The supplier will be added to the directory.', confirmLabel: 'Add supplier' }, handleSave)} noValidate>
-                        <div className="field">
+                    <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Add this supplier?', description: 'The supplier will be added to the directory.', confirmLabel: 'Add supplier' }, handleSave, validateAddSupplier)} noValidate>
+                        <label className="field">
                             <span className="field-label">
                                 Supplier name
-                                <InfoTip text="Choose a hardware supplier from the list, or select 'Other…' to specify a custom supplier." />
+                                <InfoTip text="Enter the supplier's business or company name." />
                                 <span className="text-danger">*</span>
                             </span>
-                            {form.supplier_choice === 'other' ? (
-                                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                                    <input
-                                        type="text"
-                                        className="input"
-                                        style={{ paddingRight: 36 }}
-                                        maxLength={255}
-                                        placeholder={supPlaceholder.name || 'Specify supplier…'}
-                                        autoFocus
-                                        disabled={saving}
-                                        value={form.supplier_other}
-                                        onChange={(e) => {
-                                            setForm((c) => ({ ...c, supplier_other: e.target.value }));
-                                            setFormError(null);
-                                        }}
-                                    />
-                                    <button
-                                        type="button"
-                                        disabled={saving}
-                                        onClick={() => {
-                                            setForm(EMPTY);
-                                            setFormError(null);
-                                        }}
-                                        title="Back to supplier list"
-                                        aria-label="Back to supplier list"
-                                        style={{
-                                            position: 'absolute',
-                                            right: 4,
-                                            top: '50%',
-                                            transform: 'translateY(-50%)',
-                                            width: 28,
-                                            height: 28,
-                                            border: 'none',
-                                            background: 'transparent',
-                                            color: 'var(--muted)',
-                                            cursor: 'pointer',
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            justifyContent: 'center',
-                                            borderRadius: 6,
-                                        }}
-                                    >
-                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                                            <polyline points="6 9 12 15 18 9" />
-                                        </svg>
-                                    </button>
-                                </div>
-                            ) : (
-                                <select
-                                    className="input"
-                                    disabled={saving}
-                                    value={form.supplier_choice}
-                                    onChange={(e) => {
-                                        const val = e.target.value;
-                                        const preset = SUPPLIER_PRESETS.find((item) => item.name === val);
-                                        setForm({
-                                            supplier_choice: val,
-                                            supplier_other: '',
-                                            email: preset?.email ?? '',
-                                            contact_person: preset?.contact_person ?? '',
-                                            phone: preset?.phone ?? '',
-                                        });
-                                        setFormError(null);
-                                    }}
-                                >
-                                    <option value="" disabled hidden>Select supplier</option>
-                                    {SUPPLIER_PRESETS.map((preset) => (
-                                        <option key={preset.name} value={preset.name}>
-                                            {preset.name}
-                                        </option>
-                                    ))}
-                                    <option value="other">Other…</option>
-                                </select>
-                            )}
-                        </div>
+                            <input
+                                type="text"
+                                required
+                                className="input"
+                                maxLength={255}
+                                placeholder={supPlaceholder.name}
+                                autoFocus
+                                disabled={saving}
+                                value={form.name}
+                                onChange={setField('name')}
+                            />
+                        </label>
 
-                        {form.supplier_choice !== '' && (
-                            <div className="field">
-                                <span className="field-label">
-                                    Contact details
-                                    <InfoTip text="Auto-filled for directory suppliers and editable anytime. Enter custom details when adding a new supplier." />
-                                </span>
+                        <div className="field">
+                            <span className="field-label">
+                                Contact details
+                                <InfoTip text="Enter the supplier's email, contact person, and phone number." />
+                            </span>
 
                                 <div className="table-shell sample-preview-shell">
                                     <div className="table-wrap">
@@ -1107,9 +1178,10 @@ export default function Suppliers() {
                                                 <tr>
                                                     <td>
                                                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                                                            <span className="muted" style={{ minWidth: 104, fontSize: 12.5, flexShrink: 0 }}>Email</span>
+                                                            <span className="muted" style={{ minWidth: 104, fontSize: 12.5, flexShrink: 0 }}>Email <span className="text-danger">*</span></span>
                                                             <input
                                                                 type="email"
+                                                                required
                                                                 className="choice-item-input"
                                                                 style={{ flex: 1 }}
                                                                 maxLength={255}
@@ -1124,16 +1196,20 @@ export default function Suppliers() {
                                                 <tr>
                                                     <td>
                                                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                                                            <span className="muted" style={{ minWidth: 104, fontSize: 12.5, flexShrink: 0 }}>Contact person</span>
+                                                            <span className="muted" style={{ minWidth: 104, fontSize: 12.5, flexShrink: 0 }}>Contact person <span className="text-danger">*</span></span>
                                                             <input
                                                                 type="text"
+                                                                required
                                                                 className="choice-item-input"
                                                                 style={{ flex: 1 }}
-                                                                maxLength={255}
+                                                                maxLength={30}
                                                                 disabled={saving}
                                                                 placeholder={supPlaceholder.contact_person}
                                                                 value={form.contact_person}
-                                                                onChange={setField('contact_person')}
+                                                                onChange={(e) => {
+                                                                    setForm((prev) => ({ ...prev, contact_person: sanitizeContactPerson(e.target.value) }));
+                                                                    setFormError(null);
+                                                                }}
                                                             />
                                                         </div>
                                                     </td>
@@ -1141,17 +1217,21 @@ export default function Suppliers() {
                                                 <tr>
                                                     <td>
                                                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                                                            <span className="muted" style={{ minWidth: 104, fontSize: 12.5, flexShrink: 0 }}>Phone</span>
+                                                            <span className="muted" style={{ minWidth: 104, fontSize: 12.5, flexShrink: 0 }}>Phone number <span className="text-danger">*</span></span>
                                                             <input
                                                                 type="text"
+                                                                required
+                                                                inputMode="numeric"
                                                                 className="choice-item-input"
                                                                 style={{ flex: 1 }}
-                                                                maxLength={50}
-                                                                data-numeric-only="true"
+                                                                maxLength={13}
                                                                 disabled={saving}
                                                                 placeholder={supPlaceholder.phone}
                                                                 value={form.phone}
-                                                                onChange={setField('phone')}
+                                                                onChange={(e) => {
+                                                                    setForm((prev) => ({ ...prev, phone: formatPhoneNumber(e.target.value) }));
+                                                                    setFormError(null);
+                                                                }}
                                                             />
                                                         </div>
                                                     </td>
@@ -1161,7 +1241,6 @@ export default function Suppliers() {
                                     </div>
                                 </div>
                             </div>
-                        )}
 
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={closeAddModal} disabled={saving}>
@@ -1183,7 +1262,7 @@ export default function Suppliers() {
                     loading={editing}
                     onClose={() => { if (!editing) setEditSupplier(null); }}
                 >
-                    <form className="form" onSubmit={confirmBefore({ tone: 'warning', title: 'Save supplier changes?', description: 'The supplier details will be updated.', confirmLabel: 'Save changes' }, handleEdit)}>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'warning', title: 'Save supplier changes?', description: 'The supplier details will be updated.', confirmLabel: 'Save changes' }, handleEdit, validateEditSupplier)} noValidate>
                         <div className="field-row">
                             <label className="field">
                                 <span className="field-label">Supplier name <span className="text-danger">*</span></span>
@@ -1197,33 +1276,36 @@ export default function Suppliers() {
                                 />
                             </label>
                             <label className="field">
-                                <span className="field-label">Contact person</span>
+                                <span className="field-label">Contact person <span className="text-danger">*</span></span>
                                 <input
                                     type="text"
-                                    maxLength={255}
+                                    required
+                                    maxLength={30}
                                     value={editForm.contact_person}
-                                    onChange={(e) => setEditForm((c) => ({ ...c, contact_person: e.target.value }))}
+                                    onChange={(e) => setEditForm((c) => ({ ...c, contact_person: sanitizeContactPerson(e.target.value) }))}
                                 />
                             </label>
                         </div>
                         <div className="field-row">
                             <label className="field">
-                                <span className="field-label">Email</span>
+                                <span className="field-label">Email <span className="text-danger">*</span></span>
                                 <input
                                     type="email"
+                                    required
                                     maxLength={255}
                                     value={editForm.email}
                                     onChange={(e) => setEditForm((c) => ({ ...c, email: e.target.value }))}
                                 />
                             </label>
                             <label className="field">
-                                <span className="field-label">Phone</span>
+                                <span className="field-label">Phone number <span className="text-danger">*</span></span>
                                 <input
                                     type="text"
-                                    maxLength={50}
-                                    data-numeric-only="true"
+                                    required
+                                    inputMode="numeric"
+                                    maxLength={13}
                                     value={editForm.phone}
-                                    onChange={(e) => setEditForm((c) => ({ ...c, phone: e.target.value }))}
+                                    onChange={(e) => setEditForm((c) => ({ ...c, phone: formatPhoneNumber(e.target.value) }))}
                                 />
                             </label>
                         </div>

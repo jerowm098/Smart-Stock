@@ -56,7 +56,7 @@ class CategoryController extends Controller
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:100', Rule::unique('categories', 'name')],
-            'description' => ['nullable', 'string', 'max:255'],
+            'description' => ['required', 'string', 'max:255'],
         ]);
 
         if (Category::whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {
@@ -102,7 +102,7 @@ class CategoryController extends Controller
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:100', Rule::unique('categories', 'name')->ignore($category->id)],
-            'description' => ['nullable', 'string', 'max:255'],
+            'description' => ['required', 'string', 'max:255'],
         ]);
 
         if (Category::where('id', '!=', $category->id)->whereRaw('LOWER(TRIM(name)) = ?', [strtolower(trim($validated['name']))])->exists()) {

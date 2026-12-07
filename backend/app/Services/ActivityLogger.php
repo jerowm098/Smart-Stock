@@ -803,4 +803,54 @@ class ActivityLogger
             ],
         ]);
     }
+
+    /**
+     * Session tracking: user signed in.
+     */
+    public static function userLoggedIn(User $user, ?string $ipAddress = null): void
+    {
+        $changes = [
+            ['field' => 'session', 'text' => "Signed in as {$user->username} ({$user->role})"],
+        ];
+        if ($ipAddress) {
+            $changes[] = ['field' => 'ip', 'text' => "IP address {$ipAddress}"];
+        }
+
+        self::log($user, 'user_logged_in', "Signed in ({$user->role})", [
+            'subject_type' => 'session',
+            'subject_id' => $user->id,
+            'subject_name' => $user->name,
+            'meta' => [
+                'role' => $user->role,
+                'username' => $user->username,
+                'ip' => $ipAddress,
+                'changes' => $changes,
+            ],
+        ]);
+    }
+
+    /**
+     * Session tracking: user signed out.
+     */
+    public static function userLoggedOut(User $user, ?string $ipAddress = null): void
+    {
+        $changes = [
+            ['field' => 'session', 'text' => "Signed out from {$user->username} ({$user->role})"],
+        ];
+        if ($ipAddress) {
+            $changes[] = ['field' => 'ip', 'text' => "IP address {$ipAddress}"];
+        }
+
+        self::log($user, 'user_logged_out', "Signed out ({$user->role})", [
+            'subject_type' => 'session',
+            'subject_id' => $user->id,
+            'subject_name' => $user->name,
+            'meta' => [
+                'role' => $user->role,
+                'username' => $user->username,
+                'ip' => $ipAddress,
+                'changes' => $changes,
+            ],
+        ]);
+    }
 }

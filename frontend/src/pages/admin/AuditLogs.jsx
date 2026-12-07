@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
 import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import Modal from '../../components/Modal.jsx';
+import { Toast } from '../../components/Feedback.jsx';
 import { get } from '../../lib/api.js';
 
 const PER_PAGE = 6;
 
 const MODULES = [
     { value: '', label: 'All modules' },
+    { value: 'session', label: 'Sessions' },
     { value: 'stock', label: 'Stock Inventory' },
     { value: 'product', label: 'Products' },
     { value: 'category', label: 'Categories' },
@@ -19,6 +22,7 @@ const MODULES = [
 
 const CASHIER_MODULES = [
     { value: '', label: 'All modules' },
+    { value: 'session', label: 'Sessions' },
     { value: 'transaction', label: 'Transactions' },
     { value: 'user', label: 'Users' },
 ];
@@ -33,6 +37,15 @@ const SORT_FIELDS = {
 /** Hide the `.json` extension on backup filenames in display text (downloads stay `.json`). */
 function cleanDisplayText(text) {
     return String(text ?? '').replace(/\.json\b/gi, '');
+}
+
+function isoDateOffset(daysAgo = 0) {
+    const d = new Date();
+    d.setDate(d.getDate() - daysAgo);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
 }
 
 function activityChanges(item) {
@@ -62,6 +75,13 @@ export default function AuditLogs({ scope = 'admin' }) {
     const [sortBy, setSortBy] = useState(null);
     const [sortDir, setSortDir] = useState(null);
     const [detail, setDetail] = useState(null);
+    const [exporting, setExporting] = useState(false);
+    const [exportModalOpen, setExportModalOpen] = useState(false);
+    const [exportRange, setExportRange] = useState('all');
+    const [exportFrom, setExportFrom] = useState('');
+    const [exportTo, setExportTo] = useState('');
+    const [exportModalError, setExportModalError] = useState(null);
+    const [toast, setToast] = useState(null);
 
     const reqIdRef = useRef(0);
     const hasLoadedRef = useRef(false);
@@ -152,6 +172,118 @@ export default function AuditLogs({ scope = 'admin' }) {
         setPage(1);
     }
 
+    function openExportModal() {
+        if (dateFrom || dateTo) {
+            setExportRange('custom');
+            setExportFrom(dateFrom);
+            setExportTo(dateTo);
+        } else {
+            setExportRange('all');
+            setExportFrom('');
+            setExportTo('');
+        }
+        setExportModalError(null);
+        setExportModalOpen(true);
+    }
+
+    function handleExportRangeChange(nextRange) {
+        setExportRange(nextRange);
+        setExportModalError(null);
+        if (nextRange === '1d') {
+            setExportFrom(isoDateOffset(1));
+            setExportTo(isoDateOffset(0));
+        } else if (nextRange === '1w') {
+            setExportFrom(isoDateOffset(7));
+            setExportTo(isoDateOffset(0));
+        } else if (nextRange === '1m') {
+            setExportFrom(isoDateOffset(30));
+            setExportTo(isoDateOffset(0));
+        } else if (nextRange === 'all') {
+            setExportFrom('');
+            setExportTo('');
+        } else if (nextRange === 'custom') {
+            if (!exportFrom) setExportFrom(isoDateOffset(7));
+            if (!exportTo) setExportTo(isoDateOffset(0));
+        }
+    }
+
+    async function handleExportExcel(event) {
+        event?.preventDefault();
+        if (exporting || loading) return;
+
+        if (!exportRange) {
+            setExportModalError('Please select a date range.');
+            return;
+        }
+        if (exportRange === 'custom') {
+            if (!exportFrom || !exportTo) {
+                setExportModalError('Please select both From and To dates.');
+                return;
+            }
+            if (exportFrom > exportTo) {
+                setExportModalError('The "From" date cannot be later than the "To" date.');
+                return;
+            }
+        }
+
+        const resolvedFrom = exportRange === 'all' ? undefined : (exportFrom || undefined);
+        const resolvedTo = exportRange === 'all' ? undefined : (exportTo || undefined);
+
+        setExporting(true);
+        setExportModalError(null);
+        setError(null);
+
+        try {
+            const endpoint = isCashier ? '/api/cashier/activity/logs' : '/api/activity/logs';
+            const res = await get(endpoint, {
+                export: 1,
+                search: search || undefined,
+                module: moduleFilter || undefined,
+                date_from: resolvedFrom,
+                date_to: resolvedTo,
+            });
+
+            const list = Array.isArray(res?.logs) ? res.logs : [];
+            if (list.length === 0) {
+                setExportModalError('No audit entries match the selected range and filters.');
+                return;
+            }
+
+            const rows = list.map((item) => {
+                const details = activityChanges(item);
+                return {
+                    Timestamp: item.timestamp || item.created_at || '',
+                    User: item.user_name || 'System',
+                    Role: item.user_role || '',
+                    'Target Module': item.module || '',
+                    Action: cleanDisplayText(item.description || item.action_label || ''),
+                    Details: details.join(' | '),
+                };
+            });
+
+            const worksheet = XLSX.utils.json_to_sheet(rows);
+            worksheet['!cols'] = [
+                { wch: 22 },
+                { wch: 22 },
+                { wch: 12 },
+                { wch: 18 },
+                { wch: 42 },
+                { wch: 48 },
+            ];
+            const workbook = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(workbook, worksheet, 'Audit Logs');
+            const stamp = new Date().toISOString().slice(0, 10);
+            const prefix = isCashier ? 'smart-stock-my-audit-logs' : 'smart-stock-audit-logs';
+            XLSX.writeFile(workbook, `${prefix}-${stamp}.xlsx`);
+            setExportModalOpen(false);
+            setToast(`Exported ${rows.length} audit ${rows.length === 1 ? 'entry' : 'entries'} to Excel.`);
+        } catch (err) {
+            setExportModalError(err.message ?? 'Could not export audit logs.');
+        } finally {
+            setExporting(false);
+        }
+    }
+
     return (
         <div className="page">
             <section className="page-hero">
@@ -166,6 +298,8 @@ export default function AuditLogs({ scope = 'admin' }) {
                     </div>
                 </header>
             </section>
+
+            {toast && <Toast tone="success" onClose={() => setToast(null)}>{toast}</Toast>}
 
             {loading ? (
                 <div className="page-loading-phase" aria-hidden="true">
@@ -299,8 +433,16 @@ export default function AuditLogs({ scope = 'admin' }) {
                         <div className="filter-head">
                             <div>
                                 <h3>System Audit Trail</h3>
-                                <p className="muted">Every logged create, update, stock movement, and administrative action.</p>
+                                <p className="muted">Every logged create, update, stock movement, session, and administrative action.</p>
                             </div>
+                            <button
+                                type="button"
+                                className="btn btn-primary"
+                                disabled={loading || exporting}
+                                onClick={openExportModal}
+                            >
+                                {exporting ? 'Exporting…' : 'Export Excel'}
+                            </button>
                         </div>
                         <div className="table-shell">
                             <div className="table-wrap">
@@ -417,6 +559,83 @@ export default function AuditLogs({ scope = 'admin' }) {
                         )}
                     </section>
                 </div>
+            )}
+
+            {exportModalOpen && (
+                <Modal
+                    title="Export Audit Logs (Excel)"
+                    description="Choose the date range to include in your Excel report."
+                    loading={exporting}
+                    onClose={() => { if (!exporting) setExportModalOpen(false); }}
+                >
+                    <form className="form" onSubmit={handleExportExcel} noValidate>
+                        {exportModalError && (
+                            <div className="alert alert-error" role="alert"><span>{exportModalError}</span></div>
+                        )}
+                        <div className="field">
+                            <label htmlFor="audit-export-range">Date range</label>
+                            <select
+                                id="audit-export-range"
+                                value={exportRange}
+                                disabled={exporting}
+                                onChange={(e) => handleExportRangeChange(e.target.value)}
+                            >
+                                <option value="all">All audit logs</option>
+                                <option value="1d">Last 24 hours</option>
+                                <option value="1w">Last 7 days</option>
+                                <option value="1m">Last 30 days</option>
+                                <option value="custom">Custom date range</option>
+                            </select>
+                        </div>
+
+                        {exportRange === 'custom' && (
+                            <div className="field-row">
+                                <div className="field">
+                                    <label htmlFor="audit-export-from">From date</label>
+                                    <input
+                                        id="audit-export-from"
+                                        type="date"
+                                        value={exportFrom}
+                                        max={exportTo || undefined}
+                                        disabled={exporting}
+                                        onChange={(e) => {
+                                            setExportFrom(e.target.value);
+                                            setExportModalError(null);
+                                        }}
+                                    />
+                                </div>
+                                <div className="field">
+                                    <label htmlFor="audit-export-to">To date</label>
+                                    <input
+                                        id="audit-export-to"
+                                        type="date"
+                                        value={exportTo}
+                                        min={exportFrom || undefined}
+                                        disabled={exporting}
+                                        onChange={(e) => {
+                                            setExportTo(e.target.value);
+                                            setExportModalError(null);
+                                        }}
+                                    />
+                                </div>
+                            </div>
+                        )}
+
+                        <div className="modal-actions modal-actions-center">
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                disabled={exporting}
+                                onClick={() => setExportModalOpen(false)}
+                            >
+                                Cancel
+                            </button>
+                            <button type="submit" className="btn btn-primary" disabled={exporting}>
+                                {exporting ? 'Exporting…' : 'Download Excel'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
             )}
 
             {detail && (

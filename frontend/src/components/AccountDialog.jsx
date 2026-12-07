@@ -1,8 +1,8 @@
-﻿import { useState } from 'react';
+﻿import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Modal from './Modal.jsx';
 import InfoTip from './InfoTip.jsx';
-import { put, validationMessages } from '../lib/api.js';
+import { get, put, validationMessages } from '../lib/api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { useConfirm } from './ConfirmProvider.jsx';
 
@@ -36,6 +36,33 @@ export default function AccountDialog({ onClose, onSaved }) {
     const [error, setError] = useState(null);
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirm, setShowConfirm] = useState(false);
+
+    const isAdmin = user?.role === 'admin';
+    const [scheduleLoaded, setScheduleLoaded] = useState(false);
+    const [backupSchedule, setBackupSchedule] = useState({
+        enabled: true,
+        frequency: 'daily',
+        interval_days: 1,
+        time: '05:00',
+    });
+
+    useEffect(() => {
+        if (!isAdmin) return;
+        let active = true;
+        get('/api/backups/schedule')
+            .then((res) => {
+                if (!active || !res?.schedule) return;
+                setBackupSchedule({
+                    enabled: Boolean(res.schedule.enabled),
+                    frequency: res.schedule.frequency ?? 'daily',
+                    interval_days: Number(res.schedule.interval_days ?? 1),
+                    time: res.schedule.time ?? '02:00',
+                });
+                setScheduleLoaded(true);
+            })
+            .catch(() => {});
+        return () => { active = false; };
+    }, [isAdmin]);
 
     const set = (key) => (event) => {
         const value = key === 'name' ? sanitizeName(event.target.value) : event.target.value;
@@ -102,6 +129,18 @@ export default function AccountDialog({ onClose, onSaved }) {
             }
 
             const response = await put('/api/account', payload);
+
+            if (isAdmin && scheduleLoaded) {
+                await put('/api/backups/schedule', {
+                    enabled: backupSchedule.enabled,
+                    frequency: backupSchedule.frequency,
+                    interval_days: backupSchedule.frequency === 'custom_days'
+                        ? Math.max(1, Math.min(30, Number(backupSchedule.interval_days) || 1))
+                        : undefined,
+                    time: backupSchedule.time || '02:00',
+                });
+                window.dispatchEvent(new CustomEvent('smartstock:backup-schedule-updated'));
+            }
 
             // Keep the topbar identity (and the cached user) in sync.
             await refresh();
@@ -249,6 +288,81 @@ export default function AccountDialog({ onClose, onSaved }) {
                         </label>
                     </div>
                 </div>
+
+                {isAdmin && (
+                    <div className="account-section">
+                        <div className="account-section-title">
+                            <span>Automatic Backup Schedule (Excel)</span>
+                            <small className="muted">Configure when automatic Excel database backups run (Manila time).</small>
+                        </div>
+
+                        <label className="choice-item" style={{ marginBottom: 12 }}>
+                            <input
+                                type="checkbox"
+                                checked={backupSchedule.enabled}
+                                disabled={!scheduleLoaded || saving}
+                                onChange={(e) => setBackupSchedule((s) => ({ ...s, enabled: e.target.checked }))}
+                            />
+                            <span>Enable automatic Excel backup</span>
+                        </label>
+
+                        {backupSchedule.enabled && (
+                            <div className="field-row">
+                                <label className="field">
+                                    <span className="field-label">Frequency</span>
+                                    <select
+                                        className="input"
+                                        disabled={!scheduleLoaded || saving}
+                                        value={backupSchedule.frequency}
+                                        onChange={(e) => {
+                                            const freq = e.target.value;
+                                            const daysMap = { daily: 1, every_3_days: 3, weekly: 7 };
+                                            setBackupSchedule((s) => ({
+                                                ...s,
+                                                frequency: freq,
+                                                interval_days: daysMap[freq] ?? s.interval_days ?? 1,
+                                            }));
+                                        }}
+                                    >
+                                        <option value="daily">Every day</option>
+                                        <option value="every_3_days">Every 3 days</option>
+                                        <option value="weekly">Every week</option>
+                                        <option value="custom_days">Custom (every N days)</option>
+                                    </select>
+                                </label>
+
+                                {backupSchedule.frequency === 'custom_days' && (
+                                    <label className="field">
+                                        <span className="field-label">Every (days)</span>
+                                        <input
+                                            type="number"
+                                            min="1"
+                                            max="30"
+                                            required
+                                            disabled={!scheduleLoaded || saving}
+                                            value={backupSchedule.interval_days}
+                                            onChange={(e) => setBackupSchedule((s) => ({
+                                                ...s,
+                                                interval_days: Math.max(1, Math.min(30, Number(e.target.value) || 1)),
+                                            }))}
+                                        />
+                                    </label>
+                                )}
+
+                                <label className="field">
+                                    <span className="field-label">Backup time</span>
+                                    <input
+                                        type="time"
+                                        required
+                                        disabled={!scheduleLoaded || saving}
+                                        value={backupSchedule.time}
+                                        onChange={(e) => setBackupSchedule((s) => ({ ...s, time: e.target.value }))}
+                                    />
+                                </label>
+                            </div>
+                        )}
+                    </div>
+                )}
 
                 {error && <div className="alert alert-error" role="alert"><span>{error}</span></div>}
 
