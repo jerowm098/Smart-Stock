@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Category;
 use App\Models\Product;
 use App\Models\Supplier;
+use App\Services\HardwareValidator;
 use App\Services\SkuGenerator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -40,42 +41,171 @@ class ProductSuggestionController extends Controller
         ]);
 
         $unit = $validated['unit'] ?? ($validated['receiving_unit'] ?? null);
+
+        // Services chain: Gemini (primary) -> Ollama (fallback).
+        $services = [
+            [
+                'key'      => config('services.gemini.key'),
+                'base_url' => config('services.gemini.base_url'),
+                'models'   => config('services.gemini.models', []),
+                'label'    => 'Gemini',
+            ],
+            [
+                'key'      => config('services.ollama.key'),
+                'base_url' => config('services.ollama.base_url'),
+                'models'   => config('services.ollama.models', []),
+                'label'    => 'Ollama',
+            ],
+        ];
+
+        // Mode 1: Receive Stock / Product Form auto-fill + hardware check (when unit is not passed).
         if (empty($unit)) {
-            $code = SkuGenerator::next($validated['name'], $validated['spec'] ?? null);
+            $storeCategories = Category::query()->orderBy('name')->pluck('name')->all();
+            $local = HardwareValidator::analyze(
+                $validated['name'],
+                $validated['spec'] ?? null,
+                $storeCategories
+            );
+
+            if ($local['explicit_non_hardware']) {
+                return response()->json([
+                    'suggestion' => [
+                        'is_hardware'       => false,
+                        'rejection_reason'  => $local['rejection_reason'],
+                        'sku'               => '',
+                        'category'          => '',
+                        'receiving_unit'    => '',
+                        'spec_value'        => '',
+                        'reorder_threshold' => null,
+                    ],
+                    'model_used' => 'hardware-guard',
+                    'provider'   => 'local',
+                ]);
+            }
+
+            $receivePrompt = $this->buildReceivePrompt(
+                $validated['name'],
+                $validated['spec'] ?? null,
+                $storeCategories
+            );
+
+            foreach ($services as $svc) {
+                $apiKey = $svc['key'];
+                $base   = rtrim((string) $svc['base_url'], '/');
+                $models = $svc['models'];
+                $label  = $svc['label'];
+
+                if (empty($apiKey) || empty($models)) {
+                    continue;
+                }
+
+                foreach ($models as $model) {
+                    $ai = $this->tryReceiveModel($base, $model, $apiKey, $receivePrompt);
+                    if ($ai === null) {
+                        continue;
+                    }
+
+                    $isHardware = $local['confident_hardware'] ? true : (bool) $ai['is_hardware'];
+                    if (! $isHardware) {
+                        return response()->json([
+                            'suggestion' => [
+                                'is_hardware'       => false,
+                                'rejection_reason'  => $ai['rejection_reason']
+                                    ?: "\"{$validated['name']}\" is not hardware equipment or construction supply.",
+                                'sku'               => '',
+                                'category'          => '',
+                                'receiving_unit'    => '',
+                                'spec_value'        => '',
+                                'reorder_threshold' => null,
+                            ],
+                            'model_used' => $model,
+                            'provider'   => $label,
+                        ]);
+                    }
+
+                    $resolvedUnit = $ai['receiving_unit'] !== ''
+                        ? HardwareValidator::normalizeUnit($ai['receiving_unit'])
+                        : $local['receiving_unit'];
+
+                    $resolvedSpec = trim((string) ($validated['spec'] ?? '')) !== ''
+                        ? $local['spec_value']
+                        : ($ai['spec_value'] !== '' ? $ai['spec_value'] : $local['spec_value']);
+
+                    $resolvedCategory = HardwareValidator::matchStoreCategory(
+                        $ai['category'] !== '' ? $ai['category'] : $local['category'],
+                        $validated['name'],
+                        $storeCategories
+                    );
+
+                    $resolvedReorder = $ai['reorder_threshold'] > 0
+                        ? $ai['reorder_threshold']
+                        : $local['reorder_threshold'];
+
+                    $specForSku = trim((string) ($validated['spec'] ?? '')) !== ''
+                        ? (string) $validated['spec']
+                        : HardwareValidator::formatSpecWithUnit($resolvedSpec, $resolvedUnit);
+
+                    $sku = $this->uniqueSku($validated['name'], $specForSku);
+
+                    return response()->json([
+                        'suggestion' => [
+                            'is_hardware'       => true,
+                            'rejection_reason'  => null,
+                            'sku'               => $sku,
+                            'category'          => $resolvedCategory,
+                            'receiving_unit'    => $resolvedUnit,
+                            'spec_value'        => $resolvedSpec,
+                            'reorder_threshold' => $resolvedReorder,
+                        ],
+                        'model_used' => $model,
+                        'provider'   => $label,
+                    ]);
+                }
+            }
+
+            // Deterministic local fallback when AI keys are absent or unreachable.
+            if (! $local['is_hardware']) {
+                return response()->json([
+                    'suggestion' => [
+                        'is_hardware'       => false,
+                        'rejection_reason'  => $local['rejection_reason'],
+                        'sku'               => '',
+                        'category'          => '',
+                        'receiving_unit'    => '',
+                        'spec_value'        => '',
+                        'reorder_threshold' => null,
+                    ],
+                    'model_used' => 'local-hardware-validator',
+                    'provider'   => 'local',
+                ]);
+            }
+
+            $fallbackSpecForSku = trim((string) ($validated['spec'] ?? '')) !== ''
+                ? (string) $validated['spec']
+                : HardwareValidator::formatSpecWithUnit($local['spec_value'], $local['receiving_unit']);
 
             return response()->json([
                 'suggestion' => [
-                    'sku' => $code,
-                    'category' => '',
+                    'is_hardware'       => true,
+                    'rejection_reason'  => null,
+                    'sku'               => $this->uniqueSku($validated['name'], $fallbackSpecForSku),
+                    'category'          => $local['category'],
+                    'receiving_unit'    => $local['receiving_unit'],
+                    'spec_value'        => $local['spec_value'],
+                    'reorder_threshold' => $local['reorder_threshold'],
                 ],
-                'model_used' => 'local-sku-generator',
+                'model_used' => 'local-hardware-validator',
                 'provider'   => 'local',
             ]);
         }
 
+        // Mode 2: Retail price suggestion for (name + unit).
         $prompt = $this->buildPricePrompt(['name' => $validated['name'], 'unit' => $unit]);
-
-        // Try Gemini (primary) first, then Ollama (fallback). Each service has
-        // its own ordered model chain.
-        $services = [
-            [
-                'key'     => config('services.gemini.key'),
-                'base_url' => config('services.gemini.base_url'),
-                'models'  => config('services.gemini.models', []),
-                'label'   => 'Gemini',
-            ],
-            [
-                'key'     => config('services.ollama.key'),
-                'base_url' => config('services.ollama.base_url'),
-                'models'  => config('services.ollama.models', []),
-                'label'   => 'Ollama',
-            ],
-        ];
 
         $anyConfigured = false;
         foreach ($services as $svc) {
             $apiKey = $svc['key'];
-            $base   = rtrim($svc['base_url'], '/');
+            $base   = rtrim((string) $svc['base_url'], '/');
             $models = $svc['models'];
             $label  = $svc['label'];
 
@@ -84,29 +214,9 @@ class ProductSuggestionController extends Controller
             }
             $anyConfigured = true;
 
-            if (! empty($unit)) {
-                foreach ($models as $model) {
-                    $suggestion = $this->tryPriceModel($base, $model, $apiKey, $prompt);
-                    if ($suggestion !== null) {
-                        return response()->json([
-                            'suggestion' => $suggestion,
-                            'model_used' => $model,
-                            'provider'   => $label,
-                        ]);
-                    }
-                }
-                continue;
-            }
-
-            // A deterministic item code is generated locally via SkuGenerator
-            // (max 2 words + size/unit spec) and always overrides any AI suggestion.
-            $code = SkuGenerator::next($validated['name'], $validated['spec'] ?? null);
-
             foreach ($models as $model) {
-                $suggestion = $this->tryModel($base, $model, $apiKey, $prompt);
+                $suggestion = $this->tryPriceModel($base, $model, $apiKey, $prompt);
                 if ($suggestion !== null) {
-                    $suggestion['sku'] = $code;
-
                     return response()->json([
                         'suggestion' => $suggestion,
                         'model_used' => $model,
@@ -131,6 +241,121 @@ class ProductSuggestionController extends Controller
             'provider'   => 'unavailable',
             'message'    => 'All AI models failed. Check GEMINI_API_KEY / OLLAMA_API_KEY and model config, then try again.',
         ], 200);
+    }
+
+    private function uniqueSku(string $name, ?string $spec = null): string
+    {
+        $base = SkuGenerator::next($name, $spec);
+        $candidate = $base;
+        $suffix = 2;
+
+        try {
+            while (Product::whereRaw('LOWER(TRIM(sku)) = ?', [strtolower($candidate)])->exists()) {
+                $candidate = "{$base}-{$suffix}";
+                $suffix++;
+            }
+        } catch (\Throwable) {
+            return $base;
+        }
+
+        return $candidate;
+    }
+
+    /**
+     * @param  list<string>  $storeCategories
+     */
+    private function buildReceivePrompt(string $name, ?string $spec, array $storeCategories): string
+    {
+        $cleanName = trim($name);
+        $specLine = trim((string) $spec) !== '' ? "\nProduct size/spec provided: \"{$spec}\"" : '';
+        $allowedUnits = implode(', ', HardwareValidator::ALLOWED_UNITS);
+        $categoriesLine = $storeCategories !== []
+            ? 'Choose "category" from this exact store category list: ' . implode(' | ', $storeCategories)
+            : 'Choose a concise English hardware category (e.g. "Hand Tools", "Power Tools", "Fasteners", "Plumbing", "Electrical", "Paints & Coatings", "Building Materials").';
+
+        return <<<PROMPT
+You are validating and auto-filling fields for a Philippine hardware & construction store stock-receiving form.
+
+Product name typed by admin: "{$cleanName}"{$specLine}
+
+Determine:
+1. "is_hardware": boolean — true ONLY if this is a legitimate hardware tool, power tool, construction material, electrical supply, plumbing fitting, fastener, paint/coating/solvent, adhesive/tape/abrasive, lock/door hardware, measuring tool, or workshop/safety equipment (English or Filipino/Tagalog). Return false for food, beverages, clothing, cosmetics, smartphones, toys, pets, groceries, or gibberish.
+2. "rejection_reason": string — empty string "" when is_hardware is true; otherwise a short sentence explaining that only hardware equipment and supplies are allowed.
+3. "category": string — {$categoriesLine}
+4. "receiving_unit": string — pick ONE best unit from: {$allowedUnits}.
+5. "spec_value": string — numeric or fractional size only (digits, space, slash, e.g. "18", "2", "1/2", "1 1/2", "40", "4"), matching receiving_unit. Use "1" for single-piece items or "" if none applies.
+6. "reorder_threshold": integer — realistic low-stock reorder point (between 3 and 25).
+
+Return ONLY a valid JSON object with those exact 6 keys. No markdown, no extra keys.
+PROMPT;
+    }
+
+    private function tryReceiveModel(string $base, string $model, string $apiKey, string $prompt): ?array
+    {
+        $body = [
+            'model' => $model,
+            'messages' => [
+                [
+                    'role' => 'system',
+                    'content' => 'You are a strict JSON API for a hardware store inventory system. Output valid JSON only.',
+                ],
+                [
+                    'role' => 'user',
+                    'content' => $prompt,
+                ],
+            ],
+            'temperature' => 0.2,
+            'max_tokens' => 260,
+            'response_format' => ['type' => 'json_object'],
+            'stream' => false,
+        ];
+
+        try {
+            $response = Http::timeout(8)
+                ->withHeaders([
+                    'Content-Type' => 'application/json',
+                    'Authorization' => 'Bearer ' . $apiKey,
+                ])
+                ->post("{$base}/chat/completions", $body);
+        } catch (\Throwable $e) {
+            Log::warning("Receive AI suggestion failed ({$model}): " . $e->getMessage());
+            return null;
+        }
+
+        if ($response->failed()) {
+            Log::warning("Receive AI model {$model} returned {$response->status()}");
+            return null;
+        }
+
+        $text = (string) (data_get($response->json(), 'choices.0.message.content') ?? '');
+        $text = trim($text);
+        if ($text === '') {
+            return null;
+        }
+        if (str_starts_with($text, '```')) {
+            $text = preg_replace('/^```[a-zA-Z]*\s*|\s*```$/', '', $text) ?? $text;
+        }
+
+        $decoded = json_decode($text, true);
+        if (! is_array($decoded) || ! array_key_exists('is_hardware', $decoded)) {
+            return null;
+        }
+
+        $rawSpec = trim((string) ($decoded['spec_value'] ?? ''));
+        $cleanSpec = trim((string) preg_replace('/\s+/', ' ', (string) preg_replace('/[^0-9\/ ]/', '', $rawSpec)));
+        $reorder = (int) ($decoded['reorder_threshold'] ?? 0);
+        if ($reorder > 200) {
+            $reorder = 200;
+        }
+
+        return [
+            'is_hardware'       => (bool) $decoded['is_hardware'],
+            'rejection_reason'  => trim((string) ($decoded['rejection_reason'] ?? '')),
+            'category'          => trim((string) ($decoded['category'] ?? '')),
+            'receiving_unit'    => trim((string) ($decoded['receiving_unit'] ?? '')),
+            'spec_value'        => $cleanSpec,
+            'reorder_threshold' => max(0, $reorder),
+        ];
     }
 
     private function tryModel(string $base, string $model, string $apiKey, string $prompt): ?array

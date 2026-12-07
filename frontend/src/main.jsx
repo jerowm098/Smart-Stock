@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom';
 import App from './App.jsx';
 import { AuthProvider } from './auth/AuthContext.jsx';
 import { ThemeProvider } from './theme/ThemeContext.jsx';
+import { ConfirmProvider } from './components/ConfirmProvider.jsx';
 // Self-hosted Inter (dati Google Fonts CDN). Security hardening: walang
 // third-party stylesheet = walang SRI gap (ZAP 90003) at 'self'-only CSP.
 import '@fontsource/inter/400.css';
@@ -18,7 +19,9 @@ createRoot(document.getElementById('root')).render(
         <ThemeProvider>
             <BrowserRouter>
                 <AuthProvider>
-                    <App />
+                    <ConfirmProvider>
+                        <App />
+                    </ConfirmProvider>
                 </AuthProvider>
             </BrowserRouter>
         </ThemeProvider>

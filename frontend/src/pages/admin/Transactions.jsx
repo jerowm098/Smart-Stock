@@ -9,6 +9,7 @@ import Modal from '../../components/Modal.jsx';
 import { del, exportFile, get, post, validationMessages } from '../../lib/api.js';
 import { formatPeso } from '../../lib/format.js';
 import { notifyConnectedNav } from '../../lib/navBadges.js';
+import { useConfirm } from '../../components/ConfirmProvider.jsx';
 
 const PER_PAGE = 6;
 
@@ -25,7 +26,7 @@ const TABS = [
         key: 'refunded',
         label: 'Refunded',
         title: 'Refunded List',
-        description: 'Overview of refunded sales whose items were returned to stock.',
+        description: 'Overview of refunded sales (items returned to stock or moved to Defect Items).',
         emptyTitle: 'No refunded transactions yet',
         emptySub: 'Refunded sales will appear here.',
     },
@@ -121,6 +122,33 @@ function activitySummary(item) {
     return String(item.description ?? 'Transaction activity');
 }
 
+const REFUND_WINDOW_MS = 72 * 60 * 60 * 1000;
+
+function isSaleRefundable(sale) {
+    if (!sale || sale.is_refunded) return false;
+    if (sale.is_refundable === false) return false;
+    if (sale.refund_expires_at) {
+        const exp = new Date(sale.refund_expires_at).getTime();
+        if (Number.isFinite(exp)) {
+            return Date.now() <= exp;
+        }
+    }
+    if (sale.date_raw) {
+        const created = new Date(sale.date_raw).getTime();
+        if (Number.isFinite(created)) {
+            return Date.now() - created <= REFUND_WINDOW_MS;
+        }
+    }
+    return Boolean(sale.is_refundable ?? true);
+}
+
+const REFUND_REASONS = [
+    'Defective / damaged item',
+    'Wrong item / size',
+    'Customer changed mind',
+    'Pricing / billing error',
+];
+
 // The "changes made" lines for the detail popup (refund details or export details).
 function activityChanges(item) {
     const explicit = item?.meta?.changes;
@@ -132,6 +160,9 @@ function activityChanges(item) {
     const lines = [];
     if (item?.action === 'sale_refunded') {
         if (meta.receipt_no) lines.push(`Receipt ${meta.receipt_no}`);
+        if (meta.payment_method) lines.push(`Paid via ${meta.payment_method === 'gcash' ? 'GCash' : 'Cash'}`);
+        if (meta.refund_method) lines.push(`Refunded via ${meta.refund_method === 'gcash' ? 'GCash' : 'Cash'}`);
+        if (meta.refund_reason) lines.push(`Reason ${meta.refund_reason}`);
         if (meta.total_amount != null) lines.push(`Refunded ${formatPeso(meta.total_amount)}`);
         return lines;
     }
@@ -142,6 +173,7 @@ function activityChanges(item) {
 }
 
 export default function Transactions({ scope = 'admin' }) {
+    const { askConfirm } = useConfirm();
     const isCashier = scope === 'cashier';
     const [activeTab, setActiveTab] = useState('completed');
     const [filters, setFilters] = useState({ search: '', cashier_id: '', channel: '', date_from: '', date_to: '' });
@@ -184,6 +216,9 @@ export default function Transactions({ scope = 'admin' }) {
     const [exportModalError, setExportModalError] = useState(null);
     const [toast, setToast] = useState(null);
     const [refundTarget, setRefundTarget] = useState(null);
+    const [refundMethod, setRefundMethod] = useState('cash');
+    const [refundReasonType, setRefundReasonType] = useState('');
+    const [refundCustomReason, setRefundCustomReason] = useState('');
     const [refunding, setRefunding] = useState(false);
     const [refundError, setRefundError] = useState(null);
 
@@ -366,17 +401,93 @@ export default function Transactions({ scope = 'admin' }) {
         };
     }, [activityOptionsOpen, txnOptionsOpen]);
 
+    function openRefundModal(sale) {
+        if (!isSaleRefundable(sale)) {
+            setRefundError('Refund period has expired. Refunds are only valid within 3 days (72 hours) of purchase.');
+            return;
+        }
+        setRefundTarget(sale);
+        setRefundMethod(sale.payment_method === 'gcash' ? 'gcash' : 'cash');
+        setRefundReasonType('');
+        setRefundCustomReason('');
+        setRefundError(null);
+    }
+
+    function closeRefundModal() {
+        if (refunding) return;
+        setRefundTarget(null);
+        setRefundReasonType('');
+        setRefundCustomReason('');
+        setRefundError(null);
+    }
+
+    // Validate the refund form first, then ask for a final confirmation.
+    function requestRefund(event) {
+        if (event) event.preventDefault();
+        if (!refundTarget || refunding) return;
+
+        const resolvedReason = refundReasonType === 'other'
+            ? refundCustomReason.trim()
+            : refundReasonType.trim();
+
+        if (!refundMethod) {
+            setRefundError('Please select a refund mode of payment.');
+            return;
+        }
+        if (!resolvedReason) {
+            setRefundError(
+                refundReasonType === 'other'
+                    ? 'Please enter the refund reason.'
+                    : 'Please select a reason for this refund.',
+            );
+            return;
+        }
+
+        const methodLabel = refundMethod === 'gcash' ? 'GCash' : 'Cash';
+        askConfirm({
+            tone: 'danger',
+            title: `Refund ${refundTarget.receipt_no}?`,
+            description: `${formatPeso(refundTarget.total_amount)} will be refunded via ${methodLabel}. Reason: ${resolvedReason}. This cannot be undone.`,
+            confirmLabel: 'Yes, refund',
+            loadingLabel: 'Refunding…',
+        }, handleRefundConfirm);
+    }
+
     // Refund (cash or GCash): items go back to stock, so the sidebar tabs where
     // they reappear (Stock Inventory, Products, POS Checkout) get a badge.
-    async function handleRefundConfirm() {
-        if (!refundTarget) return;
+    async function handleRefundConfirm(event) {
+        if (event) event.preventDefault();
+        if (!refundTarget || refunding) return;
+
+        const resolvedReason = refundReasonType === 'other'
+            ? refundCustomReason.trim()
+            : refundReasonType.trim();
+
+        if (!refundMethod) {
+            setRefundError('Please select a refund mode of payment.');
+            return;
+        }
+        if (!resolvedReason) {
+            setRefundError(
+                refundReasonType === 'other'
+                    ? 'Please enter the refund reason.'
+                    : 'Please select a reason for this refund.',
+            );
+            return;
+        }
+
         setRefunding(true);
         setRefundError(null);
         try {
-            const response = await post(`/api/dashboard/transactions/${refundTarget.sale_id}/refund`, {});
+            const response = await post(`/api/dashboard/transactions/${refundTarget.sale_id}/refund`, {
+                refund_method: refundMethod,
+                refund_reason: resolvedReason,
+            });
             notifyConnectedNav('saleRefunded', response?.returned_lines ?? refundTarget.lines_count ?? 1);
             setToast({ tone: 'success', text: response?.message ?? 'Transaction refunded.' });
             setRefundTarget(null);
+            setRefundReasonType('');
+            setRefundCustomReason('');
             setViewing(null);
             await refresh();
         } catch (err) {
@@ -992,19 +1103,26 @@ export default function Transactions({ scope = 'admin' }) {
                                             </td>
                                             <td className="muted txn-date">{sale.date_relative}</td>
                                             {!isCashier && (
-                                                <td className="text-right actions-cell">
-                                                    <button
-                                                        type="button"
-                                                        className="btn btn-danger btn-sm"
-                                                        disabled={sale.is_refunded}
-                                                        onClick={(event) => {
-                                                            event.stopPropagation();
-                                                            setRefundError(null);
-                                                            setRefundTarget(sale);
-                                                        }}
-                                                    >
-                                                        {sale.is_refunded ? 'Refunded' : 'Refund'}
-                                                    </button>
+                                                <td className="text-right actions-cell" onClick={(e) => e.stopPropagation()}>
+                                                    {sale.is_refunded ? (
+                                                        <button
+                                                            type="button"
+                                                            className="btn btn-danger btn-sm"
+                                                            disabled
+                                                        >
+                                                            Refunded
+                                                        </button>
+                                                    ) : isSaleRefundable(sale) ? (
+                                                        <button
+                                                            type="button"
+                                                            className="btn btn-danger btn-sm"
+                                                            onClick={() => openRefundModal(sale)}
+                                                        >
+                                                            Refund
+                                                        </button>
+                                                    ) : (
+                                                        <span className="muted">—</span>
+                                                    )}
                                                 </td>
                                             )}
                                         </tr>
@@ -1400,6 +1518,20 @@ export default function Transactions({ scope = 'admin' }) {
                                 {viewing.is_refunded && viewing.refunded_at ? ` ${viewing.refunded_at}` : ''}
                             </dd>
                         </div>
+                        {viewing.is_refunded && (
+                            <>
+                                <div className="activity-detail-item">
+                                    <dt>Refunded via</dt>
+                                    <dd>{(viewing.refund_method ?? viewing.payment_method) === 'gcash' ? 'GCash' : 'Cash'}</dd>
+                                </div>
+                                {viewing.refund_reason && (
+                                    <div className="activity-detail-item">
+                                        <dt>Reason</dt>
+                                        <dd>{viewing.refund_reason}</dd>
+                                    </div>
+                                )}
+                            </>
+                        )}
                         <div className="activity-detail-item">
                             <dt>Name</dt>
                             <dd>{viewing.cashier_name}</dd>
@@ -1513,22 +1645,148 @@ export default function Transactions({ scope = 'admin' }) {
             )}
 
             {refundTarget && (
-                <ConfirmDialog
-                    tone="warning"
-                    title={`Refund ${refundTarget.receipt_no}?`}
-                    description={`All ${refundTarget.items_count} item(s) will be returned to stock and show again in Stock Inventory, Products and POS Checkout. The sale will no longer count in sales totals.${refundTarget.payment_method === 'gcash' ? ' This was paid via GCash, so return the money to the customer through GCash/Xendit.' : ' Return the cash to the customer.'}`}
-                    confirmLabel="Refund"
-                    loadingLabel="Refunding…"
+                <Modal
+                    title="Refund Transaction"
+                    titleIcon={(
+                        <span className="modal-title-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                                <path d="M3 3v5h5" />
+                            </svg>
+                        </span>
+                    )}
+                    className="modal-adjust"
+                    noClose
                     loading={refunding}
-                    error={refundError}
-                    onConfirm={handleRefundConfirm}
-                    onCancel={() => {
-                        if (!refunding) {
-                            setRefundTarget(null);
-                            setRefundError(null);
-                        }
-                    }}
-                />
+                    onClose={closeRefundModal}
+                >
+                    <form className="form" onSubmit={requestRefund} noValidate>
+                        <div className="field-row">
+                            <div className="field">
+                                <span className="field-label">Receipt</span>
+                                <div className="readonly-field mono">{refundTarget.receipt_no}</div>
+                            </div>
+                            <div className="field">
+                                <span className="field-label">Amount</span>
+                                <div className="readonly-field">{formatPeso(refundTarget.total_amount)}</div>
+                            </div>
+                        </div>
+
+                        <div className="field-row">
+                            <div className="field">
+                                <span className="field-label">Paid via</span>
+                                <div className="readonly-field">
+                                    {refundTarget.payment_method === 'gcash' ? 'GCash' : 'Cash'}
+                                </div>
+                            </div>
+                            <label className="field">
+                                <span className="field-label">
+                                    Refund via <span className="text-danger">*</span>
+                                </span>
+                                <select
+                                    className="input"
+                                    value={refundMethod}
+                                    disabled={refunding}
+                                    onChange={(event) => {
+                                        setRefundMethod(event.target.value);
+                                        setRefundError(null);
+                                    }}
+                                >
+                                    <option value="cash">Cash</option>
+                                    <option value="gcash">GCash</option>
+                                </select>
+                            </label>
+                        </div>
+
+                        <div className="field">
+                            <span className="field-label">
+                                Reason <span className="text-danger">*</span>
+                            </span>
+                            {refundReasonType === 'other' ? (
+                                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                    <input
+                                        type="text"
+                                        className="input"
+                                        style={{ paddingRight: 36 }}
+                                        maxLength={255}
+                                        placeholder="Specify refund reason…"
+                                        autoFocus
+                                        disabled={refunding}
+                                        value={refundCustomReason}
+                                        onChange={(event) => {
+                                            setRefundCustomReason(event.target.value);
+                                            setRefundError(null);
+                                        }}
+                                    />
+                                    <button
+                                        type="button"
+                                        disabled={refunding}
+                                        onClick={() => {
+                                            setRefundReasonType('');
+                                            setRefundCustomReason('');
+                                            setRefundError(null);
+                                        }}
+                                        title="Back to reason list"
+                                        aria-label="Back to reason list"
+                                        style={{
+                                            position: 'absolute',
+                                            right: 4,
+                                            top: '50%',
+                                            transform: 'translateY(-50%)',
+                                            width: 28,
+                                            height: 28,
+                                            border: 'none',
+                                            background: 'transparent',
+                                            color: 'var(--muted)',
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            borderRadius: 6,
+                                        }}
+                                    >
+                                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                            <polyline points="6 9 12 15 18 9" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            ) : (
+                                <select
+                                    className="input"
+                                    value={refundReasonType}
+                                    disabled={refunding}
+                                    onChange={(event) => {
+                                        setRefundReasonType(event.target.value);
+                                        setRefundCustomReason('');
+                                        setRefundError(null);
+                                    }}
+                                >
+                                    <option value="" disabled hidden>Select reason</option>
+                                    {REFUND_REASONS.map((reason) => (
+                                        <option key={reason} value={reason}>
+                                            {reason}
+                                        </option>
+                                    ))}
+                                    <option value="other">Other…</option>
+                                </select>
+                            )}
+                        </div>
+
+                        <div className="modal-actions modal-actions-center">
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                disabled={refunding}
+                                onClick={closeRefundModal}
+                            >
+                                Cancel
+                            </button>
+                            <button type="submit" className="btn btn-danger" disabled={refunding}>
+                                {refunding ? 'Refunding…' : 'Refund'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
             )}
 
             {deleteAllConfirm && (
@@ -1589,6 +1847,15 @@ export default function Transactions({ scope = 'admin' }) {
                     title="Cannot export sales records"
                     description={exportModalError}
                     onClose={() => setExportModalError(null)}
+                />
+            )}
+
+            {refundError && (
+                <MessageDialog
+                    tone="danger"
+                    title="Cannot refund transaction"
+                    description={refundError}
+                    onClose={() => setRefundError(null)}
                 />
             )}
         </div>

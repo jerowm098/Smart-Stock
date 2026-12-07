@@ -150,7 +150,10 @@ function activityChanges(item) {
     return lines;
 }
 
+import { useConfirm } from '../../components/ConfirmProvider.jsx';
+
 export default function Users() {
+    const { confirmBefore } = useConfirm();
     const [users, setUsers] = useState([]);
     const [roles, setRoles] = useState(['admin', 'cashier']);
     const [me, setMe] = useState(null);
@@ -203,9 +206,6 @@ export default function Users() {
 
     const [sortBy, setSortBy] = useState(null);
     const [sortDir, setSortDir] = useState(null);
-    const [searchTerm, setSearchTerm] = useState('');
-    const [roleFilter, setRoleFilter] = useState('all');
-    const [statusFilter, setStatusFilter] = useState('all');
     const [page, setPage] = useState(1);
 
     const load = useCallback(async (silent = false) => {
@@ -323,10 +323,10 @@ export default function Users() {
         }
     }
 
-    // Reset pagination whenever sorting or filtering changes.
+    // Reset pagination whenever sorting changes.
     useEffect(() => {
         setPage(1);
-    }, [sortBy, sortDir, searchTerm, roleFilter, statusFilter]);
+    }, [sortBy, sortDir]);
 
     const allOtherUsers = useMemo(
         () => me ? users.filter((user) => user.id !== me.id) : users,
@@ -338,14 +338,7 @@ export default function Users() {
         // of this table — it is maintained from the header account menu
         // instead. Everything here is another account, ordered by recent
         // activity (newest update first) until a column sort is applied.
-        const query = searchTerm.trim().toLowerCase();
-        const rows = allOtherUsers.filter((user) => {
-            const matchesRole = roleFilter === 'all' || user.role === roleFilter;
-            const matchesStatus = statusFilter === 'all' || userStatus(user).toLowerCase() === statusFilter;
-            const matchesSearch = !query || [user.name, user.username, user.email]
-                .some((value) => String(value ?? '').toLowerCase().includes(query));
-            return matchesRole && matchesStatus && matchesSearch;
-        });
+        const rows = allOtherUsers;
 
         const sortRows = (list) => {
             if (!sortBy) {
@@ -380,7 +373,7 @@ export default function Users() {
         };
 
         return sortRows(rows);
-    }, [allOtherUsers, searchTerm, roleFilter, statusFilter, sortBy, sortDir]);
+    }, [allOtherUsers, sortBy, sortDir]);
 
     const lastPage = Math.max(1, Math.ceil(sortedUsers.length / PER_PAGE));
     const safePage = Math.min(page, lastPage);
@@ -774,60 +767,8 @@ export default function Users() {
                         )}
                     </div>
                 </div>
-                <div className="filter-head">
-                    <div>
-                        <h3>Search &amp; Filter Options</h3>
-                        <p className="muted">Find accounts by name, username, email, role, or status.</p>
-                    </div>
-                </div>
-                <div className="filter-shell">
-                    <div className="filter-grid filter-grid-users">
-                        <label className="field user-search-field">
-                            <span>Search</span>
-                            <input
-                                type="search"
-                                placeholder="Search name, username, or email…"
-                                value={searchTerm}
-                                onChange={(event) => setSearchTerm(event.target.value)}
-                            />
-                        </label>
-                        <label className="field">
-                            <span>Role</span>
-                            <select className="input" value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)}>
-                                <option value="all">All roles</option>
-                                {roles.map((role) => (
-                                    <option key={role} value={role}>{role === 'admin' ? 'Admin' : 'Cashier'}</option>
-                                ))}
-                            </select>
-                        </label>
-                        <label className="field">
-                            <span>Status</span>
-                            <select className="input" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
-                                <option value="all">All statuses</option>
-                                <option value="active">Active</option>
-                                <option value="pending">Pending</option>
-                                <option value="deactivated">Deactivated</option>
-                            </select>
-                        </label>
-                        <div className="field user-clear-field">
-                            <span className="sr-only">Clear filters</span>
-                            <button
-                                type="button"
-                                className="btn btn-ghost"
-                                onClick={() => {
-                                    setSearchTerm('');
-                                    setRoleFilter('all');
-                                    setStatusFilter('all');
-                                }}
-                                disabled={!searchTerm && roleFilter === 'all' && statusFilter === 'all'}
-                            >
-                                Clear Filters
-                            </button>
-                        </div>
-                    </div>
-                </div>
                 {!loading && !error && (
-                    <div className="table-shell user-accounts-table">
+                    <div className="table-shell">
                         <div className="table-wrap">
                             <table className="table">
                                 <thead>
@@ -1226,7 +1167,7 @@ export default function Users() {
                         }
                     }}
                 >
-                    <form className="form" onSubmit={handleCreate}>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Create this account?', description: 'A new user account will be created.', confirmLabel: 'Create account' }, handleCreate)}>
                         <div className="field-row">
                             <label className="field">
                                 <span className="field-label">
@@ -1387,7 +1328,7 @@ export default function Users() {
                         }
                     }}
                 >
-                    <form className="form" onSubmit={handleEdit}>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'warning', title: 'Save account changes?', description: 'The account details will be updated.', confirmLabel: 'Save changes' }, handleEdit)}>
                         <label className="field">
                             <span className="field-label">Full name *</span>
                             <div className="input-prefix-wrap has-icon">

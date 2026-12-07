@@ -8,6 +8,8 @@ use App\Models\StockAdjustment;
 use App\Models\StockIn;
 use App\Models\Supplier;
 use App\Services\ActivityLogger;
+use App\Services\DefectStockRouter;
+use App\Services\HardwareValidator;
 use App\Services\SkuGenerator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -43,9 +45,25 @@ class InventoryController extends Controller
     }
 
     /**
+     * Route defective/damaged units into the product's dedicated `-DEF` row so
+     * they automatically appear under the Defect Items tab without inflating
+     * active sellable stock.
+     */
+    protected function upsertDefectProduct(
+        \App\Models\User $user,
+        Product $product,
+        int $defectQty,
+        ?int $supplierId = null,
+        ?string $unitOfMeasure = null,
+        ?string $note = null
+    ): Product {
+        return DefectStockRouter::route($user, $product, $defectQty, $supplierId, $unitOfMeasure, $note);
+    }
+
+    /**
      * SS-88: Store a newly received stock-in transaction.
      * Validates input, checks ownership, performs atomic stock update,
-     * and logs the receiving transaction with audit trail.
+     * sorts defective units into Defect Items, and logs the receiving audit trail.
      */
     public function storeStockIn(Request $request): JsonResponse
     {
@@ -69,6 +87,8 @@ class InventoryController extends Controller
             'current_stock' => ['nullable', 'integer', 'min:0'],
             'reorder_threshold' => ['nullable', 'integer', 'min:0'],
             'quantity_received' => ['required', 'integer', 'min:1'],
+            'defect_quantity' => ['nullable', 'integer', 'min:0'],
+            'restock_if_exists' => ['nullable', 'boolean'],
             // The Receiving Unit dropdown pre-selects the product's configured
             // unit, so this is normally automatic. An override is a deliberate
             // choice by the admin and is recorded on the transaction as-is;
@@ -79,12 +99,48 @@ class InventoryController extends Controller
         $validated['supplier_id'] = $validated['supplier_id'] ?? null;
         $validated['note'] = $validated['note'] ?? null;
 
+        $totalQuantity = (int) $validated['quantity_received'];
+        $defectQuantity = (int) ($validated['defect_quantity'] ?? 0);
+        if ($defectQuantity > $totalQuantity) {
+            throw ValidationException::withMessages([
+                'defect_quantity' => 'Defect quantity cannot exceed quantity received.',
+            ]);
+        }
+        $goodQuantity = $totalQuantity - $defectQuantity;
+
         $newProductName = trim((string) ($validated['new_product_name'] ?? ''));
         $hasProductId = ! empty($validated['product_id']);
         if (! $hasProductId && $newProductName === '') {
             return response()->json([
                 'message' => 'Select an existing product or specify a new product name.',
             ], 422);
+        }
+
+        // If the admin chose or typed an existing non-defect product in Receive New Stock,
+        // automatically switch to restocking that existing catalogue entry.
+        if (! $hasProductId && $request->boolean('restock_if_exists')) {
+            $existingByName = Product::where('is_defect', false)
+                ->whereRaw('LOWER(TRIM(name)) = ?', [strtolower($newProductName)])
+                ->first();
+            if ($existingByName) {
+                $validated['product_id'] = $existingByName->id;
+                $hasProductId = true;
+                // Avoid flagging the product's own SKU as a duplicate when auto-matched.
+                if (strcasecmp(trim((string) ($validated['custom_sku'] ?? '')), (string) $existingByName->sku) === 0) {
+                    $validated['custom_sku'] = '';
+                }
+            }
+        }
+
+        // Block non-hardware items when creating a brand-new product on receive.
+        if (! $hasProductId) {
+            $hwCheck = HardwareValidator::analyze($newProductName);
+            if (! $hwCheck['is_hardware']) {
+                throw ValidationException::withMessages([
+                    'new_product_name' => $hwCheck['rejection_reason']
+                        ?? 'Only hardware equipment and construction supplies are allowed.',
+                ]);
+            }
         }
 
         // A hand-typed SKU must be free before we start the transaction;
@@ -104,15 +160,37 @@ class InventoryController extends Controller
         }
 
         $transactionProduct = null;
+        $defectProduct = null;
+        $defectAdjustment = null;
         $newProductCreated = false;
         $unitOfMeasure = 'piece';
         $piecesPerReceivingUnit = 0;
         $pieceDelta = 0;
+        $defectPieceDelta = 0;
         $stockBefore = 0;
         $stockAfter = 0;
         $stockIn = null;
 
-        DB::transaction(function () use ($user, $validated, $newProductName, $hasProductId, $customSku, &$transactionProduct, &$newProductCreated, &$unitOfMeasure, &$piecesPerReceivingUnit, &$pieceDelta, &$stockBefore, &$stockAfter, &$stockIn) {
+        DB::transaction(function () use (
+            $user,
+            $validated,
+            $newProductName,
+            $hasProductId,
+            $customSku,
+            $goodQuantity,
+            $defectQuantity,
+            &$transactionProduct,
+            &$defectProduct,
+            &$defectAdjustment,
+            &$newProductCreated,
+            &$unitOfMeasure,
+            &$piecesPerReceivingUnit,
+            &$pieceDelta,
+            &$defectPieceDelta,
+            &$stockBefore,
+            &$stockAfter,
+            &$stockIn
+        ) {
             if ($hasProductId) {
                 $query = Product::where('id', $validated['product_id']);
 
@@ -165,11 +243,6 @@ class InventoryController extends Controller
                     $product->save();
                 }
             } else {
-                // "Other…" path: the admin is receiving stock for a brand-new
-                // item, so create its catalog record first. It starts at price
-                // 0 with a single-piece conversion; both are editable on the
-                // Products page afterwards. The chosen Receiving Unit becomes
-                // the new product's configured receiving unit.
                 $catName = trim((string) ($validated['custom_category'] ?? '')) ?: 'Uncategorized';
                 $dupErrors = [];
                 $dupName = Product::where('is_defect', false)
@@ -206,75 +279,115 @@ class InventoryController extends Controller
             $transactionProduct = $product;
 
             $productUnit = trim((string) ($product->receiving_unit ?: '')) ?: 'piece';
-
-            // Record the unit the admin actually selected for this delivery
-            // ("per kilo", "box", …); fall back to the product's configured
-            // receiving unit when the client did not send one.
             $requestedUnit = trim((string) ($validated['unit_of_measure'] ?? ''));
             $unitOfMeasure = $requestedUnit !== '' ? $requestedUnit : $productUnit;
 
-            $piecesPerReceivingUnit = (int) $product->pieces_per_receiving_unit;
-            $pieceDelta = (int) $validated['quantity_received'] * $piecesPerReceivingUnit;
+            $piecesPerReceivingUnit = max(1, (int) ($product->pieces_per_receiving_unit ?: 1));
+            $pieceDelta = $goodQuantity * $piecesPerReceivingUnit;
+            $defectPieceDelta = $defectQuantity * $piecesPerReceivingUnit;
             $stockBefore = (int) $product->current_stock;
             $stockAfter = $stockBefore + $pieceDelta;
 
-            $updatedRows = Product::where('id', $product->id)
-                ->increment('current_stock', $pieceDelta);
+            if ($pieceDelta > 0) {
+                $updatedRows = Product::where('id', $product->id)
+                    ->increment('current_stock', $pieceDelta);
 
-            if ($updatedRows !== 1) {
-                throw new \RuntimeException('Unable to update product stock.');
+                if ($updatedRows !== 1) {
+                    throw new \RuntimeException('Unable to update product stock.');
+                }
+            }
+
+            $mainNote = $validated['note'];
+            if ($defectQuantity > 0) {
+                $suffix = "Sorted {$defectQuantity} defect item(s) to Defect Items";
+                $mainNote = $mainNote ? "{$mainNote} — {$suffix}" : $suffix;
             }
 
             $stockIn = StockIn::create([
                 'product_id' => $product->id,
                 'user_id' => $user->id,
                 'supplier_id' => $validated['supplier_id'],
-                'quantity_received' => $validated['quantity_received'],
+                'quantity_received' => $goodQuantity,
                 'unit_of_measure' => $unitOfMeasure,
                 'unit_conversion' => $piecesPerReceivingUnit,
                 'piece_delta' => $pieceDelta,
                 'stock_before' => $stockBefore,
                 'stock_after' => $stockAfter,
-                'note' => $validated['note'],
+                'note' => $mainNote,
             ]);
+
+            if ($defectPieceDelta > 0) {
+                $defectNote = $validated['note']
+                    ? "Defect sorted on receive: {$validated['note']}"
+                    : "Defect items sorted on receive from {$product->sku}";
+
+                $defectProduct = $this->upsertDefectProduct(
+                    $user,
+                    $product,
+                    $defectPieceDelta,
+                    $validated['supplier_id'],
+                    $unitOfMeasure,
+                    $defectNote
+                );
+
+                $defectAdjustment = StockAdjustment::create([
+                    'product_id' => $product->id,
+                    'user_id' => $user->id,
+                    'reason' => 'damaged',
+                    'reason_note' => $defectNote,
+                    'delta' => -$defectPieceDelta,
+                    'stock_before' => $stockAfter + $defectPieceDelta,
+                    'stock_after' => $stockAfter,
+                ]);
+            }
         });
 
         if (! $transactionProduct) {
             return response()->json(['message' => 'Product not found or access denied.'], 404);
         }
 
-        // Audit feed: log the receive (and the brand-new product, if any).
-        // Scope: Product-created rows belong to the Products page; received-stock
-        // rows belong to the Stock Inventory page. No "Edited product" row is
-        // written for a delivery.
-        ActivityLogger::safe(function () use ($user, $stockIn, $transactionProduct, $newProductCreated) {
+        ActivityLogger::safe(function () use ($user, $stockIn, $defectAdjustment, $transactionProduct, $newProductCreated, $goodQuantity) {
             if ($newProductCreated) {
                 ActivityLogger::productCreated($user, $transactionProduct);
             }
-            if ($stockIn) {
+            if ($stockIn && ($goodQuantity > 0 || ! $defectAdjustment)) {
                 ActivityLogger::stockReceived($user, $stockIn, $transactionProduct);
+            }
+            if ($defectAdjustment) {
+                ActivityLogger::stockAdjusted($user, $defectAdjustment, $transactionProduct);
             }
         });
 
         $updatedProduct = Product::where('id', $transactionProduct->id)->first();
 
+        $baseMessage = $newProductCreated
+            ? 'New product created and stock received successfully'
+            : 'Stock received successfully';
+        if ($defectQuantity > 0) {
+            $baseMessage = $goodQuantity > 0
+                ? "{$baseMessage} ({$goodQuantity} good active, {$defectQuantity} sorted to Defect Items)"
+                : "Defect batch recorded ({$defectQuantity} sorted to Defect Items)";
+        }
+
         return response()->json([
-            'message' => $newProductCreated
-                ? 'New product created and stock received successfully'
-                : 'Stock received successfully',
+            'message' => $baseMessage,
             'stock_in' => [
                 'product_id' => $transactionProduct->id,
                 'product_name' => $transactionProduct->name,
-                'quantity_received' => $validated['quantity_received'],
+                'quantity_received' => $totalQuantity,
+                'good_quantity' => $goodQuantity,
+                'defect_quantity' => $defectQuantity,
                 'unit_of_measure' => $unitOfMeasure,
                 'unit_conversion' => $piecesPerReceivingUnit,
                 'piece_delta' => $pieceDelta,
+                'defect_piece_delta' => $defectPieceDelta,
                 'stock_before' => $stockBefore,
                 'stock_after' => $stockAfter,
                 'supplier_id' => $validated['supplier_id'],
                 'note' => $validated['note'],
             ],
             'product' => $updatedProduct,
+            'defect_product' => $defectProduct,
         ], 201);
     }
 
@@ -791,66 +904,14 @@ public function getProducts(Request $request): JsonResponse
 
             // Deducted damaged items stay visible in Stock Inventory as a deactivated "Defect items" row.
             if ($validated['reason'] === 'damaged' && $delta < 0) {
-                $defectQty = abs($delta);
-                $baseDefectSku = substr((string) $product->sku, 0, 44) . '-DEF';
-
-                $existingDefect = Product::where('is_defect', true)
-                    ->where('sku', $baseDefectSku)
-                    ->first();
-
-                if ($existingDefect) {
-                    $existingDefect->update([
-                        'current_stock' => (int) $existingDefect->current_stock + $defectQty,
-                        'is_active' => false,
-                        'is_listed' => false,
-                        'is_queue_dismissed' => true,
-                        'is_defect' => true,
-                    ]);
-                    $defectProduct = $existingDefect->fresh();
-                } else {
-                    $defectSku = $baseDefectSku;
-                    $suffix = 2;
-                    while (Product::where('sku', $defectSku)->exists()) {
-                        $defectSku = substr((string) $product->sku, 0, 41) . '-DEF' . $suffix;
-                        $suffix++;
-                    }
-
-                    $defectProduct = Product::create([
-                        'user_id' => $user->id,
-                        'name' => $product->name,
-                        'sku' => $defectSku,
-                        'category' => $product->category,
-                        'category_id' => $product->category_id,
-                        'price' => $product->price,
-                        'current_stock' => $defectQty,
-                        'reorder_threshold' => 0,
-                        'receiving_unit' => $product->receiving_unit,
-                        'pieces_per_receiving_unit' => $product->pieces_per_receiving_unit ?? 1,
-                        'is_active' => false,
-                        'is_listed' => false,
-                        'is_queue_dismissed' => true,
-                        'is_defect' => true,
-                    ]);
-
-                    // Preserve the source product's supplier link on the defect row
-                    // (quantity_received = 0 so total received-unit stats stay accurate).
-                    $latestSourceStockIn = StockIn::where('product_id', $product->id)
-                        ->whereNotNull('supplier_id')
-                        ->orderByDesc('created_at')
-                        ->orderByDesc('id')
-                        ->first();
-
-                    if ($latestSourceStockIn) {
-                        StockIn::create([
-                            'product_id' => $defectProduct->id,
-                            'supplier_id' => $latestSourceStockIn->supplier_id,
-                            'user_id' => $user->id,
-                            'quantity_received' => 0,
-                            'unit_of_measure' => $product->receiving_unit ?: 'piece',
-                            'note' => 'Defect items from ' . $product->sku,
-                        ]);
-                    }
-                }
+                $defectProduct = $this->upsertDefectProduct(
+                    $user,
+                    $product,
+                    abs($delta),
+                    null,
+                    $product->receiving_unit ?: 'piece',
+                    $validated['reason_note'] ?? null
+                );
             }
         });
 

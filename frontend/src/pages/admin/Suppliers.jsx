@@ -161,7 +161,10 @@ function activityChanges(item) {
     return lines;
 }
 
+import { useConfirm } from '../../components/ConfirmProvider.jsx';
+
 export default function Suppliers() {
+    const { confirmBefore } = useConfirm();
     const [suppliers, setSuppliers] = useState([]);
     const [loading, setLoading] = useState(true);
     usePageLoadbar(loading);
@@ -1007,7 +1010,7 @@ export default function Suppliers() {
                     loading={saving}
                     onClose={closeAddModal}
                 >
-                    <form className="form" onSubmit={handleSave} noValidate>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Add this supplier?', description: 'The supplier will be added to the directory.', confirmLabel: 'Add supplier' }, handleSave)} noValidate>
                         <div className="field">
                             <span className="field-label">
                                 Supplier name
@@ -1180,7 +1183,7 @@ export default function Suppliers() {
                     loading={editing}
                     onClose={() => { if (!editing) setEditSupplier(null); }}
                 >
-                    <form className="form" onSubmit={handleEdit}>
+                    <form className="form" onSubmit={confirmBefore({ tone: 'warning', title: 'Save supplier changes?', description: 'The supplier details will be updated.', confirmLabel: 'Save changes' }, handleEdit)}>
                         <div className="field-row">
                             <label className="field">
                                 <span className="field-label">Supplier name <span className="text-danger">*</span></span>

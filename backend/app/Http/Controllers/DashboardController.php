@@ -4,14 +4,17 @@ namespace App\Http\Controllers;
 
 use App\Models\Product;
 use App\Models\Sale;
+use App\Models\StockAdjustment;
 use App\Models\StockIn;
 use App\Models\Supplier;
 use App\Models\User;
 use App\Services\ActivityLogger;
+use App\Services\DefectStockRouter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class DashboardController extends Controller
 {
@@ -435,26 +438,35 @@ class DashboardController extends Controller
                 ];
             })->values();
 
+            $expiresAt = $sale->created_at?->copy()->addHours(72);
+            $isRefundable = $sale->refunded_at === null
+                && $expiresAt !== null
+                && now()->lessThanOrEqualTo($expiresAt);
+
             return [
-                'receipt_no'     => 'SS-' . str_pad((string) $sale->id, 6, '0', STR_PAD_LEFT),
-                'sale_id'        => $sale->id,
-                'date'           => $sale->created_at->format('M d, Y g:i A'),
-                'date_relative'  => $sale->created_at->diffForHumans(),
-                'date_raw'       => $sale->created_at->toDateTimeString(),
-                'cashier_id'     => $sale->user_id,
-                'cashier_name'   => $sale->cashier?->name ?? '—',
-                'cashier_email'  => $sale->cashier?->email ?? '—',
-                'cashier_role'   => $sale->cashier?->role ?? '—',
-                'channel'        => $sale->channel ?? 'cashier',
-                'items_count'    => $items->sum('quantity'),
-                'lines_count'    => $items->count(),
-                'items'          => $items,
-                'total_amount'   => (float) $sale->total_amount,
-                'payment_amount' => (float) $sale->payment_amount,
-                'change_amount'  => (float) $sale->change_amount,
-                'payment_method' => $sale->payment_method ?? 'cash',
-                'is_refunded'    => $sale->refunded_at !== null,
-                'refunded_at'    => $sale->refunded_at?->format('M d, Y g:i A'),
+                'receipt_no'        => 'SS-' . str_pad((string) $sale->id, 6, '0', STR_PAD_LEFT),
+                'sale_id'           => $sale->id,
+                'date'              => $sale->created_at->format('M d, Y g:i A'),
+                'date_relative'     => $sale->created_at->diffForHumans(),
+                'date_raw'          => $sale->created_at->toDateTimeString(),
+                'cashier_id'        => $sale->user_id,
+                'cashier_name'      => $sale->cashier?->name ?? '—',
+                'cashier_email'     => $sale->cashier?->email ?? '—',
+                'cashier_role'      => $sale->cashier?->role ?? '—',
+                'channel'           => $sale->channel ?? 'cashier',
+                'items_count'       => $items->sum('quantity'),
+                'lines_count'       => $items->count(),
+                'items'             => $items,
+                'total_amount'      => (float) $sale->total_amount,
+                'payment_amount'    => (float) $sale->payment_amount,
+                'change_amount'     => (float) $sale->change_amount,
+                'payment_method'    => $sale->payment_method ?? 'cash',
+                'is_refunded'       => $sale->refunded_at !== null,
+                'is_refundable'     => $isRefundable,
+                'refund_expires_at' => $expiresAt?->timezone('UTC')->toIso8601String(),
+                'refunded_at'       => $sale->refunded_at?->format('M d, Y g:i A'),
+                'refund_method'     => $sale->refund_method ?? ($sale->refunded_at !== null ? ($sale->payment_method ?? 'cash') : null),
+                'refund_reason'     => $sale->refund_reason,
             ];
         })->values();
 
@@ -674,7 +686,24 @@ class DashboardController extends Controller
             return response()->json(['message' => 'Unauthenticated'], 401);
         }
 
-        return DB::transaction(function () use ($user, $sale) {
+        $validated = $request->validate([
+            'refund_method' => ['required', 'string', 'in:cash,gcash'],
+            'refund_reason' => ['required', 'string', 'max:255'],
+        ], [
+            'refund_method.required' => 'Please select a refund mode of payment.',
+            'refund_reason.required' => 'Please provide a reason for this refund.',
+        ]);
+
+        $refundMethod = $validated['refund_method'];
+        $refundReason = trim($validated['refund_reason']);
+        if ($refundReason === '') {
+            return response()->json([
+                'message' => 'Please provide a reason for this refund.',
+                'errors' => ['refund_reason' => ['Please provide a reason for this refund.']],
+            ], 422);
+        }
+
+        return DB::transaction(function () use ($user, $sale, $refundMethod, $refundReason) {
             $record = Sale::with('items.product')->lockForUpdate()->find($sale);
             if (! $record) {
                 return response()->json(['message' => 'Transaction not found.'], 404);
@@ -683,31 +712,83 @@ class DashboardController extends Controller
                 return response()->json(['message' => 'This transaction was already refunded.'], 409);
             }
 
+            // Strict 72-hour (3-day) refund policy from exact purchase timestamp.
+            $refundCutoff = $record->created_at?->copy()->addHours(72);
+            if ($refundCutoff !== null && now()->greaterThan($refundCutoff)) {
+                return response()->json([
+                    'message' => 'Refund period has expired. Refunds are only valid within 3 days (72 hours) of purchase.',
+                ], 422);
+            }
+
+            $routeToDefect = strcasecmp($refundReason, 'Defective / damaged item') === 0;
+            $receiptNo = 'SS-' . str_pad((string) $record->id, 6, '0', STR_PAD_LEFT);
             $lines = [];
+
             foreach ($record->items as $item) {
-                Product::whereKey($item->product_id)->increment('current_stock', (int) $item->quantity);
+                $qty = (int) $item->quantity;
+                $sourceProduct = $item->product ?? Product::find($item->product_id);
+
+                if ($routeToDefect && $sourceProduct) {
+                    $defectNote = "Refunded defective item ({$receiptNo})";
+                    DefectStockRouter::route(
+                        $user,
+                        $sourceProduct,
+                        $qty,
+                        null,
+                        $sourceProduct->receiving_unit ?: 'piece',
+                        $defectNote
+                    );
+
+                    $currentOnHand = (int) $sourceProduct->current_stock;
+                    StockAdjustment::create([
+                        'product_id' => $sourceProduct->id,
+                        'user_id' => $user->id,
+                        'reason' => 'damaged',
+                        'reason_note' => $defectNote,
+                        'delta' => -$qty,
+                        'stock_before' => $currentOnHand + $qty,
+                        'stock_after' => $currentOnHand,
+                    ]);
+                } else {
+                    Product::whereKey($item->product_id)->increment('current_stock', $qty);
+                }
+
                 $lines[] = [
-                    'name' => $item->product?->name ?? 'Item',
-                    'quantity' => (int) $item->quantity,
+                    'name' => $sourceProduct?->name ?? 'Item',
+                    'quantity' => $qty,
                     'unit_price' => (float) $item->unit_price,
                     'line_total' => (float) $item->line_total,
                 ];
             }
 
-            $record->forceFill([
+            $fill = [
                 'refunded_at' => now(),
                 'refunded_by' => $user->id,
-            ])->save();
+            ];
+            if (Schema::hasColumn('sales', 'refund_method')) {
+                $fill['refund_method'] = $refundMethod;
+            }
+            if (Schema::hasColumn('sales', 'refund_reason')) {
+                $fill['refund_reason'] = $refundReason;
+            }
+            $record->forceFill($fill)->save();
+            $record->setAttribute('refund_method', $refundMethod);
+            $record->setAttribute('refund_reason', $refundReason);
 
-            ActivityLogger::safe(fn () => ActivityLogger::saleRefunded($user, $record, $lines));
+            ActivityLogger::safe(fn () => ActivityLogger::saleRefunded($user, $record, $lines, $routeToDefect));
 
-            $method = $record->payment_method ?? 'cash';
+            $methodLabel = $refundMethod === 'gcash' ? 'GCash' : 'Cash';
+            $stockActionMsg = $routeToDefect
+                ? 'Defective items were moved to Defect Items.'
+                : 'Items were returned to stock.';
 
             return response()->json([
-                'message' => 'Transaction refunded. Items were returned to stock.'
-                    . ($method === 'gcash' ? ' Remember to return the GCash payment to the customer.' : ''),
+                'message' => "Transaction refunded via {$methodLabel}. {$stockActionMsg}",
                 'sale_id' => $record->id,
-                'payment_method' => $method,
+                'payment_method' => $record->payment_method ?? 'cash',
+                'refund_method' => $refundMethod,
+                'refund_reason' => $refundReason,
+                'routed_to_defect' => $routeToDefect,
                 'returned_lines' => count($lines),
                 'returned_units' => array_sum(array_column($lines, 'quantity')),
             ]);
