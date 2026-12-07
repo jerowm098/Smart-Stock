@@ -113,7 +113,7 @@ class SupplierController extends Controller
     }
 
     /**
-     * Soft-delete (deactivate) a supplier.
+     * Hard-delete a supplier.
      */
     public function destroy(int $id): JsonResponse
     {
@@ -128,26 +128,13 @@ class SupplierController extends Controller
             return response()->json(['message' => 'Supplier not found.'], 404);
         }
 
-        $affectedIds = StockIn::where('supplier_id', $supplier->id)
-            ->distinct()
-            ->pluck('product_id');
-
-        $supplier->update(['is_active' => false]);
-
-        $deactivatedProducts = 0;
-        if ($affectedIds->isNotEmpty()) {
-            $deactivatedProducts = Product::whereIn('id', $affectedIds)
-                ->where('is_active', true)
-                ->update(['is_active' => false]);
-        }
-
         ActivityLogger::safe(fn () => ActivityLogger::supplierRemoved($user, $supplier));
 
+        $supplier->delete();
+
         return response()->json([
-            'message' => $deactivatedProducts > 0
-                ? "Supplier deleted. {$deactivatedProducts} linked product(s) deactivated."
-                : 'Supplier deleted successfully.',
-            'affected_products' => $deactivatedProducts,
+            'message' => 'Supplier permanently deleted.',
+            'affected_products' => 0,
         ]);
     }
 
@@ -216,7 +203,7 @@ class SupplierController extends Controller
     }
 
     /**
-     * Soft-delete (deactivate) all active suppliers.
+     * Hard-delete all suppliers.
      */
     public function destroyAll(): JsonResponse
     {
@@ -225,31 +212,17 @@ class SupplierController extends Controller
             return response()->json(['message' => 'Authentication required.'], 401);
         }
 
-        $activeIds = Supplier::active()->pluck('id');
-        $count = $activeIds->count();
+        $count = Supplier::count();
 
         if ($count === 0) {
-            return response()->json(['message' => 'No active suppliers to delete.', 'affected_products' => 0]);
+            return response()->json(['message' => 'No suppliers to delete.', 'affected_products' => 0]);
         }
 
-        $affectedIds = StockIn::whereIn('supplier_id', $activeIds)
-            ->distinct()
-            ->pluck('product_id');
-
-        Supplier::whereIn('id', $activeIds)->update(['is_active' => false]);
-
-        $deactivatedProducts = 0;
-        if ($affectedIds->isNotEmpty()) {
-            $deactivatedProducts = Product::whereIn('id', $affectedIds)
-                ->where('is_active', true)
-                ->update(['is_active' => false]);
-        }
+        Supplier::query()->delete();
 
         return response()->json([
-            'message' => $deactivatedProducts > 0
-                ? "All suppliers removed ({$count}). {$deactivatedProducts} linked product(s) deactivated."
-                : "All suppliers removed ({$count}).",
-            'affected_products' => $deactivatedProducts,
+            'message' => "All suppliers permanently deleted ({$count}).",
+            'affected_products' => 0,
         ]);
     }
 

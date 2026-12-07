@@ -86,7 +86,10 @@ Route::middleware('auth')->group(function () {
     // API routes — read-only for cashier, write ops admin-only per BRD
     Route::post('/api/inventory/add', [InventoryController::class, 'store'])->name('inventory.add')->middleware(EnsureUserIsAdmin::class);
     Route::put('/api/inventory/update', [InventoryController::class, 'updateProduct'])->name('inventory.update.product')->middleware(EnsureUserIsAdmin::class);
-    Route::put('/api/inventory/{product}', [InventoryController::class, 'update'])->name('inventory.update')->middleware(EnsureUserIsAdmin::class);
+    Route::put('/api/inventory/{product}', [InventoryController::class, 'update'])
+        ->where('product', '[0-9]{1,18}')
+        ->name('inventory.update')
+        ->middleware(EnsureUserIsAdmin::class);
 
     // BRD (Account Management / Inventory) Security: "No Staff account shall be
     // able to read or modify Admin dashboard data by any route, including direct
@@ -110,7 +113,10 @@ Route::middleware('auth')->group(function () {
         ->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/inventory/seed', [InventoryController::class, 'seed'])->name('inventory.seed')->middleware(EnsureUserIsAdmin::class);
     Route::delete('/api/inventory', [InventoryController::class, 'destroyAll'])->name('inventory.destroyAll')->middleware(EnsureUserIsAdmin::class);
-    Route::delete('/api/inventory/{product}', [InventoryController::class, 'destroy'])->name('inventory.destroy')->middleware(EnsureUserIsAdmin::class);
+    Route::delete('/api/inventory/{product}', [InventoryController::class, 'destroy'])
+        ->where('product', '[0-9]{1,18}')
+        ->name('inventory.destroy')
+        ->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/inventory/adjust', [InventoryController::class, 'adjustStock'])
         ->name('inventory.adjust')
         ->middleware(EnsureUserIsAdmin::class);
@@ -206,12 +212,12 @@ Route::middleware('auth')->group(function () {
     Route::post('/api/users', [UserController::class, 'store'])->name('users.store')->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/users/seed', [UserController::class, 'seed'])->name('users.seed')->middleware(EnsureUserIsAdmin::class);
     Route::delete('/api/users', [UserController::class, 'destroyAll'])->name('users.destroyAll')->middleware(EnsureUserIsAdmin::class);
-    Route::put('/api/users/{user}', [UserController::class, 'update'])->name('users.update')->middleware(EnsureUserIsAdmin::class);
-    Route::post('/api/users/{user}/deactivate', [UserController::class, 'deactivate'])->name('users.deactivate')->middleware(EnsureUserIsAdmin::class);
-    Route::post('/api/users/{user}/activate', [UserController::class, 'activate'])->name('users.activate')->middleware(EnsureUserIsAdmin::class);
+    Route::put('/api/users/{user}', [UserController::class, 'update'])->where('user', '[0-9]{1,18}')->name('users.update')->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/users/{user}/deactivate', [UserController::class, 'deactivate'])->where('user', '[0-9]{1,18}')->name('users.deactivate')->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/users/{user}/activate', [UserController::class, 'activate'])->where('user', '[0-9]{1,18}')->name('users.activate')->middleware(EnsureUserIsAdmin::class);
     // BRD Constraint: "No external email service integration; all password
     // resets must be done manually by the Admin within the system."
-    Route::post('/api/users/{user}/reset-password', [UserController::class, 'resetPassword'])->name('user.reset-password')->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/users/{user}/reset-password', [UserController::class, 'resetPassword'])->where('user', '[0-9]{1,18}')->name('user.reset-password')->middleware(EnsureUserIsAdmin::class);
 
     // Order Suggestions API (Admin only) — BRD (Demand Forecasting)
     // BRD Security: "Any attempt to access the suggestion export endpoint
@@ -226,9 +232,11 @@ Route::middleware('auth')->group(function () {
         ->name('dashboard.orderSuggestions.destroyAll')
         ->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/dashboard/order-suggestions/{id}/ordered', [TransactionSuggestionController::class, 'markOrdered'])
+        ->where('id', '[0-9]{1,18}')
         ->name('dashboard.orderSuggestions.ordered')
         ->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/dashboard/order-suggestions/{id}/dismiss', [TransactionSuggestionController::class, 'dismiss'])
+        ->where('id', '[0-9]{1,18}')
         ->name('dashboard.orderSuggestions.dismiss')
         ->middleware(EnsureUserIsAdmin::class);
     Route::get('/api/dashboard/order-suggestions/export', [TransactionSuggestionController::class, 'export'])
@@ -243,6 +251,7 @@ Route::middleware('auth')->group(function () {
         ->name('suppliers.store')
         ->middleware(EnsureUserIsAdmin::class);
     Route::put('/api/suppliers/{id}', [SupplierController::class, 'update'])
+        ->where('id', '[0-9]{1,18}')
         ->name('suppliers.update')
         ->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/suppliers/seed', [SupplierController::class, 'seed'])
@@ -252,6 +261,7 @@ Route::middleware('auth')->group(function () {
         ->name('suppliers.destroyAll')
         ->middleware(EnsureUserIsAdmin::class);
     Route::delete('/api/suppliers/{id}', [SupplierController::class, 'destroy'])
+        ->where('id', '[0-9]{1,18}')
         ->name('suppliers.destroy')
         ->middleware(EnsureUserIsAdmin::class);
 
@@ -269,9 +279,11 @@ Route::middleware('auth')->group(function () {
         ->name('categories.destroyAll')
         ->middleware(EnsureUserIsAdmin::class);
     Route::put('/api/categories/{id}', [CategoryController::class, 'update'])
+        ->where('id', '[0-9]{1,18}')
         ->name('categories.update')
         ->middleware(EnsureUserIsAdmin::class);
     Route::delete('/api/categories/{id}', [CategoryController::class, 'destroy'])
+        ->where('id', '[0-9]{1,18}')
         ->name('categories.destroy')
         ->middleware(EnsureUserIsAdmin::class);
 
@@ -291,7 +303,7 @@ Route::middleware('auth')->group(function () {
         ->name('dashboard.transactions.destroyAll')
         ->middleware(EnsureUserIsAdmin::class);
     Route::post('/api/dashboard/transactions/{sale}/refund', [DashboardController::class, 'refundTransaction'])
-        ->whereNumber('sale')
+        ->where('sale', '[0-9]{1,18}')
         ->name('dashboard.transactions.refund')
         ->middleware(EnsureUserIsAdmin::class);
     // SS-25 / SS-34: downloadable transaction summary CSV (Admin only)

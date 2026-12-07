@@ -31,12 +31,12 @@ class ProductSuggestionController extends Controller
         }
 
         $validated = $request->validate([
-            'name'            => ['required', 'string', 'max:255'],
-            'spec'            => ['nullable', 'string', 'max:40'],
-            'sku'             => ['nullable', 'string', 'max:50'],
-            'category'        => ['nullable', 'string', 'max:100'],
-            'unit'            => ['nullable', 'string', 'max:30'],
-            'receiving_unit'  => ['nullable', 'string', 'max:30'],
+            'name'            => ['required', 'string', 'max:255', 'regex:/^[\pL\pN\s\.\-\(\)\/,&#+x"\'°]+$/u'],
+            'spec'            => ['nullable', 'string', 'max:40', 'regex:/^[\pL\pN\s\.\-\(\)\/#x"\'°]+$/u'],
+            'sku'             => ['nullable', 'string', 'max:50', 'regex:/^[A-Za-z0-9\-_]+$/'],
+            'category'        => ['nullable', 'string', 'max:100', 'regex:/^[\pL\pN\s\.\-\(\)&,\/]+$/u'],
+            'unit'            => ['nullable', 'string', 'max:30', 'regex:/^[\pL\pN\s\.\-\(\)%]+$/u'],
+            'receiving_unit'  => ['nullable', 'string', 'max:30', 'regex:/^[\pL\pN\s\.\-\(\)%]+$/u'],
         ]);
 
         $unit = $validated['unit'] ?? ($validated['receiving_unit'] ?? null);

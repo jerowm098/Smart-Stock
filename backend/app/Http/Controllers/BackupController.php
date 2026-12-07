@@ -106,6 +106,15 @@ class BackupController extends Controller
             return response()->json(['message' => 'Unauthenticated'], 401);
         }
 
+        // Validate inputs BEFORE acquiring the dedup lock so invalid requests
+        // always return a deterministic 422 instead of 409 on back-to-back calls.
+        $validated = $request->validate([
+            'keep' => ['nullable', 'integer', 'min:1', 'max:30'],
+            'range' => ['nullable', 'string', 'in:all,1d,1w,1m,custom'],
+            'from' => ['nullable', 'date'],
+            'to' => ['nullable', 'date', 'after_or_equal:from'],
+        ]);
+
         // Prevent duplicate back-to-back backup runs from accidental double-clicks.
         $lockKey = 'backup_run_dedup:' . $user->id;
         if (! Cache::add($lockKey, true, now()->addSeconds(5))) {
@@ -113,13 +122,6 @@ class BackupController extends Controller
                 'message' => 'A backup was just created. Please wait a few seconds before running another backup.',
             ], 409);
         }
-
-        $validated = $request->validate([
-            'keep' => ['nullable', 'integer', 'min:1', 'max:30'],
-            'range' => ['nullable', 'string', 'in:all,1d,1w,1m,custom'],
-            'from' => ['nullable', 'date'],
-            'to' => ['nullable', 'date', 'after_or_equal:from'],
-        ]);
 
         $keep = (int) ($validated['keep'] ?? 7);
         $range = $validated['range'] ?? 'all';

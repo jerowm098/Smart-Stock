@@ -49,7 +49,7 @@ class SS_134_EditAndDeactivateAccountsTest extends TestCase
         $this->actingAs($admin)->postJson("/api/users/{$staff->id}/deactivate")
             ->assertOk();
 
-        $this->assertFalse((bool) $staff->fresh()->is_active);
+        $this->assertNull($staff->fresh());
 
         // Deactivated user cannot sign in
         $this->postJson('/api/auth/logout');
