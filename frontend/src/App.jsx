@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { Route, Routes } from 'react-router-dom';
 import { ProtectedRoute, RequireRole } from './components/Guards.jsx';
 import { PageLoadbarProvider } from './components/PageLoadbar.jsx';
+import PullToRefresh from './components/PullToRefresh.jsx';
 import AppLayout from './layouts/AppLayout.jsx';
 import Home from './pages/Home.jsx';
 import Login from './pages/Login.jsx';
@@ -28,6 +29,7 @@ export default function App() {
 
     return (
         <PageLoadbarProvider>
+            <PullToRefresh />
             <Routes>
                 <Route path="/" element={<Home />} />
                 <Route path="/login" element={<Login />} />
