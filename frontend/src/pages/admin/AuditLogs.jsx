@@ -7,24 +7,42 @@ import { get } from '../../lib/api.js';
 
 const PER_PAGE = 6;
 
-const MODULES = [
-    { value: '', label: 'All modules' },
-    { value: 'session', label: 'Sessions' },
-    { value: 'stock', label: 'Stock Inventory' },
-    { value: 'product', label: 'Products' },
-    { value: 'category', label: 'Categories' },
-    { value: 'supplier', label: 'Suppliers' },
-    { value: 'transaction', label: 'Transactions' },
-    { value: 'suggestion', label: 'Order Suggestions' },
-    { value: 'user', label: 'Users' },
-    { value: 'backup', label: 'Backups' },
+const ADMIN_GROUPS = [
+    { key: 'all', label: 'All Events', defaultModule: '' },
+    { key: 'auth', label: 'Login & Auth Events', defaultModule: 'auth' },
+    { key: 'dashboard', label: 'Dashboard Events', defaultModule: 'dashboard' },
 ];
 
-const CASHIER_MODULES = [
-    { value: '', label: 'All modules' },
-    { value: 'session', label: 'Sessions' },
-    { value: 'transaction', label: 'Transactions' },
-    { value: 'user', label: 'Users' },
+const CASHIER_GROUPS = [
+    { key: 'all', label: 'All Events', defaultModule: '' },
+    { key: 'auth', label: 'Login & Auth Events', defaultModule: 'auth' },
+    { key: 'dashboard', label: 'POS & Account', defaultModule: 'dashboard' },
+];
+
+const AUTH_INNER_TABS = [
+    { value: 'auth', label: 'All Auth' },
+    { value: 'auth_login', label: 'Sign In' },
+    { value: 'auth_login_failed', label: 'Failed Attempts' },
+    { value: 'auth_logout', label: 'Sign Out' },
+    { value: 'reset', label: 'Password Reset' },
+];
+
+const ADMIN_DASHBOARD_TABS = [
+    { value: 'dashboard', label: 'All Dashboard' },
+    { value: 'stock', label: 'Stock Inventory' },
+    { value: 'product', label: 'Products' },
+    { value: 'transaction', label: 'POS & Sales' },
+    { value: 'category', label: 'Categories' },
+    { value: 'supplier', label: 'Suppliers' },
+    { value: 'suggestion', label: 'Order Suggestions' },
+    { value: 'user', label: 'Users & Account' },
+    { value: 'backup', label: 'Backups & System' },
+];
+
+const CASHIER_DASHBOARD_TABS = [
+    { value: 'dashboard', label: 'All POS & Account' },
+    { value: 'transaction', label: 'POS & Sales' },
+    { value: 'user', label: 'Users & Account' },
 ];
 
 const SORT_FIELDS = {
@@ -58,7 +76,8 @@ function activityChanges(item) {
 
 export default function AuditLogs({ scope = 'admin' }) {
     const isCashier = scope === 'cashier';
-    const moduleOptions = isCashier ? CASHIER_MODULES : MODULES;
+    const mainGroups = isCashier ? CASHIER_GROUPS : ADMIN_GROUPS;
+    const [mainGroup, setMainGroup] = useState('all');
     const [logs, setLogs] = useState([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
@@ -161,15 +180,52 @@ export default function AuditLogs({ scope = 'admin' }) {
         });
     }, [logs, sortBy, sortDir]);
 
-    const hasActiveFilters = Boolean(searchInput.trim() || moduleFilter || dateFrom || dateTo);
+    const innerTabs = mainGroup === 'auth'
+        ? AUTH_INNER_TABS
+        : mainGroup === 'dashboard'
+            ? (isCashier ? CASHIER_DASHBOARD_TABS : ADMIN_DASHBOARD_TABS)
+            : [];
+
+    const hasActiveFilters = Boolean(searchInput.trim() || mainGroup !== 'all' || moduleFilter || dateFrom || dateTo);
+
+    function selectMainGroup(group) {
+        setMainGroup(group.key);
+        setModuleFilter(group.defaultModule);
+        setPage(1);
+    }
 
     function clearFilters() {
         setSearchInput('');
         setSearch('');
+        setMainGroup('all');
         setModuleFilter('');
         setDateFrom('');
         setDateTo('');
         setPage(1);
+    }
+
+    function handleExportCsv() {
+        setExporting(true);
+        const params = new URLSearchParams();
+        if (search) params.set('search', search);
+        if (moduleFilter) params.set('module', moduleFilter);
+        if (dateFrom) params.set('date_from', dateFrom);
+        if (dateTo) params.set('date_to', dateTo);
+
+        const base = isCashier ? '/api/cashier/activity/logs/export' : '/api/activity/logs/export';
+        const url = params.toString() ? `${base}?${params.toString()}` : base;
+
+        const link = document.createElement('a');
+        link.href = url;
+        link.setAttribute('download', '');
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+
+        window.setTimeout(() => {
+            setExporting(false);
+            load(true);
+        }, 700);
     }
 
     function openExportModal() {
@@ -284,6 +340,7 @@ export default function AuditLogs({ scope = 'admin' }) {
         }
     }
 
+
     return (
         <div className="page">
             <section className="page-hero">
@@ -360,15 +417,42 @@ export default function AuditLogs({ scope = 'admin' }) {
                 </section>
             ) : (
                 <div className="page-body">
+                    <section className="card panel panel-add">
+                        <div className="panel-head">
+                            <div>
+                                <h3>Export Audit Logs</h3>
+                                <p className="muted">Download the currently filtered audit trail as a CSV or Excel report.</p>
+                            </div>
+                            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                <button
+                                    type="button"
+                                    className="btn btn-ghost"
+                                    disabled={exporting}
+                                    onClick={handleExportCsv}
+                                >
+                                    {exporting ? 'Exporting…' : 'Export CSV'}
+                                </button>
+                                <button
+                                    type="button"
+                                    className="btn btn-primary"
+                                    disabled={exporting}
+                                    onClick={openExportModal}
+                                >
+                                    Export Excel
+                                </button>
+                            </div>
+                        </div>
+                    </section>
+
                     <section className="card padded">
                         <div className="filter-head">
                             <div>
                                 <h3>Search &amp; Filter Options</h3>
-                                <p className="muted">Filter audit entries by keyword, target module, or date range.</p>
+                                <p className="muted">Filter audit entries by keyword or date range.</p>
                             </div>
                         </div>
                         <div className="filter-shell">
-                            <div className="filter-grid">
+                            <div className="filter-grid filter-grid-2">
                                 <label className="field">
                                     <span>Search</span>
                                     <input
@@ -377,20 +461,6 @@ export default function AuditLogs({ scope = 'admin' }) {
                                         onChange={(e) => setSearchInput(e.target.value)}
                                         placeholder="Action, user, or item..."
                                     />
-                                </label>
-                                <label className="field">
-                                    <span>Target module</span>
-                                    <select
-                                        value={moduleFilter}
-                                        onChange={(e) => {
-                                            setModuleFilter(e.target.value);
-                                            setPage(1);
-                                        }}
-                                    >
-                                        {moduleOptions.map((m) => (
-                                            <option key={m.value} value={m.value}>{m.label}</option>
-                                        ))}
-                                    </select>
                                 </label>
                                 <label className="field">
                                     <span>From date</span>
@@ -429,20 +499,55 @@ export default function AuditLogs({ scope = 'admin' }) {
                         </div>
                     </section>
 
+                    <section className="card padded audit-switcher-card">
+                        <div className="audit-main-switch" role="tablist" aria-label="Audit log event groups">
+                            {mainGroups.map((group) => {
+                                const active = mainGroup === group.key;
+                                return (
+                                    <button
+                                        key={group.key}
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={active}
+                                        className={`btn ${active ? 'btn-primary' : 'btn-ghost'} audit-group-btn`}
+                                        onClick={() => selectMainGroup(group)}
+                                    >
+                                        {group.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        {innerTabs.length > 0 && (
+                            <div className="mode-tabs audit-inner-tabs" role="tablist" aria-label="Audit log sub-categories">
+                                {innerTabs.map((tab) => {
+                                    const active = moduleFilter === tab.value;
+                                    return (
+                                        <button
+                                            key={tab.value}
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={active}
+                                            className={`mode-tab${active ? ' is-active' : ''}`}
+                                            onClick={() => {
+                                                setModuleFilter(tab.value);
+                                                setPage(1);
+                                            }}
+                                        >
+                                            {tab.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </section>
+
                     <section className="card padded">
                         <div className="filter-head">
                             <div>
                                 <h3>System Audit Trail</h3>
-                                <p className="muted">Every logged create, update, stock movement, session, and administrative action.</p>
+                                <p className="muted">Every logged create, update, stock movement, and administrative action.</p>
                             </div>
-                            <button
-                                type="button"
-                                className="btn btn-primary"
-                                disabled={loading || exporting}
-                                onClick={openExportModal}
-                            >
-                                {exporting ? 'Exporting…' : 'Export Excel'}
-                            </button>
                         </div>
                         <div className="table-shell">
                             <div className="table-wrap">

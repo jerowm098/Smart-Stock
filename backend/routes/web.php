@@ -127,9 +127,12 @@ Route::middleware(['auth', EnsureAccountSetupComplete::class])->group(function (
     Route::get('/api/activity/recent', [ActivityLogController::class, 'recent'])
         ->name('activity.recent')
         ->middleware(EnsureUserIsAdmin::class);
-    // SS-24 / SS-107: centralized Audit Logs table with date-range & module filters
+    // SS-24 / SS-107: centralized Audit Logs table & CSV export with date-range & module filters
     Route::get('/api/activity/logs', [ActivityLogController::class, 'logs'])
         ->name('activity.logs')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::get('/api/activity/logs/export', [ActivityLogController::class, 'export'])
+        ->name('activity.logs.export')
         ->middleware(EnsureUserIsAdmin::class);
     // Destructive: clears a page-scoped slice of the feed (?actions=...).
     Route::delete('/api/activity/recent', [ActivityLogController::class, 'clear'])
@@ -169,6 +172,9 @@ Route::middleware(['auth', EnsureAccountSetupComplete::class])->group(function (
         ->middleware(EnsureUserIsCashier::class);
     Route::get('/api/cashier/activity/logs', [ActivityLogController::class, 'cashierLogs'])
         ->name('cashier.activity.logs')
+        ->middleware(EnsureUserIsCashier::class);
+    Route::get('/api/cashier/activity/logs/export', [ActivityLogController::class, 'cashierExport'])
+        ->name('cashier.activity.logs.export')
         ->middleware(EnsureUserIsCashier::class);
     Route::get('/api/cashier/transactions', [DashboardController::class, 'cashierTransactionHistory'])
         ->name('cashier.transactions')

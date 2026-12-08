@@ -5630,3 +5630,52 @@ body,
         right: 8px;
     }
 }
+
+/* --------------------------------------------------------------------------
+   Audit Logs 2-Level Switcher (Main Event Buttons + Dynamic Inner Tabs)
+   -------------------------------------------------------------------------- */
+.audit-switcher-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-block: 14px;
+}
+
+.audit-main-switch {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.audit-group-btn {
+    padding: 8px 14px;
+    font-size: 13.5px;
+    font-weight: 600;
+}
+
+.audit-inner-tabs {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+}
+
+.audit-inner-tabs .mode-tab {
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+@media (max-width: 520px) {
+    .audit-main-switch {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
+    }
+
+    .audit-group-btn {
+        width: 100%;
+        justify-content: center;
+    }
+}

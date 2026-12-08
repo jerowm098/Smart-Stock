@@ -853,4 +853,206 @@ class ActivityLogger
             ],
         ]);
     }
+
+    public static function authLogin(User $user, ?string $ip = null): void
+    {
+        $role = $user->role === 'admin' ? 'Admin' : 'Cashier';
+        self::log($user, 'auth_login', "Signed in as {$user->username} ({$role})", [
+            'subject_type' => 'auth',
+            'subject_id' => $user->id,
+            'subject_name' => $user->username,
+            'meta' => [
+                'ip' => $ip,
+                'changes' => array_values(array_filter([
+                    ['field' => 'account', 'text' => "Account {$user->name} (@{$user->username})"],
+                    ['field' => 'role', 'text' => "Role {$role}"],
+                    $ip ? ['field' => 'ip', 'text' => "IP {$ip}"] : null,
+                ])),
+            ],
+        ]);
+    }
+
+    public static function authLoginFailed(string $identifier, string $reason, ?User $user = null, ?string $ip = null): void
+    {
+        $safeId = mb_substr(trim($identifier), 0, 100);
+        ActivityLog::create([
+            'user_id' => $user?->id,
+            'action' => 'auth_login_failed',
+            'description' => "Failed sign-in attempt for \"{$safeId}\" ({$reason})",
+            'subject_type' => 'auth',
+            'subject_id' => $user?->id,
+            'subject_name' => $safeId,
+            'meta' => [
+                'reason' => $reason,
+                'ip' => $ip,
+                'changes' => array_values(array_filter([
+                    ['field' => 'identifier', 'text' => "Attempted identifier {$safeId}"],
+                    ['field' => 'reason', 'text' => "Reason {$reason}"],
+                    $ip ? ['field' => 'ip', 'text' => "IP {$ip}"] : null,
+                ])),
+            ],
+        ]);
+    }
+
+    public static function authLogout(User $user, ?string $ip = null): void
+    {
+        self::log($user, 'auth_logout', "Signed out ({$user->username})", [
+            'subject_type' => 'auth',
+            'subject_id' => $user->id,
+            'subject_name' => $user->username,
+            'meta' => [
+                'ip' => $ip,
+                'changes' => array_values(array_filter([
+                    ['field' => 'account', 'text' => "Signed out {$user->name} (@{$user->username})"],
+                    $ip ? ['field' => 'ip', 'text' => "IP {$ip}"] : null,
+                ])),
+            ],
+        ]);
+    }
+
+    public static function passwordResetCompleted(User $user, ?string $ip = null): void
+    {
+        self::log($user, 'password_reset_completed', "Completed password reset for {$user->username}", [
+            'subject_type' => 'auth',
+            'subject_id' => $user->id,
+            'subject_name' => $user->username,
+            'meta' => [
+                'ip' => $ip,
+                'changes' => array_values(array_filter([
+                    ['field' => 'password', 'text' => "Password updated for {$user->name} (@{$user->username})"],
+                    $ip ? ['field' => 'ip', 'text' => "IP {$ip}"] : null,
+                ])),
+            ],
+        ]);
+    }
+
+    public static function passwordResetFailed(string $reason, ?User $user = null, ?string $ip = null): void
+    {
+        ActivityLog::create([
+            'user_id' => $user?->id,
+            'action' => 'password_reset_failed',
+            'description' => "Failed password reset attempt ({$reason})",
+            'subject_type' => 'auth',
+            'subject_id' => $user?->id,
+            'subject_name' => $user?->username ?? 'reset-token',
+            'meta' => [
+                'reason' => $reason,
+                'ip' => $ip,
+                'changes' => array_values(array_filter([
+                    ['field' => 'reason', 'text' => "Reason {$reason}"],
+                    $ip ? ['field' => 'ip', 'text' => "IP {$ip}"] : null,
+                ])),
+            ],
+        ]);
+    }
+
+    public static function suggestionForecastRun(User $actor, int $generatedCount): void
+    {
+        self::log($actor, 'suggestion_forecast_run', "Ran demand forecast ({$generatedCount} suggestions)", [
+            'subject_type' => 'suggestion',
+            'subject_name' => 'Demand Forecast',
+            'meta' => [
+                'generated' => $generatedCount,
+                'changes' => [
+                    ['field' => 'forecast', 'text' => "Generated {$generatedCount} order suggestion(s)"],
+                ],
+            ],
+        ]);
+    }
+
+    public static function suggestionExported(User $actor, int $rowCount): void
+    {
+        self::log($actor, 'suggestion_exported', "Exported {$rowCount} order suggestion(s) to CSV", [
+            'subject_type' => 'suggestion',
+            'subject_name' => 'Order Suggestions CSV',
+            'meta' => [
+                'rows' => $rowCount,
+                'changes' => [
+                    ['field' => 'export', 'text' => "Downloaded CSV with {$rowCount} row(s)"],
+                ],
+            ],
+        ]);
+    }
+
+    public static function accountUpdated(User $actor, array $changes): void
+    {
+        if ($changes === []) {
+            return;
+        }
+        $parts = array_map(fn (array $c) => $c['text'], $changes);
+        self::log($actor, 'account_updated', "Updated own account: ".implode('; ', $parts), [
+            'subject_type' => 'user',
+            'subject_id' => $actor->id,
+            'subject_name' => $actor->username,
+            'meta' => ['changes' => $changes],
+        ]);
+    }
+
+    public static function defaultCashierUpdated(User $actor, string $cashierName): void
+    {
+        self::log($actor, 'account_default_cashier_updated', "Updated default cashier ({$cashierName})", [
+            'subject_type' => 'user',
+            'subject_name' => $cashierName,
+            'meta' => [
+                'changes' => [
+                    ['field' => 'default_cashier', 'text' => "Updated default cashier account {$cashierName}"],
+                ],
+            ],
+        ]);
+    }
+
+    public static function systemBackupRestored(User $actor, string $filename): void
+    {
+        self::log($actor, 'system_backup_restored', "Restored system backup {$filename}", [
+            'subject_type' => 'backup',
+            'subject_name' => $filename,
+            'meta' => [
+                'changes' => [
+                    ['field' => 'restore', 'text' => "Restored snapshot {$filename}"],
+                ],
+            ],
+        ]);
+    }
+
+    public static function systemDatasetImported(User $actor, int $productsCount): void
+    {
+        self::log($actor, 'system_dataset_imported', "Imported seed dataset ({$productsCount} products)", [
+            'subject_type' => 'system',
+            'subject_name' => 'Seed Dataset',
+            'meta' => [
+                'changes' => [
+                    ['field' => 'import', 'text' => "Imported {$productsCount} products and sample records"],
+                ],
+            ],
+        ]);
+    }
+
+    public static function systemDataCleared(User $actor): void
+    {
+        self::log($actor, 'system_data_cleared', 'Cleared system operational data', [
+            'subject_type' => 'system',
+            'subject_name' => 'System Reset',
+            'meta' => [
+                'changes' => [
+                    ['field' => 'reset', 'text' => 'Cleared operational inventory and sales records'],
+                ],
+            ],
+        ]);
+    }
+
+    public static function auditExported(User $actor, int $rowCount, ?string $module = null): void
+    {
+        $scopeLabel = $module ? " ({$module})" : ' (all modules)';
+        self::log($actor, 'audit_exported', "Exported {$rowCount} audit log(s) to CSV{$scopeLabel}", [
+            'subject_type' => 'system',
+            'subject_name' => 'Audit Logs CSV',
+            'meta' => [
+                'rows' => $rowCount,
+                'module' => $module,
+                'changes' => [
+                    ['field' => 'export', 'text' => "Exported {$rowCount} audit log row(s){$scopeLabel}"],
+                ],
+            ],
+        ]);
+    }
 }
