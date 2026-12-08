@@ -5490,3 +5490,49 @@ body,
         max-height: calc(100dvh - 12px);
     }
 }
+
+/* --------------------------------------------------------------------------
+   Mobile Pull-to-Refresh (Single Clean Refresh Icon — no outer border ring)
+   -------------------------------------------------------------------------- */
+html,
+body,
+.content-scroll,
+.landing-scroll {
+    overscroll-behavior-y: contain;
+}
+
+.ptr-indicator {
+    position: fixed;
+    top: 12px;
+    left: 50%;
+    z-index: 220;
+    pointer-events: none;
+    color: var(--primary);
+    will-change: transform, opacity;
+    transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ptr-indicator.is-visible:not(.is-refreshing) {
+    transition: none;
+}
+
+.ptr-spinner-svg {
+    width: 28px;
+    height: 28px;
+    display: block;
+    filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.22));
+}
+
+.ptr-indicator.is-refreshing .ptr-spinner-svg {
+    animation: ptr-spin 0.72s linear infinite;
+}
+
+@keyframes ptr-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+.content-scroll,
+.landing-scroll {
+    -webkit-overflow-scrolling: touch;
+}
