@@ -80,8 +80,17 @@ export default function ResetPassword() {
                 </aside>
 
                 <main className="auth-main">
-                    <div className="auth-theme-toggle">
-                        <ThemeToggle />
+                    <div className="auth-main-topbar">
+                        <Link to="/" className="brand brand-inline auth-mobile-brand" aria-label="Smart-Stock Home">
+                            <span className="brand-mark">SS</span>
+                            <span className="brand-text">
+                                <strong>Smart-Stock</strong>
+                                <small>Intelligent Inventory</small>
+                            </span>
+                        </Link>
+                        <div className="auth-theme-toggle">
+                            <ThemeToggle />
+                        </div>
                     </div>
                     <header className="auth-main-head">
                         <h1>Reset password</h1>

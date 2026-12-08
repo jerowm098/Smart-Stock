@@ -75,11 +75,19 @@ class AuthController extends Controller
         ]);
 
         $validated = $request->validate([
-            'username' => 'required|string',
-            'password' => 'required|string|min:6',
+            'username' => 'required|string|max:30',
+            'password' => 'required|string|min:6|max:30',
         ]);
 
-        $user = $this->findAuthenticatable($validated['username']);
+        $identifier = trim((string) $validated['username']);
+        $emojiPattern = '/[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{FE0F}\x{200D}]/u';
+        if (preg_match($emojiPattern, $identifier) || preg_match($emojiPattern, (string) $validated['password'])) {
+            return response()->json([
+                'message' => 'Emojis are not allowed in login credentials.',
+            ], 422);
+        }
+
+        $user = $this->findAuthenticatable($identifier);
 
         // Security hardening: laging mag-bcrypt check kahit walang user, para
         // pareho ang response time ng "walang ganitong username" at "maling
@@ -90,6 +98,16 @@ class AuthController extends Controller
         );
 
         if (! $user || (! $user->isActive() && ! $user->password_setup_pending) || ! $passwordOk) {
+            $reason = ! $user
+                ? 'Unknown account'
+                : ((! $user->isActive() && ! $user->password_setup_pending) ? 'Deactivated account' : 'Invalid password');
+            ActivityLogger::safe(fn () => ActivityLogger::authLoginFailed(
+                (string) $validated['username'],
+                $reason,
+                $user,
+                $request->ip()
+            ));
+
             return response()->json([
                 'message' => 'The provided credentials do not match our records.',
             ], 401);
@@ -156,13 +174,20 @@ class AuthController extends Controller
         }
 
         $validated = $request->validate([
-            'email' => ['required', 'email', 'max:255'],
+            'email' => ['required', 'email', 'max:30'],
         ], [
             'email.required' => 'Please enter your email address.',
             'email.email' => 'Please enter a valid email address.',
+            'email.max' => 'Email address cannot exceed 30 characters.',
         ]);
 
         $email = strtolower(trim($validated['email']));
+        $emojiPattern = '/[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{FE0F}\x{200D}]/u';
+        if (preg_match($emojiPattern, $email)) {
+            return response()->json([
+                'message' => 'Emojis are not allowed in email address.',
+            ], 422);
+        }
         $user = User::whereRaw('LOWER(email) = ?', [$email])->first();
 
         if (! $user) {
@@ -250,6 +275,12 @@ class AuthController extends Controller
         $user = User::where('reset_token', $hashedToken)->first();
 
         if (! $user || (! $user->isActive() && ! $user->password_setup_pending)) {
+            ActivityLogger::safe(fn () => ActivityLogger::passwordResetFailed(
+                ! $user ? 'Invalid reset token' : 'Deactivated account',
+                $user,
+                $request->ip()
+            ));
+
             return response()->json([
                 'message' => 'This password reset token is invalid.',
             ], 422);
@@ -260,6 +291,12 @@ class AuthController extends Controller
                 'reset_token' => null,
                 'reset_token_expires_at' => null,
             ])->save();
+
+            ActivityLogger::safe(fn () => ActivityLogger::passwordResetFailed(
+                'Expired reset token',
+                $user,
+                $request->ip()
+            ));
 
             return response()->json([
                 'message' => 'This password reset token has expired. Please request a new one.',
@@ -286,6 +323,8 @@ class AuthController extends Controller
             'password_setup_pending' => false,
             'is_active' => true,
         ])->save();
+
+        ActivityLogger::safe(fn () => ActivityLogger::passwordResetCompleted($user, $request->ip()));
 
         return response()->json([
             'message' => 'Your password has been reset. You can now sign in with your new password.',

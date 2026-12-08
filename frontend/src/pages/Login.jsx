@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import MessageDialog from '../components/MessageDialog.jsx';
 import ThemeToggle from '../components/ThemeToggle.jsx';
@@ -14,6 +14,33 @@ export default function Login() {
     const [showPassword, setShowPassword] = useState(false);
     const [error, setError] = useState(null);
     const [submitting, setSubmitting] = useState(false);
+    const [limitNotice, setLimitNotice] = useState(null);
+    const usernameInputRef = useRef(null);
+    const passwordInputRef = useRef(null);
+
+    const MAX_LOGIN_CHARS = 30;
+
+    function handleFieldChange(fieldLabel, setter, rawValue, targetRef) {
+        if (rawValue.length > MAX_LOGIN_CHARS) {
+            setter(rawValue.slice(0, MAX_LOGIN_CHARS));
+            setLimitNotice({
+                tone: 'warning',
+                title: 'Character limit reached',
+                description: `${fieldLabel} cannot exceed ${MAX_LOGIN_CHARS} characters. Only the first ${MAX_LOGIN_CHARS} characters were kept.`,
+                refocusRef: targetRef,
+            });
+            return;
+        }
+        setter(rawValue);
+    }
+
+    function closeLimitNotice() {
+        const refocusRef = limitNotice?.refocusRef;
+        setLimitNotice(null);
+        if (refocusRef?.current) {
+            window.setTimeout(() => refocusRef.current?.focus(), 0);
+        }
+    }
 
     if (user) {
         return <Navigate to={user.password_setup_pending ? '/complete-account-setup' : homeFor(user)} replace />;
@@ -67,8 +94,17 @@ export default function Login() {
 
                 {/* Right column — form */}
                 <main className="auth-main">
-                    <div className="auth-theme-toggle">
-                        <ThemeToggle />
+                    <div className="auth-main-topbar">
+                        <Link to="/" className="brand brand-inline auth-mobile-brand" aria-label="Smart-Stock Home">
+                            <span className="brand-mark">SS</span>
+                            <span className="brand-text">
+                                <strong>Smart-Stock</strong>
+                                <small>Intelligent Inventory</small>
+                            </span>
+                        </Link>
+                        <div className="auth-theme-toggle">
+                            <ThemeToggle />
+                        </div>
                     </div>
                     <header className="auth-main-head">
                         <h1>Sign in</h1>
@@ -87,11 +123,12 @@ export default function Login() {
                                 </span>
                                 <input
                                     type="text"
+                                    ref={usernameInputRef}
                                     name="username"
                                     autoComplete="username"
                                     autoFocus
                                     value={username}
-                                    onChange={(event) => setUsername(event.target.value)}
+                                    onChange={(event) => handleFieldChange('Username or email', setUsername, event.target.value, usernameInputRef)}
                                     placeholder="e.g. testadmin or testadmin@gmail.com"
                                     required
                                 />
@@ -103,10 +140,11 @@ export default function Login() {
                             <div className="input-with-action">
                                 <input
                                     type={showPassword ? 'text' : 'password'}
+                                    ref={passwordInputRef}
                                     name="password"
                                     autoComplete="current-password"
                                     value={password}
-                                    onChange={(event) => setPassword(event.target.value)}
+                                    onChange={(event) => handleFieldChange('Password', setPassword, event.target.value, passwordInputRef)}
                                     placeholder="••••••••"
                                     required
                                 />
@@ -142,6 +180,16 @@ export default function Login() {
                     </p>
                 </main>
             </div>
+
+            {limitNotice && (
+                <MessageDialog
+                    tone={limitNotice.tone}
+                    title={limitNotice.title}
+                    description={limitNotice.description}
+                    closeLabel="OK"
+                    onClose={closeLimitNotice}
+                />
+            )}
 
             {signedInElsewhere && (
                 <MessageDialog
