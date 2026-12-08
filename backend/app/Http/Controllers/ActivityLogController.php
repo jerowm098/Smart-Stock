@@ -3,12 +3,56 @@
 namespace App\Http\Controllers;
 
 use App\Models\ActivityLog;
+use App\Services\ActivityLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ActivityLogController extends Controller
 {
+    /**
+     * Canonical Admin module -> action map shared by Audit Logs table & CSV export.
+     */
+    private const ADMIN_MODULE_MAP = [
+        'auth'              => ['auth_login', 'auth_login_failed', 'auth_logout', 'user_logged_in', 'user_logged_out', 'password_reset_requested', 'password_reset_completed', 'password_reset_failed', 'user_password_reset'],
+        'auth_login'        => ['auth_login', 'user_logged_in'],
+        'auth_login_failed' => ['auth_login_failed'],
+        'auth_logout'       => ['auth_logout', 'user_logged_out'],
+        'reset'             => ['password_reset_requested', 'password_reset_completed', 'password_reset_failed', 'user_password_reset'],
+        'dashboard'         => [
+            'stock_received', 'stock_adjusted',
+            'product_created', 'product_updated', 'product_deactivated', 'product_reactivated',
+            'sale_completed', 'sale_refunded', 'transactions_exported',
+            'category_created', 'category_updated', 'category_deleted',
+            'supplier_created', 'supplier_updated', 'supplier_removed',
+            'suggestion_ordered', 'suggestion_dismissed', 'suggestion_forecast_run', 'suggestion_exported',
+            'user_created', 'user_updated', 'user_deactivated', 'user_reactivated', 'account_updated', 'account_default_cashier_updated',
+            'backup_created', 'backup_deleted', 'backup_downloaded', 'system_backup_restored', 'system_dataset_imported', 'system_data_cleared', 'audit_exported',
+        ],
+        'stock'       => ['stock_received', 'stock_adjusted'],
+        'product'     => ['product_created', 'product_updated', 'product_deactivated', 'product_reactivated'],
+        'transaction' => ['sale_completed', 'sale_refunded', 'transactions_exported'],
+        'category'    => ['category_created', 'category_updated', 'category_deleted'],
+        'supplier'    => ['supplier_created', 'supplier_updated', 'supplier_removed'],
+        'suggestion'  => ['suggestion_ordered', 'suggestion_dismissed', 'suggestion_forecast_run', 'suggestion_exported'],
+        'user'        => ['user_created', 'user_updated', 'user_deactivated', 'user_reactivated', 'account_updated', 'account_default_cashier_updated'],
+        'backup'      => ['backup_created', 'backup_deleted', 'backup_downloaded', 'system_backup_restored', 'system_dataset_imported', 'system_data_cleared', 'audit_exported'],
+    ];
+
+    /**
+     * Canonical Cashier module -> action map (own activity only).
+     */
+    private const CASHIER_MODULE_MAP = [
+        'auth'              => ['auth_login', 'auth_login_failed', 'auth_logout', 'user_logged_in', 'user_logged_out', 'password_reset_requested', 'password_reset_completed', 'password_reset_failed', 'user_password_reset'],
+        'auth_login'        => ['auth_login', 'user_logged_in'],
+        'auth_login_failed' => ['auth_login_failed'],
+        'auth_logout'       => ['auth_logout', 'user_logged_out'],
+        'reset'             => ['password_reset_requested', 'password_reset_completed', 'password_reset_failed', 'user_password_reset'],
+        'dashboard'         => ['sale_completed', 'sale_refunded', 'transactions_exported', 'user_updated', 'account_updated', 'audit_exported'],
+        'transaction'       => ['sale_completed', 'sale_refunded', 'transactions_exported'],
+        'user'              => ['user_updated', 'account_updated', 'audit_exported'],
+    ];
     /**
      * Recent Activity feed for the Products page.
      *
@@ -65,11 +109,24 @@ class ActivityLogController extends Controller
                 'user_reactivated',
                 'user_password_reset',
                 'password_reset_requested',
+                'password_reset_completed',
+                'password_reset_failed',
+                'auth_login',
+                'auth_login_failed',
+                'auth_logout',
+                'user_logged_in',
+                'user_logged_out',
+                'suggestion_forecast_run',
+                'suggestion_exported',
+                'account_updated',
+                'account_default_cashier_updated',
                 'backup_created',
                 'backup_deleted',
                 'backup_downloaded',
-                'user_logged_in',
-                'user_logged_out',
+                'system_backup_restored',
+                'system_dataset_imported',
+                'system_data_cleared',
+                'audit_exported',
             ]);
         }
 
@@ -174,17 +231,7 @@ class ActivityLogController extends Controller
         $dateFrom = trim((string) $request->query('date_from', ''));
         $dateTo = trim((string) $request->query('date_to', ''));
 
-        $moduleMap = [
-            'product'     => ['product_created', 'product_updated', 'product_deactivated', 'product_reactivated'],
-            'stock'       => ['stock_received', 'stock_adjusted'],
-            'category'    => ['category_created', 'category_updated', 'category_deleted'],
-            'supplier'    => ['supplier_created', 'supplier_updated', 'supplier_removed'],
-            'transaction' => ['sale_completed', 'sale_refunded', 'transactions_exported'],
-            'suggestion'  => ['suggestion_ordered', 'suggestion_dismissed'],
-            'user'        => ['user_created', 'user_updated', 'user_deactivated', 'user_reactivated', 'user_password_reset', 'password_reset_requested'],
-            'session'     => ['user_logged_in', 'user_logged_out'],
-            'backup'      => ['backup_created', 'backup_deleted', 'backup_downloaded'],
-        ];
+        $moduleMap = self::ADMIN_MODULE_MAP;
 
         $query = ActivityLog::with('user:id,name,role')->latest('id');
 
@@ -219,18 +266,7 @@ class ActivityLogController extends Controller
             ->take($perPage)
             ->get()
             ->map(function (ActivityLog $log) {
-                $moduleLabel = match (true) {
-                    str_starts_with($log->action, 'product_') => 'Products',
-                    str_starts_with($log->action, 'stock_') => 'Stock Inventory',
-                    str_starts_with($log->action, 'category_') => 'Categories',
-                    str_starts_with($log->action, 'supplier_') => 'Suppliers',
-                    str_starts_with($log->action, 'sale_'), str_starts_with($log->action, 'transactions_') => 'Transactions',
-                    str_starts_with($log->action, 'suggestion_') => 'Order Suggestions',
-                    in_array($log->action, ['user_logged_in', 'user_logged_out'], true) => 'Sessions',
-                    str_starts_with($log->action, 'user_') => 'Users',
-                    str_starts_with($log->action, 'backup_') => 'Backups',
-                    default => ucfirst((string) ($log->subject_type ?? 'System')),
-                };
+                $moduleLabel = $this->resolveModuleLabel($log);
 
                 return [
                     'id'               => $log->id,
@@ -242,8 +278,8 @@ class ActivityLogController extends Controller
                     'subject_id'       => $log->subject_id,
                     'subject_name'     => $log->subject_name,
                     'meta'             => $this->normalizeMeta($log->meta),
-                    'user_name'        => $log->user?->name ?? 'System',
-                    'user_role'        => $log->user?->role ?? 'admin',
+                    'user_name'        => $log->user?->name ?? ($log->action === 'auth_login_failed' ? 'Guest / Unknown' : 'System'),
+                    'user_role'        => $log->user?->role ?? ($log->action === 'auth_login_failed' ? 'guest' : 'admin'),
                     'timestamp'        => optional($log->created_at)->format('M d, Y g:i A'),
                     'created_at'       => optional($log->created_at)->toISOString(),
                     'created_at_human' => optional($log->created_at)->diffForHumans(),
@@ -257,6 +293,19 @@ class ActivityLogController extends Controller
             'per_page'  => $perPage,
             'last_page' => $lastPage,
         ]);
+    }
+
+    /**
+     * Export filtered Admin Audit Logs as CSV.
+     */
+    public function export(Request $request): StreamedResponse|JsonResponse
+    {
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['message' => 'Authentication required.'], 401);
+        }
+
+        return $this->streamAuditCsv($request, $user, false);
     }
 
     /**
@@ -322,11 +371,7 @@ class ActivityLogController extends Controller
         $dateFrom = trim((string) $request->query('date_from', ''));
         $dateTo = trim((string) $request->query('date_to', ''));
 
-        $moduleMap = [
-            'transaction' => ['sale_completed', 'sale_refunded', 'transactions_exported'],
-            'session'     => ['user_logged_in', 'user_logged_out'],
-            'user'        => ['user_updated', 'user_password_reset', 'password_reset_requested'],
-        ];
+        $moduleMap = self::CASHIER_MODULE_MAP;
 
         $query = ActivityLog::with('user:id,name,role')
             ->where('user_id', $user->id)
@@ -362,12 +407,7 @@ class ActivityLogController extends Controller
             ->take($perPage)
             ->get()
             ->map(function (ActivityLog $log) {
-                $moduleLabel = match (true) {
-                    str_starts_with($log->action, 'sale_'), str_starts_with($log->action, 'transactions_') => 'Transactions',
-                    in_array($log->action, ['user_logged_in', 'user_logged_out'], true) => 'Sessions',
-                    str_starts_with($log->action, 'user_'), str_starts_with($log->action, 'password_') => 'Users',
-                    default => ucfirst((string) ($log->subject_type ?? 'System')),
-                };
+                $moduleLabel = $this->resolveModuleLabel($log);
 
                 return [
                     'id'               => $log->id,
@@ -394,6 +434,120 @@ class ActivityLogController extends Controller
             'per_page'  => $perPage,
             'last_page' => $lastPage,
         ]);
+    }
+
+    /**
+     * Export filtered Cashier Audit Logs (own activity only) as CSV.
+     */
+    public function cashierExport(Request $request): StreamedResponse|JsonResponse
+    {
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['message' => 'Authentication required.'], 401);
+        }
+
+        return $this->streamAuditCsv($request, $user, true);
+    }
+
+    private function resolveModuleLabel(ActivityLog $log): string
+    {
+        $action = (string) $log->action;
+
+        return match (true) {
+            str_starts_with($action, 'auth_'), in_array($action, ['user_logged_in', 'user_logged_out'], true) => 'Auth & Login',
+            str_starts_with($action, 'password_reset_'), $action === 'user_password_reset' => 'Password Reset',
+            str_starts_with($action, 'stock_') => 'Stock Inventory',
+            str_starts_with($action, 'product_') => 'Products',
+            str_starts_with($action, 'category_') => 'Categories',
+            str_starts_with($action, 'supplier_') => 'Suppliers',
+            str_starts_with($action, 'sale_'), str_starts_with($action, 'transactions_') => 'POS & Sales',
+            str_starts_with($action, 'suggestion_') => 'Order Suggestions',
+            str_starts_with($action, 'user_'), str_starts_with($action, 'account_') => 'Users & Account',
+            str_starts_with($action, 'backup_'), str_starts_with($action, 'system_'), $action === 'audit_exported' => 'Backups & System',
+            default => ucfirst((string) ($log->subject_type ?? 'System')),
+        };
+    }
+
+    private function streamAuditCsv(Request $request, \App\Models\User $actor, bool $cashierOnly): StreamedResponse
+    {
+        $search = trim((string) $request->query('search', ''));
+        $module = trim((string) $request->query('module', ''));
+        $dateFrom = trim((string) $request->query('date_from', ''));
+        $dateTo = trim((string) $request->query('date_to', ''));
+
+        $moduleMap = $cashierOnly ? self::CASHIER_MODULE_MAP : self::ADMIN_MODULE_MAP;
+
+        $query = ActivityLog::with('user:id,name,role')->latest('id');
+        if ($cashierOnly) {
+            $query->where('user_id', $actor->id);
+        }
+
+        if ($module !== '' && isset($moduleMap[$module])) {
+            $query->whereIn('action', $moduleMap[$module]);
+        }
+
+        if ($dateFrom !== '') {
+            $query->whereDate('created_at', '>=', $dateFrom);
+        }
+
+        if ($dateTo !== '') {
+            $query->whereDate('created_at', '<=', $dateTo);
+        }
+
+        if ($search !== '') {
+            $like = '%' . $search . '%';
+            $query->where(function ($q) use ($like, $cashierOnly) {
+                $q->where('description', 'like', $like)
+                    ->orWhere('subject_name', 'like', $like)
+                    ->orWhere('action', 'like', $like);
+                if (! $cashierOnly) {
+                    $q->orWhereHas('user', fn ($u) => $u->where('name', 'like', $like));
+                }
+            });
+        }
+
+        $rowCount = (clone $query)->count();
+        ActivityLogger::safe(fn () => ActivityLogger::auditExported($actor, $rowCount, $module !== '' ? $module : null));
+
+        $parts = ['smart-stock-audit-logs'];
+        if ($module !== '' && isset($moduleMap[$module])) {
+            $parts[] = $module;
+        }
+        $parts[] = now()->format('Y-m-d_His');
+        $filename = implode('-', $parts) . '.csv';
+
+        $safeCsv = static function (?string $value): string {
+            $str = (string) ($value ?? '');
+            if ($str !== '' && preg_match('/^[=+\-@\t\r]/', $str)) {
+                return "'" . $str;
+            }
+            return $str;
+        };
+
+        $headers = [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+        ];
+
+        return response()->stream(function () use ($query, $safeCsv) {
+            $out = fopen('php://output', 'w');
+            fwrite($out, "\xEF\xBB\xBF");
+            fputcsv($out, ['Timestamp', 'User Account', 'Role', 'Module', 'Action', 'Description', 'Subject']);
+            $query->chunk(200, function ($chunk) use ($out, $safeCsv) {
+                foreach ($chunk as $log) {
+                    fputcsv($out, [
+                        $safeCsv(optional($log->created_at)->format('Y-m-d H:i:s')),
+                        $safeCsv($log->user?->name ?? ($log->action === 'auth_login_failed' ? 'Guest / Unknown' : 'System')),
+                        $safeCsv($log->user?->role ?? ($log->action === 'auth_login_failed' ? 'guest' : 'admin')),
+                        $safeCsv($this->resolveModuleLabel($log)),
+                        $safeCsv(ucfirst(str_replace('_', ' ', (string) $log->action))),
+                        $safeCsv($this->replaceArrows($log->description)),
+                        $safeCsv($log->subject_name),
+                    ]);
+                }
+            });
+            fclose($out);
+        }, 200, $headers);
     }
 
     private function replaceArrows(?string $text): ?string

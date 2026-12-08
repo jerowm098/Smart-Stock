@@ -145,6 +145,11 @@ class TransactionSuggestionController extends Controller
         }
 
         $filename = implode('-', $parts) . '.csv';
+        $rowCount = (clone $query)->count();
+        $actor = Auth::user();
+        if ($actor) {
+            ActivityLogger::safe(fn () => ActivityLogger::suggestionExported($actor, $rowCount));
+        }
 
         $headers = [
             'Content-Type' => 'text/csv; charset=UTF-8',
@@ -194,6 +199,11 @@ class TransactionSuggestionController extends Controller
         }
 
         $stats = $this->forecasting->generate();
+        $actor = Auth::user();
+        if ($actor) {
+            $generated = (int) (($stats['created'] ?? 0) + ($stats['updated'] ?? 0));
+            ActivityLogger::safe(fn () => ActivityLogger::suggestionForecastRun($actor, $generated));
+        }
 
         return response()->json([
             'message' => 'Forecasts recomputed.',
