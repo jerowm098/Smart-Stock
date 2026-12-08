@@ -44,7 +44,9 @@ Thumbs.db
 
 # Local personal notes (not part of the repo)
 .claude/
-
+# Local Postman workspace sync
+.postman/
+postman/
 SKILLS.md
 
 mydocs - how-to-run-this/
@@ -62,7 +64,5 @@ mydocs - reference-for-staging-deployment/
 mydocs - reference-for-production-deployment/
 mydocs - reference-for-import-dataset/
 mydocs - reference-for-postman-api-call-or-request/
-
-# Local Postman workspace sync
-.postman/
-postman/
+mydocs - reference-for-frontend/
+mydocs - reference-for-backend/
