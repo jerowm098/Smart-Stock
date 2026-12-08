@@ -527,6 +527,7 @@ select.input.is-ghost { color: var(--placeholder); font-style: italic; }
        dvh keeps the frame correct on mobile viewports with dynamic chrome. */
     height: 100vh;
     height: 100dvh;
+    overflow: hidden;
 }
 
 /* Full-bleed header, but its inner content aligns to the same 1180px column
@@ -542,7 +543,8 @@ select.input.is-ghost { color: var(--placeholder); font-style: italic; }
     padding: 18px max(24px, calc((100% - 1180px) / 2));
     position: sticky;
     top: 0;
-    z-index: 5;
+    z-index: 60;
+    flex-shrink: 0;
     /* Solid opaque header — no see-through / blur so content never shows through. */
     background: var(--surface);
     border-bottom: 1px solid var(--border-soft);
@@ -5535,4 +5537,96 @@ body,
 .content-scroll,
 .landing-scroll {
     -webkit-overflow-scrolling: touch;
+}
+
+/* --------------------------------------------------------------------------
+   Landing Mobile Hamburger Menu
+   -------------------------------------------------------------------------- */
+.landing-menu-btn {
+    display: none;
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.landing-menu-btn:hover,
+.landing-menu-btn[aria-expanded='true'],
+.menu-btn:hover {
+    background: var(--surface-2);
+    border-color: var(--primary);
+    color: var(--primary);
+}
+
+.menu-btn {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+}
+
+.landing-menu-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: rgba(15, 23, 42, 0.32);
+    border: 0;
+    padding: 0;
+}
+
+.landing-mobile-menu {
+    position: fixed;
+    top: 62px;
+    left: 10px;
+    right: 10px;
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px;
+    border-radius: 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-lg);
+    animation: notifOpen 0.14s ease;
+}
+
+.landing-mobile-menu > a:not(.btn) {
+    display: flex;
+    align-items: center;
+    padding: 10px 12px;
+    border-radius: 9px;
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.landing-mobile-menu > a:not(.btn):hover {
+    background: var(--surface-2);
+}
+
+.landing-mobile-menu > .btn {
+    margin-top: 4px;
+    justify-content: center;
+}
+
+@media (max-width: 760px) {
+    .landing-nav-cta {
+        display: none;
+    }
+
+    .landing-menu-btn {
+        display: inline-grid;
+        place-items: center;
+    }
+}
+
+@media (max-width: 360px) {
+    .landing-mobile-menu {
+        top: 56px;
+        left: 8px;
+        right: 8px;
+    }
 }

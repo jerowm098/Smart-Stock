@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import ThemeToggle from '../components/ThemeToggle.jsx';
 import { get, homeFor } from '../lib/api.js';
@@ -70,6 +70,34 @@ export default function Home() {
     const primaryTo = user ? homeFor(user) : '/login';
     const primaryLabel = user ? 'Open dashboard' : 'Sign in to Smart-Stock';
     const [summary, setSummary] = useState(null);
+    const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+    const scrollRef = useRef(null);
+
+    const scrollToSection = (event, id) => {
+        event.preventDefault();
+        setMobileMenuOpen(false);
+        const container = scrollRef.current;
+        const usesInnerScroll = container && container.scrollHeight > container.clientHeight + 2;
+
+        if (id === 'top') {
+            if (usesInnerScroll) {
+                container.scrollTo({ top: 0, behavior: 'smooth' });
+            } else {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+            return;
+        }
+        const target = document.getElementById(id);
+        if (!target) return;
+        if (usesInnerScroll) {
+            const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+            container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+        } else {
+            const navHeight = document.querySelector('.landing-nav')?.getBoundingClientRect().height ?? 64;
+            const top = target.getBoundingClientRect().top + window.scrollY - navHeight;
+            window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+        }
+    };
 
     // The landing page scrolls the document viewport itself (no .content-scroll
     // wrapper like the admin area) — flag the root element so CSS can give the
@@ -139,8 +167,8 @@ export default function Home() {
                 </Link>
 
                 <nav className="landing-links">
-                    <a href="#top">Home</a>
-                    <a href="#how">How it works</a>
+                    <a href="#top" onClick={(e) => scrollToSection(e, 'top')}>Home</a>
+                    <a href="#how" onClick={(e) => scrollToSection(e, 'how')}>How it works</a>
                 </nav>
 
                 <div className="landing-nav-actions">
@@ -149,16 +177,54 @@ export default function Home() {
                     {/* Visible from the first paint — the cached auth user makes
                         the label correct right away, so it no longer waits on
                         the session check (that wait read as a "delayed" button). */}
-                    <Link to={primaryTo} className="btn btn-primary">
+                    <Link to={primaryTo} className="btn btn-primary landing-nav-cta">
                         {primaryLabel}
                     </Link>
+
+                    <button
+                        type="button"
+                        className="icon-btn landing-menu-btn"
+                        aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+                        aria-expanded={mobileMenuOpen}
+                        onClick={() => setMobileMenuOpen((open) => !open)}
+                    >
+                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                            {mobileMenuOpen ? (
+                                <path d="M6 6l12 12M18 6L6 18" />
+                            ) : (
+                                <path d="M4 7h16M4 12h16M4 17h16" />
+                            )}
+                        </svg>
+                    </button>
                 </div>
             </header>
+
+            {mobileMenuOpen && (
+                <>
+                    <button
+                        type="button"
+                        className="landing-menu-backdrop"
+                        aria-label="Close navigation menu"
+                        onClick={() => setMobileMenuOpen(false)}
+                    />
+                    <nav className="landing-mobile-menu" aria-label="Mobile navigation">
+                        <a href="#top" onClick={(e) => scrollToSection(e, 'top')}>Home</a>
+                        <a href="#how" onClick={(e) => scrollToSection(e, 'how')}>How it works</a>
+                        <Link
+                            to={primaryTo}
+                            className="btn btn-primary btn-block"
+                            onClick={() => setMobileMenuOpen(false)}
+                        >
+                            {primaryLabel}
+                        </Link>
+                    </nav>
+                </>
+            )}
 
             {/* Everything below the pinned header scrolls inside its own
                 container, so the custom scrollbar starts at the header's
                 bottom edge — same idea as the admin .content-scroll. */}
-            <div className="landing-scroll">
+            <div className="landing-scroll" ref={scrollRef}>
 
             <section id="top" className="hero">
                 <div className="hero-copy">
