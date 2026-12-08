@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import MessageDialog from '../components/MessageDialog.jsx';
 import ThemeToggle from '../components/ThemeToggle.jsx';
 import { post, validationMessages } from '../lib/api.js';
 
@@ -8,6 +9,28 @@ export default function ForgotPassword() {
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState(null);
     const [result, setResult] = useState(null);
+    const [notice, setNotice] = useState(null);
+    const emailInputRef = useRef(null);
+
+    const MAX_EMAIL_CHARS = 30;
+
+    function handleEmailChange(rawValue) {
+        if (rawValue.length > MAX_EMAIL_CHARS) {
+            setEmail(rawValue.slice(0, MAX_EMAIL_CHARS));
+            setNotice({
+                tone: 'warning',
+                title: 'Character limit reached',
+                description: `Email address cannot exceed ${MAX_EMAIL_CHARS} characters. Only the first ${MAX_EMAIL_CHARS} characters were kept.`,
+            });
+            return;
+        }
+        setEmail(rawValue);
+    }
+
+    function closeNotice() {
+        setNotice(null);
+        window.setTimeout(() => emailInputRef.current?.focus(), 0);
+    }
 
     async function handleSubmit(event) {
         event.preventDefault();
@@ -54,8 +77,17 @@ export default function ForgotPassword() {
                 </aside>
 
                 <main className="auth-main">
-                    <div className="auth-theme-toggle">
-                        <ThemeToggle />
+                    <div className="auth-main-topbar">
+                        <Link to="/" className="brand brand-inline auth-mobile-brand" aria-label="Smart-Stock Home">
+                            <span className="brand-mark">SS</span>
+                            <span className="brand-text">
+                                <strong>Smart-Stock</strong>
+                                <small>Intelligent Inventory</small>
+                            </span>
+                        </Link>
+                        <div className="auth-theme-toggle">
+                            <ThemeToggle />
+                        </div>
                     </div>
                     <header className="auth-main-head">
                         <h1>Forgot password</h1>
@@ -73,12 +105,13 @@ export default function ForgotPassword() {
                                     </svg>
                                 </span>
                                 <input
+                                    ref={emailInputRef}
                                     type="email"
                                     required
                                     autoFocus
                                     autoComplete="email"
                                     value={email}
-                                    onChange={(e) => setEmail(e.target.value)}
+                                    onChange={(e) => handleEmailChange(e.target.value)}
                                     placeholder="e.g. testadmin@gmail.com"
                                 />
                             </div>
@@ -119,6 +152,15 @@ export default function ForgotPassword() {
                     </p>
                 </main>
             </div>
+            {notice && (
+                <MessageDialog
+                    tone={notice.tone}
+                    title={notice.title}
+                    description={notice.description}
+                    closeLabel="OK"
+                    onClose={closeNotice}
+                />
+            )}
         </div>
     );
 }
