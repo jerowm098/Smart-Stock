@@ -65,11 +65,25 @@ function pickRandomSupplierPlaceholder(excludeName = '', existingNames = []) {
 }
 
 const EMPTY = {
-    name: '',
+    supplier_choice: '',
+    supplier_other: '',
     email: '',
     contact_person: '',
     phone: '',
 };
+
+const SUPPLIER_PRESETS = [
+    { name: 'Metro Hardware Trading', email: 'sales@metrohardware.ph', contact_person: 'Ramon Reyes', phone: '0917 555 0101' },
+    { name: 'BuildRight Supply Corp.', email: 'orders@buildright.ph', contact_person: 'Elena Cruz', phone: '0918 555 0102' },
+    { name: 'PrimeCoat & Electrical Co.', email: 'dispatch@primecoat.ph', contact_person: 'Marco Santos', phone: '0919 555 0103' },
+    { name: 'FlowLine Plumbing Depot', email: 'supply@flowline.ph', contact_person: 'Liza Mendoza', phone: '0920 555 0104' },
+    { name: 'VoltEdge Electrical Supplies', email: 'sales@voltedge.ph', contact_person: 'Carlos Villanueva', phone: '0921 555 0105' },
+    { name: 'SteelGrip Fasteners Inc.', email: 'orders@steelgrip.ph', contact_person: 'Grace Bautista', phone: '0922 555 0106' },
+    { name: 'Apex Power Tools Distribution', email: 'support@apexpowertools.ph', contact_person: 'Dennis Aquino', phone: '0923 555 0107' },
+    { name: 'Pacific Paint & Coatings Co.', email: 'orders@pacificpaint.ph', contact_person: 'Maria Santos', phone: '0918 445 8821' },
+    { name: 'Luzon Electrical Distributors', email: 'inquiry@luzonelectric.ph', contact_person: 'Carlo Mendoza', phone: '0919 772 3104' },
+    { name: 'SolidBuild Lumber & Steel', email: 'sales@solidbuild.ph', contact_person: 'Paolo Navarro', phone: '0917 820 4412' },
+];
 const PER_PAGE = 6;
 
 // Column → row-field accessors for the client-side table sort.
@@ -419,11 +433,47 @@ export default function Suppliers() {
         setFieldErrors([]);
     }
 
+    function handleSupplierChoiceChange(value) {
+        setFormError(null);
+        setFieldErrors([]);
+        if (value === 'other') {
+            setForm({
+                supplier_choice: 'other',
+                supplier_other: '',
+                email: '',
+                contact_person: '',
+                phone: '',
+            });
+            return;
+        }
+        const preset = SUPPLIER_PRESETS.find((item) => item.name === value);
+        if (preset) {
+            setForm({
+                supplier_choice: preset.name,
+                supplier_other: '',
+                email: preset.email,
+                contact_person: preset.contact_person,
+                phone: formatPhoneNumber(preset.phone),
+            });
+        } else {
+            setForm({
+                ...EMPTY,
+                supplier_choice: value,
+            });
+        }
+    }
+
     function validateAddSupplier() {
-        const resolvedName = form.name.trim();
+        const resolvedName = form.supplier_choice === 'other'
+            ? form.supplier_other.trim()
+            : form.supplier_choice.trim();
 
         if (!resolvedName) {
-            setFormError('Please enter a supplier name.');
+            setFormError(
+                form.supplier_choice === 'other'
+                    ? 'Please enter a supplier name.'
+                    : 'Please select a supplier name.',
+            );
             setFieldErrors([]);
             return false;
         }
@@ -460,7 +510,9 @@ export default function Suppliers() {
         event.preventDefault();
         if (saving || !validateAddSupplier()) return;
 
-        const resolvedName = form.name.trim();
+        const resolvedName = form.supplier_choice === 'other'
+            ? form.supplier_other.trim()
+            : form.supplier_choice.trim();
         const trimmedEmail = form.email.trim();
         const trimmedContact = form.contact_person.trim();
         const trimmedPhone = form.phone.trim();
@@ -1203,24 +1255,56 @@ export default function Suppliers() {
                     onClose={closeAddModal}
                 >
                     <form className="form" onSubmit={confirmBefore({ tone: 'info', title: 'Add this supplier?', description: 'The supplier will be added to the directory.', confirmLabel: 'Add supplier' }, handleSave, validateAddSupplier)} noValidate>
-                        <label className="field">
+                        <div className="field">
                             <span className="field-label">
                                 Supplier name
-                                <InfoTip text="Enter the supplier's business or company name." />
+                                <InfoTip text="Choose a preset supplier or select Other to enter a custom business name." />
                                 <span className="text-danger">*</span>
                             </span>
-                            <input
-                                type="text"
-                                required
-                                className="input"
-                                maxLength={255}
-                                placeholder={supPlaceholder.name}
-                                autoFocus
-                                disabled={saving}
-                                value={form.name}
-                                onChange={setField('name')}
-                            />
-                        </label>
+                            {form.supplier_choice === 'other' ? (
+                                <div className="unit-other-wrap">
+                                    <input
+                                        type="text"
+                                        required
+                                        className="input"
+                                        maxLength={255}
+                                        placeholder={supPlaceholder.name}
+                                        autoFocus
+                                        disabled={saving}
+                                        value={form.supplier_other}
+                                        onChange={setField('supplier_other')}
+                                    />
+                                    <button
+                                        type="button"
+                                        className="unit-other-back"
+                                        disabled={saving}
+                                        title="Back to supplier list"
+                                        aria-label="Back to supplier list"
+                                        onClick={() => handleSupplierChoiceChange('')}
+                                    >
+                                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <path d="m6 9 6 6 6-6" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            ) : (
+                                <select
+                                    className="input"
+                                    required
+                                    disabled={saving}
+                                    value={form.supplier_choice}
+                                    onChange={(event) => handleSupplierChoiceChange(event.target.value)}
+                                >
+                                    <option value="" disabled hidden>Select supplier</option>
+                                    {SUPPLIER_PRESETS.map((preset) => (
+                                        <option key={preset.name} value={preset.name}>
+                                            {preset.name}
+                                        </option>
+                                    ))}
+                                    <option value="other">Other…</option>
+                                </select>
+                            )}
+                        </div>
 
                         <div className="field">
                             <span className="field-label">
