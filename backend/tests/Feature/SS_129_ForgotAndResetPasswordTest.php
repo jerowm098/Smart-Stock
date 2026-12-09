@@ -38,7 +38,6 @@ class SS_129_ForgotAndResetPasswordTest extends TestCase
         $user->forceFill(['reset_token_expires_at' => now()->subMinute()])->save();
         $this->postJson('/api/auth/reset-password', [
             'token' => $token,
-            'current_password' => 'CurrentPassword123!',
             'password' => 'SecureNewPass123!',
             'password_confirmation' => 'SecureNewPass123!',
         ])->assertStatus(422);
@@ -51,14 +50,6 @@ class SS_129_ForgotAndResetPasswordTest extends TestCase
 
         $this->postJson('/api/auth/reset-password', [
             'token' => $freshToken,
-            'current_password' => 'WrongCurrentPass123!',
-            'password' => 'SecureNewPass123!',
-            'password_confirmation' => 'SecureNewPass123!',
-        ])->assertStatus(422)->assertJsonValidationErrors(['current_password']);
-
-        $this->postJson('/api/auth/reset-password', [
-            'token' => $freshToken,
-            'current_password' => 'CurrentPassword123!',
             'password' => 'weakpass',
             'password_confirmation' => 'weakpass',
         ])->assertStatus(422)->assertJsonValidationErrors(['password']);
@@ -66,21 +57,18 @@ class SS_129_ForgotAndResetPasswordTest extends TestCase
         $tooLongPassword = str_repeat('Aa1!', 8);
         $this->postJson('/api/auth/reset-password', [
             'token' => $freshToken,
-            'current_password' => 'CurrentPassword123!',
             'password' => $tooLongPassword,
             'password_confirmation' => $tooLongPassword,
         ])->assertStatus(422)->assertJsonValidationErrors(['password']);
 
         $this->postJson('/api/auth/reset-password', [
             'token' => $freshToken,
-            'current_password' => 'CurrentPassword123!',
             'password' => 'CurrentPassword123!',
             'password_confirmation' => 'CurrentPassword123!',
         ])->assertStatus(422)->assertJsonValidationErrors(['password']);
 
         $this->postJson('/api/auth/reset-password', [
             'token' => $freshToken,
-            'current_password' => 'CurrentPassword123!',
             'password' => 'SecureNewPass123!',
             'password_confirmation' => 'SecureNewPass123!',
         ])->assertOk();
