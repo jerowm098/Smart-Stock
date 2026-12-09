@@ -198,15 +198,44 @@ class TransactionSuggestionController extends Controller
             return response()->json(['message' => 'Authentication required.'], 401);
         }
 
-        $stats = $this->forecasting->generate();
+        $validated = $request->validate([
+            'mode' => ['sometimes', 'string', 'in:ai,velocity'],
+            'window_days' => ['sometimes', 'integer', 'min:7', 'max:90'],
+            'cover_days' => ['sometimes', 'integer', 'min:7', 'max:90'],
+            'safety_days' => ['sometimes', 'integer', 'min:1', 'max:30'],
+            'category' => ['nullable', 'string', 'max:100'],
+            'season' => ['sometimes', 'string', 'in:normal,rainy,summer_construction,holiday_rush'],
+            'context_note' => ['nullable', 'string', 'max:200'],
+        ]);
+
+        $stats = $this->forecasting->generate($validated);
         $actor = Auth::user();
         if ($actor) {
             $generated = (int) (($stats['created'] ?? 0) + ($stats['updated'] ?? 0));
             ActivityLogger::safe(fn () => ActivityLogger::suggestionForecastRun($actor, $generated));
         }
 
+        $generatedTotal = (int) (($stats['created'] ?? 0) + ($stats['updated'] ?? 0));
+        $horizonDays = (int) ($stats['cover_days'] ?? ForecastingService::COVER_DAYS);
+        $risingCount = (int) ($stats['rising_count'] ?? 0);
+
+        $message = ($stats['mode'] ?? 'velocity') === 'ai'
+            ? sprintf(
+                'AI Forecast complete (Next %d days): %d suggestion%s updated%s.',
+                $horizonDays,
+                $generatedTotal,
+                $generatedTotal === 1 ? '' : 's',
+                $risingCount > 0 ? " ({$risingCount} rising demand)" : ''
+            )
+            : sprintf(
+                'Forecast complete (Next %d days): %d suggestion%s updated.',
+                $horizonDays,
+                $generatedTotal,
+                $generatedTotal === 1 ? '' : 's'
+            );
+
         return response()->json([
-            'message' => 'Forecasts recomputed.',
+            'message' => $message,
             'stats'   => $stats,
         ]);
     }
