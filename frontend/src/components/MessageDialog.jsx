@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import Modal from './Modal.jsx';
 
 /**
@@ -63,14 +64,56 @@ export default function MessageDialog({
     closeLabel = 'Close',
     onClose,
 }) {
+    const dialogRef = useRef(null);
+
+    useEffect(() => {
+        const focusDialog = () => {
+            dialogRef.current?.focus({ preventScroll: true });
+        };
+
+        if (document.activeElement instanceof HTMLElement && !dialogRef.current?.contains(document.activeElement)) {
+            document.activeElement.blur();
+        }
+        focusDialog();
+        const timer = window.setTimeout(focusDialog, 0);
+
+        const handleFocusIn = (event) => {
+            if (dialogRef.current && !dialogRef.current.contains(event.target)) {
+                focusDialog();
+            }
+        };
+
+        const handleKeyDown = (event) => {
+            if (event.key === 'Tab') {
+                event.preventDefault();
+                focusDialog();
+                return;
+            }
+            if (event.key === ' ' || event.code === 'Space' || event.key === 'Enter') {
+                event.preventDefault();
+                event.stopPropagation();
+                onClose?.();
+            }
+        };
+
+        document.addEventListener('focusin', handleFocusIn, true);
+        document.addEventListener('keydown', handleKeyDown, true);
+
+        return () => {
+            window.clearTimeout(timer);
+            document.removeEventListener('focusin', handleFocusIn, true);
+            document.removeEventListener('keydown', handleKeyDown, true);
+        };
+    }, [onClose]);
+
     const icon = TONE_ICONS[tone] ?? TONE_ICONS.info;
     // One continuous paragraph: the lead-in sentence plus every message line, so
     // the dialog never splits into a separate block/list of "error-looking" text.
     const body = [description, ...messages].filter(Boolean).join(' ');
 
     return (
-        <Modal bare className="modal-confirm" onClose={onClose} aria-label={title ?? TONE_LABELS[tone]}>
-            <div className="message-dialog">
+        <Modal bare className="modal-confirm" onClose={onClose} ariaLabel={title ?? TONE_LABELS[tone]}>
+            <div className="message-dialog" ref={dialogRef} tabIndex={-1} style={{ outline: 'none' }}>
                 <div className={`confirm-dialog confirm-dialog-${tone}`}>
                     <span className="confirm-dialog-icon" aria-hidden="true">
                         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
