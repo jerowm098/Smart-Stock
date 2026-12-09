@@ -86,6 +86,16 @@ class AuthController extends Controller
                 'message' => 'Emojis are not allowed in login credentials.',
             ], 422);
         }
+        if (substr_count($identifier, '@') > 1) {
+            return response()->json([
+                'message' => 'Only one "@" symbol is allowed in an email address.',
+            ], 422);
+        }
+        if (str_contains($identifier, '@') && ! preg_match('/^[^@\s]+@gmail\.com$/i', $identifier)) {
+            return response()->json([
+                'message' => 'Only @gmail.com email addresses are accepted.',
+            ], 422);
+        }
 
         $user = $this->findAuthenticatable($identifier);
 

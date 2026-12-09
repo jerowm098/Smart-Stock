@@ -12,18 +12,65 @@ export default function Login() {
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
-    const [error, setError] = useState(null);
     const [submitting, setSubmitting] = useState(false);
     const [limitNotice, setLimitNotice] = useState(null);
     const usernameInputRef = useRef(null);
     const passwordInputRef = useRef(null);
+    const noticeOpenRef = useRef(false);
 
     const MAX_LOGIN_CHARS = 30;
+    const EMOJI_REGEX = /\p{Extended_Pictographic}|\uFE0F|\u200D/u;
+    const EMOJI_STRIP_REGEX = /\p{Extended_Pictographic}|\uFE0F|\u200D/gu;
 
-    function handleFieldChange(fieldLabel, setter, rawValue, targetRef) {
+    function openNotice(notice) {
+        noticeOpenRef.current = true;
+        setLimitNotice(notice);
+    }
+
+    function showEmojiNotice(fieldLabel, targetRef) {
+        openNotice({
+            tone: 'info',
+            title: 'Emojis are not allowed',
+            description: `${fieldLabel} cannot contain emojis. Please use standard letters, numbers, and symbols only.`,
+            refocusRef: targetRef,
+        });
+    }
+
+    function isInvalidLoginEmail(value) {
+        const trimmed = value.trim();
+        return trimmed.includes('@') && !/^[^@\s]+@gmail\.com$/i.test(trimmed);
+    }
+
+    function handleEmojiGuard(fieldLabel, text, targetRef) {
+        if (typeof text === 'string' && EMOJI_REGEX.test(text)) {
+            showEmojiNotice(fieldLabel, targetRef);
+            return true;
+        }
+        return false;
+    }
+
+    function handleFieldChange(fieldLabel, setter, rawValue, targetRef, isUsernameField = false) {
+        if (EMOJI_REGEX.test(rawValue)) {
+            const cleaned = rawValue.replace(EMOJI_STRIP_REGEX, '').slice(0, MAX_LOGIN_CHARS);
+            setter(cleaned);
+            showEmojiNotice(fieldLabel, targetRef);
+            return;
+        }
+        if (isUsernameField && (rawValue.match(/@/g) || []).length > 1) {
+            const firstAt = rawValue.indexOf('@');
+            const cleaned = (rawValue.slice(0, firstAt + 1) + rawValue.slice(firstAt + 1).replace(/@/g, '')).slice(0, MAX_LOGIN_CHARS);
+            setter(cleaned);
+            openNotice({
+                tone: 'info',
+                title: 'Invalid email format',
+                description: 'Only one "@" symbol is allowed. Please complete your @gmail.com email address or use your username.',
+                refocusRef: targetRef,
+            });
+            return;
+        }
         if (rawValue.length > MAX_LOGIN_CHARS) {
             setter(rawValue.slice(0, MAX_LOGIN_CHARS));
-            setLimitNotice({
+            openNotice({
                 tone: 'warning',
                 title: 'Character limit reached',
                 description: `${fieldLabel} cannot exceed ${MAX_LOGIN_CHARS} characters. Only the first ${MAX_LOGIN_CHARS} characters were kept.`,
@@ -34,11 +81,31 @@ export default function Login() {
         setter(rawValue);
     }
 
+    function handleUsernameBlur() {
+        if (noticeOpenRef.current) return;
+        if (isInvalidLoginEmail(username)) {
+            openNotice({
+                tone: 'info',
+                title: 'Gmail address required',
+                description: 'Only @gmail.com email addresses are accepted when signing in with an email. Please enter a valid @gmail.com address or use your username.',
+                refocusRef: usernameInputRef,
+                select: true,
+            });
+        }
+    }
+
     function closeLimitNotice() {
         const refocusRef = limitNotice?.refocusRef;
+        const shouldSelect = Boolean(limitNotice?.select);
+        noticeOpenRef.current = false;
         setLimitNotice(null);
         if (refocusRef?.current) {
-            window.setTimeout(() => refocusRef.current?.focus(), 0);
+            window.setTimeout(() => {
+                refocusRef.current?.focus();
+                if (shouldSelect) {
+                    refocusRef.current?.select();
+                }
+            }, 0);
         }
     }
 
@@ -48,18 +115,66 @@ export default function Login() {
 
     async function handleSubmit(event) {
         event.preventDefault();
-        setError(null);
+
+        if (!username.trim()) {
+            openNotice({
+                tone: 'info',
+                title: 'Username or email required',
+                description: 'Please enter your username or @gmail.com email address to sign in.',
+                refocusRef: usernameInputRef,
+            });
+            return;
+        }
+
+        if (isInvalidLoginEmail(username)) {
+            openNotice({
+                tone: 'info',
+                title: 'Gmail address required',
+                description: 'Only @gmail.com email addresses are accepted when signing in with an email. Please enter a valid @gmail.com address or use your username.',
+                refocusRef: usernameInputRef,
+                select: true,
+            });
+            return;
+        }
+
+        if (!password) {
+            openNotice({
+                tone: 'info',
+                title: 'Password required',
+                description: 'Please enter your password to sign in.',
+                refocusRef: passwordInputRef,
+            });
+            return;
+        }
+
         setSubmitting(true);
 
         try {
             const signedIn = await login(username.trim(), password);
             navigate(signedIn.password_setup_pending ? '/complete-account-setup' : homeFor(signedIn), { replace: true });
         } catch (err) {
-            setError(
-                err.status === 401
-                    ? 'The username or password is incorrect.'
-                    : err.message || 'Unable to sign in right now.',
-            );
+            if (err.status === 429) {
+                openNotice({
+                    tone: 'warning',
+                    title: 'Too many sign-in attempts',
+                    description: 'Too many failed login attempts. Please wait a moment before trying again.',
+                    refocusRef: passwordInputRef,
+                });
+            } else if (err.status === 401) {
+                openNotice({
+                    tone: 'warning',
+                    title: 'Unable to sign in',
+                    description: 'We could not find an account matching those credentials, or the password you entered is incorrect. Please check your username/email and password and try again.',
+                    refocusRef: passwordInputRef,
+                });
+            } else {
+                openNotice({
+                    tone: 'warning',
+                    title: 'Unable to sign in',
+                    description: err.message || 'Unable to sign in right now. Please try again.',
+                    refocusRef: usernameInputRef,
+                });
+            }
         } finally {
             setSubmitting(false);
         }
@@ -128,7 +243,10 @@ export default function Login() {
                                     autoComplete="username"
                                     autoFocus
                                     value={username}
-                                    onChange={(event) => handleFieldChange('Username or email', setUsername, event.target.value, usernameInputRef)}
+                                    onBeforeInput={(event) => handleEmojiGuard('Username or email', event.data, usernameInputRef)}
+                                    onPaste={(event) => handleEmojiGuard('Username or email', event.clipboardData?.getData('text/plain') ?? '', usernameInputRef)}
+                                    onChange={(event) => handleFieldChange('Username or email', setUsername, event.target.value, usernameInputRef, true)}
+                                    onBlur={handleUsernameBlur}
                                     placeholder="e.g. testadmin or testadmin@gmail.com"
                                     required
                                 />
@@ -144,6 +262,8 @@ export default function Login() {
                                     name="password"
                                     autoComplete="current-password"
                                     value={password}
+                                    onBeforeInput={(event) => handleEmojiGuard('Password', event.data, passwordInputRef)}
+                                    onPaste={(event) => handleEmojiGuard('Password', event.clipboardData?.getData('text/plain') ?? '', passwordInputRef)}
                                     onChange={(event) => handleFieldChange('Password', setPassword, event.target.value, passwordInputRef)}
                                     placeholder="••••••••"
                                     required
@@ -163,12 +283,6 @@ export default function Login() {
                                 Forgot password?
                             </Link>
                         </div>
-
-                        {error && (
-                            <p className="form-error" role="alert">
-                                {error}
-                            </p>
-                        )}
 
                         <button type="submit" className="btn btn-primary btn-block btn-lg" disabled={submitting}>
                             {submitting ? 'Signing in…' : 'Sign in'}
