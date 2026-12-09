@@ -265,7 +265,6 @@ class AuthController extends Controller
     {
         $validated = $request->validate([
             'token' => ['required', 'string'],
-            'current_password' => ['required', 'string', 'max:30'],
             'password' => ['required', 'string', 'max:30', 'regex:/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{16,}$/', 'confirmed'],
         ], [
             'password.regex' => 'Password must be at least 16 characters and include an uppercase letter, a lowercase letter, a special symbol, and a number.',
@@ -301,12 +300,6 @@ class AuthController extends Controller
             return response()->json([
                 'message' => 'This password reset token has expired. Please request a new one.',
             ], 422);
-        }
-
-        if (! Hash::check($validated['current_password'], $user->password)) {
-            throw ValidationException::withMessages([
-                'current_password' => 'The current password is incorrect.',
-            ]);
         }
 
         if (Hash::check($validated['password'], $user->password)) {
