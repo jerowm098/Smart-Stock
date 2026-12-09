@@ -2793,7 +2793,24 @@ html.landing-page body {
 /* Adjust stock modal: slightly narrower than the default 520px. */
 .modal-adjust { width: min(440px, 100%); }
 .modal-edit   { width: min(460px, 100%); }
-.modal-receive-wide { width: min(860px, 96vw); }
+.modal-receive-wide {
+    width: min(860px, 96vw);
+    max-height: 96vh;
+}
+.modal-receive-wide .modal-head {
+    padding: 14px 20px;
+}
+.modal-receive-wide .modal-body {
+    padding: 16px 20px;
+}
+.modal-receive-wide .form {
+    gap: 12px;
+}
+@media (min-width: 901px) and (min-height: 680px) {
+    .modal-receive-wide {
+        overflow-y: visible;
+    }
+}
 
 .receive-modal-grid {
     display: grid;
@@ -2805,7 +2822,7 @@ html.landing-page body {
 .receive-modal-main {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 11px;
     min-width: 0;
 }
 
@@ -2975,6 +2992,126 @@ html.landing-page body {
 .modal-supplier-create { width: min(400px, 100%); }
 .field-supplier-wide { max-width: 360px; }
 .field-supplier-narrow { max-width: 248px; }
+
+/* ==========================================================================
+   Global Dashboard Form Modal Standardization (Admin & Cashier Dashboards)
+   Matches Receive New Stock modal outer dimensions (860px wide, ~640px tall,
+   zero desktop scrollbar) across all dashboard modals that contain forms or
+   input fields, while strictly excluding confirmations, notice/info dialogs,
+   read-only detail modals, and non-dashboard pages (Login / Forgot / Reset).
+
+   Column fill rule (NEVER stretch fields to fill empty space):
+   - Always uses a 3-column grid (~261px per column, matching Receive New Stock).
+   - Fields fill Columns 1 & 2 first (leaving clean space in Column 3 when a
+     modal has fewer fields — fields are NEVER stretched across 860px).
+   - Once Columns 1 & 2 fill vertically (7th+ field), extra fields flow into
+     Column 3 automatically.
+   ========================================================================== */
+body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) {
+    width: min(860px, 96vw);
+    max-height: 96vh;
+    display: flex;
+    flex-direction: column;
+}
+
+body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .modal-head {
+    padding: 14px 20px;
+    flex-shrink: 0;
+}
+
+body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .modal-body {
+    position: relative;
+    padding: 16px 20px 74px;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+}
+
+@media (min-width: 901px) and (min-height: 680px) {
+    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) {
+        min-height: 620px;
+        overflow-y: visible;
+    }
+}
+
+@media (min-width: 761px) {
+    /* Unified row-first (left -> right) stacking across dashboard form modals
+       (excludes Receive New Stock which stays intact):
+       - Preserves Column 3 space (280px on the right) so Columns 1 & 2 NEVER
+         stretch into Column 3
+       - Fills Column 1 (left) -> Column 2 (right), repeating row by row
+       - Long-placeholder / wide text fields stretch across Columns 1 & 2 ONLY
+         (span 2 = ~540px) without wrapping and without squeezing a sibling beside them
+       - Unlocks Column 3 automatically when a dense form exceeds 12 items
+       - Bottom actions bar stays dead-center across the full 860px modal width */
+    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) {
+        flex: 1 1 auto;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-auto-rows: max-content;
+        grid-auto-flow: row;
+        gap: 12px 18px;
+        align-items: start;
+        align-content: start;
+        padding-right: 280px;
+    }
+
+    /* Unlock Column 3 when a dense form exceeds 12 items */
+    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)):has(> :nth-child(14)) {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        padding-right: 0;
+    }
+
+    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) > .field-row,
+    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) > .suggest-region {
+        display: contents;
+    }
+
+    /* Only fields whose measured content/placeholder/dropdown text exceeds 1 column
+       (tagged .field-span-2 by Modal.jsx) or block elements span Columns 1 & 2 ONLY */
+    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) .field.field-span-2,
+    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) .field:has(textarea, input[type="checkbox"]),
+    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) > :is(.alert, .form-error, .dev-switch-row, .settings-info-box, .settings-danger-box, .supplier-contact-card, .choice-list, p, hr) {
+        grid-column: span 2;
+    }
+
+    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) input {
+        white-space: nowrap;
+    }
+
+    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) .field-supplier-wide,
+    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) .field-supplier-narrow,
+    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) .field-password-fixed {
+        max-width: 100%;
+    }
+
+    /* Actions bar pinned cleanly inside bottom of .modal-body & dead-center across full 860px modal */
+    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) > .modal-actions {
+        position: absolute;
+        left: 20px;
+        right: 20px;
+        bottom: 16px;
+        margin: 0;
+        padding-top: 0;
+        justify-content: center;
+    }
+
+    /* Receive New Stock actions also pinned flush at the bottom & centered */
+    body:has(.app-shell) .modal-receive-wide .modal-body {
+        padding-bottom: 16px;
+    }
+    body:has(.app-shell) .modal-receive-wide .form {
+        flex: 1 1 auto;
+        display: flex;
+        flex-direction: column;
+    }
+
+    body:has(.app-shell) .modal-receive-wide .modal-actions {
+        margin-top: auto;
+        justify-content: center;
+        padding-top: 16px;
+    }
+}
 
 /* Reset password holds only two stacked fields — narrower still. */
 
