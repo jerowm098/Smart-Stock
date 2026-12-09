@@ -155,6 +155,11 @@ class UserController extends Controller
         }
 
         $presented = $this->present($user);
+        $targetId = (int) $user->id;
+        $targetEmail = $user->email;
+        $targetName = (string) $user->name;
+        $targetUsername = (string) $user->username;
+        $actorName = $request->user()?->name;
 
         ActivityLogger::safe(fn () => ActivityLogger::userDeactivated($request->user(), $user));
 
@@ -166,9 +171,25 @@ class UserController extends Controller
             ], 422);
         }
 
+        $mailResult = ['sent' => false, 'notice' => null];
+        try {
+            $mailResult = BrevoMailer::sendAccountStatusChanged(
+                $targetEmail,
+                $targetName,
+                $targetUsername,
+                false,
+                $actorName,
+                $targetId
+            );
+        } catch (\Throwable) {
+            // Best-effort notification: never block account status change.
+        }
+
         return response()->json([
             'message' => 'Account permanently deleted.',
             'user'    => $presented,
+            'email_notified' => (bool) ($mailResult['sent'] ?? false),
+            'email_notice' => $mailResult['notice'] ?? null,
         ]);
     }
 
@@ -187,9 +208,25 @@ class UserController extends Controller
 
         ActivityLogger::safe(fn () => ActivityLogger::userReactivated($request->user(), $user));
 
+        $mailResult = ['sent' => false, 'notice' => null];
+        try {
+            $mailResult = BrevoMailer::sendAccountStatusChanged(
+                $user->email,
+                (string) $user->name,
+                (string) $user->username,
+                true,
+                $request->user()?->name,
+                (int) $user->id
+            );
+        } catch (\Throwable) {
+            // Best-effort notification: never block account reactivation.
+        }
+
         return response()->json([
             'message' => 'Account reactivated.',
             'user'    => $this->present($user->fresh()),
+            'email_notified' => (bool) ($mailResult['sent'] ?? false),
+            'email_notice' => $mailResult['notice'] ?? null,
         ]);
     }
 
