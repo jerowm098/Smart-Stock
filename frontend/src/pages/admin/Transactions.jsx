@@ -485,6 +485,12 @@ export default function Transactions({ scope = 'admin' }) {
             });
             notifyConnectedNav('saleRefunded', response?.returned_lines ?? refundTarget.lines_count ?? 1);
             setToast({ tone: 'success', text: response?.message ?? 'Transaction refunded.' });
+            if (response?.email_notice) {
+                setEmptyNotice({
+                    title: 'Email notification notice',
+                    description: response.email_notice,
+                });
+            }
             setRefundTarget(null);
             setRefundReasonType('');
             setRefundCustomReason('');
