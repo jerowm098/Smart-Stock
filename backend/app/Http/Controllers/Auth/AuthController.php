@@ -9,6 +9,7 @@ use App\Services\BrevoMailer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -107,6 +108,8 @@ class AuthController extends Controller
             $user?->password ?? '$2y$12$pYR/XLCnZWxT4j7B.T6xTOkgzIzzkTC3MmqmkosY1gYk50ayejHiK'
         );
 
+        $failCounterKey = 'auth_failed_attempts:' . sha1(strtolower($identifier) . '|' . (string) $request->ip());
+
         if (! $user || (! $user->isActive() && ! $user->password_setup_pending) || ! $passwordOk) {
             $reason = ! $user
                 ? 'Unknown account'
@@ -118,11 +121,27 @@ class AuthController extends Controller
                 $request->ip()
             ));
 
+            $attempts = (int) Cache::get($failCounterKey, 0) + 1;
+            Cache::put($failCounterKey, $attempts, now()->addMinutes(10));
+            if ($attempts >= 3) {
+                try {
+                    BrevoMailer::sendSuspiciousLoginAlert(
+                        $identifier,
+                        (string) $request->ip(),
+                        $attempts,
+                        $user
+                    );
+                } catch (\Throwable) {
+                    // Best-effort security alert.
+                }
+            }
+
             return response()->json([
                 'message' => 'The provided credentials do not match our records.',
             ], 401);
         }
 
+        Cache::forget($failCounterKey);
         Auth::login($user, $request->boolean('remember'));
         $request->session()->regenerate();
 
@@ -329,9 +348,23 @@ class AuthController extends Controller
 
         ActivityLogger::safe(fn () => ActivityLogger::passwordResetCompleted($user, $request->ip()));
 
+        $mailResult = ['sent' => false, 'notice' => null];
+        try {
+            $mailResult = BrevoMailer::sendPasswordChanged(
+                $user->email,
+                (string) $user->name,
+                (string) $user->username,
+                'Forgot Password Reset'
+            );
+        } catch (\Throwable) {
+            // Best-effort security confirmation email.
+        }
+
         return response()->json([
             'message' => 'Your password has been reset. You can now sign in with your new password.',
             'email' => $user->email,
+            'email_notified' => (bool) ($mailResult['sent'] ?? false),
+            'email_notice' => $mailResult['notice'] ?? null,
         ]);
     }
 }
