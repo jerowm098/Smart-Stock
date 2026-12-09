@@ -329,22 +329,63 @@ export default function Users() {
         }
     }
 
-    // Reset pagination whenever sorting changes.
+    const [search, setSearch] = useState('');
+    const [roleFilter, setRoleFilter] = useState('');
+    const [statusFilter, setStatusFilter] = useState('');
+
+    function highlight(text, needle) {
+        if (!needle || !text) return text;
+        const str = String(text);
+        const idx = str.toLowerCase().indexOf(needle.toLowerCase());
+        if (idx === -1) return str;
+        return (
+            <>
+                {str.slice(0, idx)}
+                <mark className="search-highlight">{str.slice(idx, idx + needle.length)}</mark>
+                {str.slice(idx + needle.length)}
+            </>
+        );
+    }
+
+    const hasActiveFilters = Boolean(search.trim() || roleFilter || statusFilter);
+
+    function clearFilters() {
+        setSearch('');
+        setRoleFilter('');
+        setStatusFilter('');
+    }
+
+    // Reset pagination whenever search, filters or sorting change.
     useEffect(() => {
         setPage(1);
-    }, [sortBy, sortDir]);
+    }, [search, roleFilter, statusFilter, sortBy, sortDir]);
 
     const allOtherUsers = useMemo(
         () => me ? users.filter((user) => user.id !== me.id) : users,
         [users, me]
     );
 
+    const filteredUsers = useMemo(() => {
+        const needle = search.trim().toLowerCase();
+        return allOtherUsers.filter((user) => {
+            if (needle) {
+                const hay = `${user.name ?? ''} ${user.username ?? ''} ${user.email ?? ''}`.toLowerCase();
+                if (!hay.includes(needle)) return false;
+            }
+            if (roleFilter && user.role !== roleFilter) return false;
+            if (statusFilter === 'active' && (!user.is_active || user.password_setup_pending)) return false;
+            if (statusFilter === 'pending' && !user.password_setup_pending) return false;
+            if (statusFilter === 'inactive' && (user.is_active || user.password_setup_pending)) return false;
+            return true;
+        });
+    }, [allOtherUsers, search, roleFilter, statusFilter]);
+
     const sortedUsers = useMemo(() => {
         // The signed-in account ("Currently Using") is intentionally NOT part
         // of this table — it is maintained from the header account menu
         // instead. Everything here is another account, ordered by recent
         // activity (newest update first) until a column sort is applied.
-        const rows = allOtherUsers;
+        const rows = filteredUsers;
 
         const sortRows = (list) => {
             if (!sortBy) {
@@ -379,7 +420,7 @@ export default function Users() {
         };
 
         return sortRows(rows);
-    }, [allOtherUsers, sortBy, sortDir]);
+    }, [filteredUsers, sortBy, sortDir]);
 
     const lastPage = Math.max(1, Math.ceil(sortedUsers.length / PER_PAGE));
     const safePage = Math.min(page, lastPage);
@@ -629,6 +670,30 @@ export default function Users() {
                         </div>
                     </section>
 
+                    {/* Search & Filter Options skeleton */}
+                    <section className="card padded">
+                        <div className="filter-head">
+                            <div>
+                                <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
+                                <span className="skeleton skeleton-line skeleton-sm" />
+                            </div>
+                        </div>
+                        <div className="filter-shell">
+                            <div className="filter-grid filter-grid-2">
+                                {[0, 1, 2].map((i) => (
+                                    <div key={i} className="field">
+                                        <span className="skeleton skeleton-sm" />
+                                        <span className="skeleton" style={{ height: 42 }} />
+                                    </div>
+                                ))}
+                                <div className="field">
+                                    <span className="sr-only">Clear filters</span>
+                                    <span className="skeleton" style={{ width: 108, height: 42 }} />
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
                     {/* User Accounts table + pagination */}
                     <section className="card padded">
                         <div className="filter-head">
@@ -706,6 +771,64 @@ export default function Users() {
                         Add account
                     </button>
                 </header>
+            </section>
+
+            <section className="card padded">
+                <div className="filter-head">
+                    <div>
+                        <h3>Search &amp; Filter Options</h3>
+                        <p className="muted">Narrow user accounts by name, username, email, role or status.</p>
+                    </div>
+                </div>
+                <div className="filter-shell">
+                    <div className="filter-grid filter-grid-2">
+                        <label className="field">
+                            <span>Search</span>
+                            <input
+                                type="search"
+                                placeholder="Search name, username or email…"
+                                value={search}
+                                onChange={(event) => setSearch(event.target.value)}
+                            />
+                        </label>
+                        <label className="field">
+                            <span>Role</span>
+                            <select
+                                className="input"
+                                value={roleFilter}
+                                onChange={(event) => setRoleFilter(event.target.value)}
+                            >
+                                <option value="">All roles</option>
+                                <option value="admin">Store Admin</option>
+                                <option value="cashier">Cashier</option>
+                            </select>
+                        </label>
+                        <label className="field">
+                            <span>Status</span>
+                            <select
+                                className="input"
+                                value={statusFilter}
+                                onChange={(event) => setStatusFilter(event.target.value)}
+                            >
+                                <option value="">All statuses</option>
+                                <option value="active">Active</option>
+                                <option value="pending">Pending setup</option>
+                                <option value="inactive">Inactive</option>
+                            </select>
+                        </label>
+                        <div className="field">
+                            <span className="sr-only">Clear filters</span>
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                disabled={!hasActiveFilters}
+                                onClick={clearFilters}
+                            >
+                                Clear Filters
+                            </button>
+                        </div>
+                    </div>
+                </div>
             </section>
 
             <section className="card padded">
@@ -841,10 +964,10 @@ export default function Users() {
                                                 onClick={() => setViewingUser(user)}
                                             >
                                                 <td>
-                                                    <strong>{user.name}</strong>
+                                                    <strong>{highlight(user.name, search.trim())}</strong>
                                                 </td>
-                                                <td className="mono muted">{user.username}</td>
-                                                <td>{user.email}</td>
+                                                <td className="mono muted">{highlight(user.username, search.trim())}</td>
+                                                <td>{highlight(user.email, search.trim())}</td>
                                                 <td>
                                                     <span className={`pill ${user.role === 'admin' ? 'pill-danger' : 'pill-neutral'}`}>
                                                         {user.role}
@@ -932,7 +1055,7 @@ export default function Users() {
                                     <p className="table-empty-sub">
                                         {allOtherUsers.length === 0
                                             ? 'Create an account to populate this list.'
-                                            : 'Try a different search or role filter.'}
+                                            : 'Try adjusting your search, role or status filter.'}
                                     </p>
                                 </div>
                             )}
