@@ -8,10 +8,8 @@ export default function ResetPassword() {
     const [params] = useSearchParams();
     const urlToken = (params.get('token') ?? '').trim();
     const hasUrlToken = urlToken.length > 0;
-    const [currentPassword, setCurrentPassword] = useState('');
     const [password, setPassword] = useState('');
     const [confirm, setConfirm] = useState('');
-    const [showCurrentPassword, setShowCurrentPassword] = useState(false);
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirm, setShowConfirm] = useState(false);
     const [submitting, setSubmitting] = useState(false);
@@ -25,7 +23,6 @@ export default function ResetPassword() {
         try {
             await post('/api/auth/reset-password', {
                 token: urlToken,
-                current_password: currentPassword,
                 password,
                 password_confirmation: confirm,
             });
@@ -104,32 +101,12 @@ export default function ResetPassword() {
                     {hasUrlToken ? (
                         <form onSubmit={handleSubmit} className="form">
                             <label className="field">
-                                <span className="field-label">Current password</span>
-                                <div className="input-with-action">
-                                    <input
-                                        type={showCurrentPassword ? 'text' : 'password'}
-                                        required
-                                        maxLength={30}
-                                        autoComplete="current-password"
-                                        autoFocus
-                                        value={currentPassword}
-                                        onChange={(event) => setCurrentPassword(event.target.value)}
-                                    />
-                                    <button
-                                        type="button"
-                                        className="input-action"
-                                        onClick={() => setShowCurrentPassword((visible) => !visible)}
-                                    >
-                                        {showCurrentPassword ? 'Hide' : 'Show'}
-                                    </button>
-                                </div>
-                            </label>
-                            <label className="field">
                                 <span className="field-label">New password</span>
                                 <div className="input-with-action">
                                     <input
                                         type={showPassword ? 'text' : 'password'}
                                         required
+                                        autoFocus
                                         minLength={16}
                                         maxLength={30}
                                         autoComplete="new-password"
