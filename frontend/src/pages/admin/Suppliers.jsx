@@ -222,6 +222,8 @@ export default function Suppliers() {
     const ACTIVITY_PER_PAGE = 3;
 
     const [search, setSearch] = useState('');
+    const [contactFilter, setContactFilter] = useState('');
+    const [emailFilter, setEmailFilter] = useState('');
     const [sortBy, setSortBy] = useState(null);
     const [sortDir, setSortDir] = useState(null);
     const [page, setPage] = useState(1);
@@ -306,19 +308,33 @@ export default function Suppliers() {
 
     const filteredSuppliers = useMemo(() => {
         const needle = search.trim().toLowerCase();
-        if (!needle) return suppliers;
         return suppliers.filter((supplier) => {
-            const hay = `${supplier.name ?? ''} ${supplier.contact_person ?? ''} ${supplier.phone ?? ''} ${supplier.email ?? ''}`.toLowerCase();
-            return hay.includes(needle);
+            if (needle) {
+                const hay = `${supplier.name ?? ''} ${supplier.contact_person ?? ''} ${supplier.phone ?? ''} ${supplier.email ?? ''}`.toLowerCase();
+                if (!hay.includes(needle)) return false;
+            }
+            const hasContact = Boolean(String(supplier.contact_person ?? '').trim());
+            if (contactFilter === 'has_contact' && !hasContact) return false;
+            if (contactFilter === 'missing_contact' && hasContact) return false;
+            const hasEmail = Boolean(String(supplier.email ?? '').trim());
+            if (emailFilter === 'has_email' && !hasEmail) return false;
+            if (emailFilter === 'missing_email' && hasEmail) return false;
+            return true;
         });
-    }, [suppliers, search]);
+    }, [suppliers, search, contactFilter, emailFilter]);
 
-    const hasSearch = Boolean(search.trim());
+    const hasActiveFilters = Boolean(search.trim() || contactFilter || emailFilter);
 
-    // Reset to the first page whenever the search or sort changes (mirrors Stock Inventory).
+    function clearFilters() {
+        setSearch('');
+        setContactFilter('');
+        setEmailFilter('');
+    }
+
+    // Reset to the first page whenever the search, filters or sort change (mirrors Stock Inventory).
     useEffect(() => {
         setPage(1);
-    }, [search, sortBy, sortDir]);
+    }, [search, contactFilter, emailFilter, sortBy, sortDir]);
 
     const sortedSuppliers = useMemo(() => {
         if (!sortBy) {
@@ -659,7 +675,7 @@ export default function Suppliers() {
                         </div>
                     </section>
 
-                    {/* Search skeleton */}
+                    {/* Search & Filter Options skeleton */}
                     <section className="card padded">
                         <div className="filter-head">
                             <div>
@@ -668,10 +684,16 @@ export default function Suppliers() {
                             </div>
                         </div>
                         <div className="filter-shell">
-                            <div className="filter-grid filter-grid-single">
+                            <div className="filter-grid filter-grid-2">
+                                {[0, 1, 2].map((i) => (
+                                    <div key={i} className="field">
+                                        <span className="skeleton skeleton-sm" />
+                                        <span className="skeleton" style={{ height: 42 }} />
+                                    </div>
+                                ))}
                                 <div className="field">
-                                    <span className="skeleton skeleton-sm" />
-                                    <span className="skeleton" style={{ height: 42 }} />
+                                    <span className="sr-only">Clear filters</span>
+                                    <span className="skeleton" style={{ width: 108, height: 42 }} />
                                 </div>
                             </div>
                         </div>
@@ -767,12 +789,12 @@ export default function Suppliers() {
             <section className="card padded">
                 <div className="filter-head">
                     <div>
-                        <h3>Search Suppliers</h3>
-                        <p className="muted">Find suppliers by name, contact person, phone or email.</p>
+                        <h3>Search &amp; Filter Options</h3>
+                        <p className="muted">Narrow suppliers by name, contact details or email availability.</p>
                     </div>
                 </div>
                 <div className="filter-shell">
-                    <div className="filter-grid filter-grid-single">
+                    <div className="filter-grid filter-grid-2">
                         <label className="field">
                             <span>Search</span>
                             <input
@@ -782,6 +804,41 @@ export default function Suppliers() {
                                 onChange={(event) => setSearch(event.target.value)}
                             />
                         </label>
+                        <label className="field">
+                            <span>Contact Person</span>
+                            <select
+                                className="input"
+                                value={contactFilter}
+                                onChange={(event) => setContactFilter(event.target.value)}
+                            >
+                                <option value="">All suppliers</option>
+                                <option value="has_contact">Has contact person</option>
+                                <option value="missing_contact">Missing contact person</option>
+                            </select>
+                        </label>
+                        <label className="field">
+                            <span>Email</span>
+                            <select
+                                className="input"
+                                value={emailFilter}
+                                onChange={(event) => setEmailFilter(event.target.value)}
+                            >
+                                <option value="">All emails</option>
+                                <option value="has_email">Has email</option>
+                                <option value="missing_email">Missing email</option>
+                            </select>
+                        </label>
+                        <div className="field">
+                            <span className="sr-only">Clear filters</span>
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                disabled={!hasActiveFilters}
+                                onClick={clearFilters}
+                            >
+                                Clear Filters
+                            </button>
+                        </div>
                     </div>
                 </div>
             </section>
@@ -955,10 +1012,10 @@ export default function Suppliers() {
                                         </svg>
                                     </span>
                                     <p className="table-empty-title">
-                                        {hasSearch ? 'No matching suppliers' : 'No suppliers yet'}
+                                        {hasActiveFilters ? 'No matching suppliers' : 'No suppliers yet'}
                                     </p>
                                     <p className="table-empty-sub">
-                                        {hasSearch ? 'Try adjusting your search.' : 'Add a supplier to populate this list.'}
+                                        {hasActiveFilters ? 'Try adjusting your search or filter selections.' : 'Add a supplier to populate this list.'}
                                     </p>
                                 </div>
                             )}
