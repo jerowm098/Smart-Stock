@@ -383,6 +383,32 @@ export default function Categories() {
         };
     }, [optionsOpen, activityOptionsOpen]);
 
+    const [search, setSearch] = useState('');
+    const [usageFilter, setUsageFilter] = useState('');
+    const [descFilter, setDescFilter] = useState('');
+
+    function highlight(text, needle) {
+        if (!needle || !text) return text;
+        const str = String(text);
+        const idx = str.toLowerCase().indexOf(needle.toLowerCase());
+        if (idx === -1) return str;
+        return (
+            <>
+                {str.slice(0, idx)}
+                <mark className="search-highlight">{str.slice(idx, idx + needle.length)}</mark>
+                {str.slice(idx + needle.length)}
+            </>
+        );
+    }
+
+    const hasActiveFilters = Boolean(search.trim() || usageFilter || descFilter);
+
+    function clearFilters() {
+        setSearch('');
+        setUsageFilter('');
+        setDescFilter('');
+    }
+
     function toggleSort(field) {
         if (sortBy === field) {
             if (sortDir === 'asc') {
@@ -399,15 +425,32 @@ export default function Categories() {
 
     useEffect(() => {
         setPage(1);
-    }, [sortBy, sortDir]);
+    }, [search, usageFilter, descFilter, sortBy, sortDir]);
+
+    const filteredCategories = useMemo(() => {
+        const needle = search.trim().toLowerCase();
+        return categories.filter((category) => {
+            if (needle) {
+                const hay = `${category.name ?? ''} ${category.description ?? ''}`.toLowerCase();
+                if (!hay.includes(needle)) return false;
+            }
+            const count = Number(category.products_count ?? 0);
+            if (usageFilter === 'with_products' && count <= 0) return false;
+            if (usageFilter === 'unused' && count > 0) return false;
+            const hasDesc = Boolean(String(category.description ?? '').trim());
+            if (descFilter === 'has_desc' && !hasDesc) return false;
+            if (descFilter === 'no_desc' && hasDesc) return false;
+            return true;
+        });
+    }, [categories, search, usageFilter, descFilter]);
 
     const sortedCategories = useMemo(() => {
-        if (!sortBy) return categories;
+        if (!sortBy) return filteredCategories;
         const key = SORT_FIELDS[sortBy];
-        if (!key) return categories;
+        if (!key) return filteredCategories;
         const dir = sortDir === 'asc' ? 1 : -1;
 
-        return [...categories].sort((a, b) => {
+        return [...filteredCategories].sort((a, b) => {
             if (sortBy === 'products') {
                 return (key(a) - key(b)) * dir;
             }
@@ -420,7 +463,7 @@ export default function Categories() {
             if (av > bv) return 1 * dir;
             return 0;
         });
-    }, [categories, sortBy, sortDir]);
+    }, [filteredCategories, sortBy, sortDir]);
 
     const lastPage = Math.max(1, Math.ceil(sortedCategories.length / PER_PAGE));
     const safePage = Math.min(page, lastPage);
@@ -735,6 +778,28 @@ export default function Categories() {
                                 <span className="skeleton skeleton-line skeleton-sm" />
                             </div>
                         </div>
+                        <div className="filter-shell">
+                            <div className="filter-grid filter-grid-2">
+                                {[0, 1, 2].map((i) => (
+                                    <div key={i} className="field">
+                                        <span className="skeleton skeleton-sm" />
+                                        <span className="skeleton" style={{ height: 42 }} />
+                                    </div>
+                                ))}
+                                <div className="field">
+                                    <span className="sr-only">Clear filters</span>
+                                    <span className="skeleton" style={{ width: 108, height: 42 }} />
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+                    <section className="card padded">
+                        <div className="filter-head">
+                            <div>
+                                <span className="skeleton skeleton-lg" style={{ marginBottom: 8 }} />
+                                <span className="skeleton skeleton-line skeleton-sm" />
+                            </div>
+                        </div>
                         <div className="table-shell">
                             <table className="table" aria-hidden="true">
                                 <thead>
@@ -812,6 +877,63 @@ export default function Categories() {
                         Add category
                     </button>
                 </header>
+            </section>
+
+            <section className="card padded">
+                <div className="filter-head">
+                    <div>
+                        <h3>Search &amp; Filter Options</h3>
+                        <p className="muted">Narrow categories by name, description, product usage or description status.</p>
+                    </div>
+                </div>
+                <div className="filter-shell">
+                    <div className="filter-grid filter-grid-2">
+                        <label className="field">
+                            <span>Search</span>
+                            <input
+                                type="search"
+                                placeholder="Search name or description…"
+                                value={search}
+                                onChange={(event) => setSearch(event.target.value)}
+                            />
+                        </label>
+                        <label className="field">
+                            <span>Products</span>
+                            <select
+                                className="input"
+                                value={usageFilter}
+                                onChange={(event) => setUsageFilter(event.target.value)}
+                            >
+                                <option value="">All categories</option>
+                                <option value="with_products">With products</option>
+                                <option value="unused">Unused (0 products)</option>
+                            </select>
+                        </label>
+                        <label className="field">
+                            <span>Description</span>
+                            <select
+                                className="input"
+                                value={descFilter}
+                                onChange={(event) => setDescFilter(event.target.value)}
+                            >
+                                <option value="">All descriptions</option>
+                                <option value="has_desc">Has description</option>
+                                <option value="no_desc">No description</option>
+                            </select>
+                        </label>
+                        <div className="field">
+                            <span className="sr-only">Clear filters</span>
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                disabled={!hasActiveFilters}
+                                onClick={clearFilters}
+                            >
+                                Clear Filters
+                            </button>
+                        </div>
+                    </div>
+                </div>
             </section>
 
             <section className="card padded">
@@ -921,8 +1043,8 @@ export default function Categories() {
                             <tbody>
                                 {pagedCategories.map((category) => (
                                     <tr key={category.id}>
-                                        <td><strong>{category.name}</strong></td>
-                                        <td className="muted">{category.description || '—'}</td>
+                                        <td><strong>{highlight(category.name, search.trim())}</strong></td>
+                                        <td className="muted">{category.description ? highlight(category.description, search.trim()) : '—'}</td>
                                         <td>
                                             <span className={`pill ${category.products_count > 0 ? 'pill-info' : 'pill-neutral'}`}>
                                                 {category.products_count} {category.products_count === 1 ? 'item' : 'items'}
@@ -971,8 +1093,14 @@ export default function Categories() {
                                         <path d="M11 8v6M8 11h6" />
                                     </svg>
                                 </span>
-                                <p className="table-empty-title">No categories yet</p>
-                                <p className="table-empty-sub">Add a category to populate this list.</p>
+                                <p className="table-empty-title">
+                                    {hasActiveFilters ? 'No matching categories' : 'No categories yet'}
+                                </p>
+                                <p className="table-empty-sub">
+                                    {hasActiveFilters
+                                        ? 'Try adjusting your search or filter selections.'
+                                        : 'Add a category to populate this list.'}
+                                </p>
                             </div>
                         )}
                     </div>
