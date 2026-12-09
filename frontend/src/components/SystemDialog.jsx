@@ -4,12 +4,24 @@ import Modal from './Modal.jsx';
 import InfoTip from './InfoTip.jsx';
 import ConfirmDialog from './ConfirmDialog.jsx';
 import MessageDialog from './MessageDialog.jsx';
-import { get, post, put, validationMessages } from '../lib/api.js';
+import { post, put, validationMessages } from '../lib/api.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { setDevMode, useDevMode } from '../lib/devMode.js';
-import { evaluatePassword } from '../lib/passwordStrength.js';
+import { evaluatePasswordRequirements } from '../lib/passwordStrength.js';
 
 const sanitizeName = (value) => value.replace(/[^A-Za-zÑñ ]/g, '');
+
+function maskEmail(email) {
+    const raw = String(email ?? '').trim();
+    const at = raw.indexOf('@');
+    if (at <= 0) return '—';
+    const local = raw.slice(0, at);
+    const domain = raw.slice(at + 1);
+    if (local.length <= 2) {
+        return `${local[0] ?? '*'}*@${domain}`;
+    }
+    return `${local[0]}${'*'.repeat(Math.max(4, local.length - 2))}${local[local.length - 1]}@${domain}`;
+}
 
 const SYSTEM_DATA_PAGES = [
     { key: 'products', label: 'Stock Inventory & Products' },
@@ -233,59 +245,31 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
     const isAdmin = user?.role === 'admin';
 
     const [activeTab, setActiveTab] = useState('account');
-    const [accountSubTab, setAccountSubTab] = useState('admin'); // 'admin' | 'cashier'
 
-    // Account tab state (Admin Default / signed-in user)
+    // Account tab state (currently signed-in user only)
     const [form, setForm] = useState({
         name: user?.name ?? '',
         username: user?.username ?? '',
-        email: user?.email ?? '',
+    });
+
+    // Separate Facebook-style Change Password modal state
+    const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+    const [passwordStep, setPasswordStep] = useState('email'); // 'email' | 'code' | 'fields'
+    const [verifyEmailInput, setVerifyEmailInput] = useState('');
+    const [passwordCode, setPasswordCode] = useState('');
+    const [sendingPwCode, setSendingPwCode] = useState(false);
+    const [verifyingPwCode, setVerifyingPwCode] = useState(false);
+    const [pwDemoCode, setPwDemoCode] = useState(null);
+    const [pwForm, setPwForm] = useState({
         password: '',
         password_confirmation: '',
     });
-    // Default Cashier account state (Admin-only inner tab)
-    const [cashierForm, setCashierForm] = useState({
-        name: '',
-        username: '',
-        email: '',
-        password: '',
-        password_confirmation: '',
-    });
-    const [cashierLoaded, setCashierLoaded] = useState(!isAdmin);
-    const [cashierExists, setCashierExists] = useState(false);
+    const [savingPassword, setSavingPassword] = useState(false);
 
     const [saving, setSaving] = useState(false);
     const [accountError, setAccountError] = useState(null);
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirm, setShowConfirm] = useState(false);
-    const [strengthConfirm, setStrengthConfirm] = useState(null);
-
-    useEffect(() => {
-        if (!isAdmin) return undefined;
-        let cancelled = false;
-        get('/api/account/default-cashier')
-            .then((res) => {
-                if (cancelled) return;
-                const c = res?.cashier ?? null;
-                setCashierExists(Boolean(c));
-                if (c) {
-                    setCashierForm({
-                        name: c.name ?? '',
-                        username: c.username ?? '',
-                        email: c.email ?? '',
-                        password: '',
-                        password_confirmation: '',
-                    });
-                }
-            })
-            .catch(() => {})
-            .finally(() => {
-                if (!cancelled) setCashierLoaded(true);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [isAdmin]);
 
     // Clear All Data tab state (2-step wizard: 1 = verify password, 2 = select pages)
     const [clearStep, setClearStep] = useState(1);
@@ -328,7 +312,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
     const [seedingAll, setSeedingAll] = useState(false);
     const [seedError, setSeedError] = useState(null);
 
-    const busy = saving || clearing || clearVerifying || restoreVerifying || datasetVerifying || datasetImporting || devVerifying || seedingAll || restoring;
+    const busy = saving || savingPassword || sendingPwCode || verifyingPwCode || clearing || clearVerifying || restoreVerifying || datasetVerifying || datasetImporting || devVerifying || seedingAll || restoring;
 
     useEffect(() => {
         if (activeTab !== 'clear-all') {
@@ -486,94 +470,130 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
         setDevStep(2);
     }
 
-    const isCashierSubTab = isAdmin && accountSubTab === 'cashier';
-    const currentForm = isCashierSubTab ? cashierForm : form;
-
     const setField = (key) => (event) => {
         const value = key === 'name' ? sanitizeName(event.target.value) : event.target.value;
-        if (isCashierSubTab) {
-            setCashierForm((current) => ({ ...current, [key]: value }));
-        } else {
-            setForm((current) => ({ ...current, [key]: value }));
-        }
+        setForm((current) => ({ ...current, [key]: value }));
         setAccountError(null);
     };
 
-    const passwordTouched = currentForm.password.length > 0 || currentForm.password_confirmation.length > 0;
-    const {
-        rules: passwordRules,
-        score: strengthScore,
-        meta: strengthMeta,
-        warning: strengthWarning,
-    } = evaluatePassword(currentForm.password);
-    const hasConfirm = currentForm.password_confirmation.length > 0;
-    const passwordsMatch = hasConfirm && currentForm.password === currentForm.password_confirmation;
+    const { rules: passwordRules, isValid: passwordRequirementsMet } = evaluatePasswordRequirements(pwForm.password);
+    const hasConfirm = pwForm.password_confirmation.length > 0;
+    const passwordsMatch = hasConfirm && pwForm.password === pwForm.password_confirmation;
 
-    async function submitAccountUpdate() {
-        setStrengthConfirm(null);
-        setSaving(true);
-        try {
-            const payload = {
-                name: currentForm.name,
-                username: currentForm.username,
-                email: currentForm.email,
-            };
-            if (passwordTouched) {
-                payload.password = currentForm.password;
-                payload.password_confirmation = currentForm.password_confirmation;
-            }
+    function openPasswordModal() {
+        setPasswordStep('email');
+        setVerifyEmailInput('');
+        setPasswordCode('');
+        setPwDemoCode(null);
+        setShowPassword(false);
+        setShowConfirm(false);
+        setPwForm({ password: '', password_confirmation: '' });
+        setAccountError(null);
+        setPasswordModalOpen(true);
+    }
 
-            if (isCashierSubTab) {
-                const response = await put('/api/account/default-cashier', payload);
-                const updated = response?.cashier;
-                if (updated) {
-                    setCashierExists(true);
-                    setCashierForm({
-                        name: updated.name ?? '',
-                        username: updated.username ?? '',
-                        email: updated.email ?? '',
-                        password: '',
-                        password_confirmation: '',
-                    });
-                }
-                onSaved?.(response?.message ?? 'Default cashier account updated successfully.');
-            } else {
-                const response = await put('/api/account', payload);
-                await refresh();
-                onSaved?.(response?.message ?? 'Account updated successfully.');
-            }
-        } catch (err) {
-            setAccountError(validationMessages(err)[0] ?? err.message ?? 'Could not update the account.');
-        } finally {
-            setSaving(false);
+    function closePasswordModal() {
+        if (sendingPwCode || verifyingPwCode || savingPassword) return;
+        setPasswordModalOpen(false);
+        setPasswordStep('email');
+        setVerifyEmailInput('');
+        setPasswordCode('');
+        setPwDemoCode(null);
+        setPwForm({ password: '', password_confirmation: '' });
+        setShowPassword(false);
+        setShowConfirm(false);
+        setAccountError(null);
+    }
+
+    async function handleSendPasswordCode(event) {
+        event?.preventDefault?.();
+        setAccountError(null);
+        const trimmed = verifyEmailInput.trim();
+        if (!trimmed) {
+            setAccountError('Please enter your complete email address.');
+            return;
         }
+        setSendingPwCode(true);
+        try {
+            const res = await post('/api/account/password/send-code', { email: trimmed });
+            setPasswordStep('code');
+            setPwDemoCode(res?.demo_mode ? res.demo_code : null);
+        } catch (err) {
+            setAccountError(validationMessages(err)[0] ?? err.message ?? 'Could not send verification code.');
+        } finally {
+            setSendingPwCode(false);
+        }
+    }
+
+    async function handleVerifyPasswordCode(event) {
+        event?.preventDefault?.();
+        setAccountError(null);
+        const trimmed = passwordCode.trim();
+        if (!trimmed) {
+            setAccountError('Please enter the 6-digit verification code.');
+            return;
+        }
+        setVerifyingPwCode(true);
+        try {
+            await post('/api/account/password/verify-code', { code: trimmed });
+            setPasswordStep('fields');
+            setPwDemoCode(null);
+        } catch (err) {
+            setAccountError(validationMessages(err)[0] ?? err.message ?? 'The verification code is invalid or expired.');
+        } finally {
+            setVerifyingPwCode(false);
+        }
+    }
+
+    async function submitPasswordChange() {
+        setSavingPassword(true);
+        try {
+            const response = await post('/api/account/password/change', {
+                password: pwForm.password,
+                password_confirmation: pwForm.password_confirmation,
+            });
+            setPasswordModalOpen(false);
+            setPasswordStep('email');
+            setPwForm({ password: '', password_confirmation: '' });
+            onSaved?.(response?.message ?? 'Password changed successfully.');
+        } catch (err) {
+            setAccountError(validationMessages(err)[0] ?? err.message ?? 'Could not change password.');
+        } finally {
+            setSavingPassword(false);
+        }
+    }
+
+    async function handlePasswordModalSubmit(event) {
+        event.preventDefault();
+        setAccountError(null);
+        if (!passwordRequirementsMet) {
+            setAccountError('Password does not meet all the requirements.');
+            return;
+        }
+        if (pwForm.password !== pwForm.password_confirmation) {
+            setAccountError('Passwords do not match.');
+            return;
+        }
+        await submitPasswordChange();
     }
 
     async function handleAccountSubmit(event) {
         event.preventDefault();
         setAccountError(null);
-
-        if (isCashierSubTab && !cashierExists && !passwordTouched) {
-            setAccountError('Please set a password to create the default cashier account.');
-            return;
+        setSaving(true);
+        try {
+            const response = await put('/api/account', {
+                name: form.name,
+                username: form.username,
+            });
+            await refresh();
+            window.dispatchEvent(new CustomEvent('smart-stock:account-updated'));
+            onSaved?.(response?.message ?? 'Account updated successfully.');
+        } catch (err) {
+            setAccountError(validationMessages(err)[0] ?? err.message ?? 'Could not update the account.');
+        } finally {
+            setSaving(false);
         }
-
-        if (passwordTouched) {
-            if (currentForm.password.length < 6) {
-                setAccountError('The new password must be at least 6 characters.');
-                return;
-            }
-            if (currentForm.password !== currentForm.password_confirmation) {
-                setAccountError('The password confirmation does not match.');
-                return;
-            }
-            if (strengthWarning) {
-                setStrengthConfirm(strengthWarning);
-                return;
-            }
-        }
-
-        await submitAccountUpdate();
     }
 
     async function handleSeedAllSubmit() {
@@ -659,7 +679,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                 className="modal-system-settings"
                 loading={busy}
                 onClose={() => {
-                    if (!busy && !strengthConfirm && !clearEmptyNotice) onClose?.();
+                    if (!busy && !clearEmptyNotice) onClose?.();
                 }}
             >
             <div className="settings-modal">
@@ -771,47 +791,8 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                         <div className="settings-pane" role="tabpanel" aria-label="Account">
                             <header className="settings-pane-head">
                                 <h4>Account</h4>
-                                <p className="muted">
-                                    {isCashierSubTab
-                                        ? 'Manage the protected default cashier login account.'
-                                        : 'Update the details of the account you are currently using.'}
-                                </p>
+                                <p className="muted">Update the details of the account you are currently using.</p>
                             </header>
-
-                            {isAdmin && (
-                                <div className="payment-mode-tabs" role="tablist" aria-label="Default accounts" style={{ marginBottom: '12px' }}>
-                                    <button
-                                        type="button"
-                                        role="tab"
-                                        aria-selected={accountSubTab === 'admin'}
-                                        className={`payment-mode-tab${accountSubTab === 'admin' ? ' is-active' : ''}`}
-                                        disabled={saving}
-                                        onClick={() => {
-                                            setAccountSubTab('admin');
-                                            setAccountError(null);
-                                            setShowPassword(false);
-                                            setShowConfirm(false);
-                                        }}
-                                    >
-                                        Admin Default
-                                    </button>
-                                    <button
-                                        type="button"
-                                        role="tab"
-                                        aria-selected={accountSubTab === 'cashier'}
-                                        className={`payment-mode-tab${accountSubTab === 'cashier' ? ' is-active' : ''}`}
-                                        disabled={saving}
-                                        onClick={() => {
-                                            setAccountSubTab('cashier');
-                                            setAccountError(null);
-                                            setShowPassword(false);
-                                            setShowConfirm(false);
-                                        }}
-                                    >
-                                        Cashier Default
-                                    </button>
-                                </div>
-                            )}
 
                             <form className="form" onSubmit={handleAccountSubmit}>
                                 <div className="field-row">
@@ -829,9 +810,9 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                 required
                                                 maxLength={100}
                                                 placeholder="e.g. Juan Dela Cruz"
-                                                value={currentForm.name}
+                                                value={form.name}
                                                 onChange={setField('name')}
-                                                disabled={saving || (isCashierSubTab && !cashierLoaded)}
+                                                disabled={saving}
                                             />
                                         </div>
                                     </label>
@@ -851,167 +832,43 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                                                 maxLength={255}
                                                 pattern="[A-Za-z0-9]+"
                                                 title="Letters and numbers only"
-                                                value={currentForm.username}
+                                                value={form.username}
                                                 onChange={setField('username')}
-                                                disabled={saving || (isCashierSubTab && !cashierLoaded)}
+                                                disabled={saving}
                                             />
                                         </div>
                                     </label>
                                 </div>
 
                                 <div className="field-row">
-                                    <label className="field">
-                                        <span className="field-label">Email *</span>
-                                        <div className="input-prefix-wrap has-icon">
-                                            <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                    <rect x="2" y="4" width="20" height="16" rx="2" />
-                                                    <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                                                </svg>
-                                            </span>
-                                            <input
-                                                type="email"
-                                                required
-                                                maxLength={255}
-                                                placeholder="e.g. jdelacruz123@gmail.com"
-                                                value={currentForm.email}
-                                                onChange={setField('email')}
-                                                disabled={saving || (isCashierSubTab && !cashierLoaded)}
-                                            />
+                                    <div className="field">
+                                        <span className="field-label">Email</span>
+                                        <div className="readonly-field">
+                                            {maskEmail(user?.email)}
                                         </div>
-                                    </label>
+                                    </div>
                                     <div className="field">
                                         <span className="field-label">Role</span>
                                         <div className="readonly-field">
-                                            {isCashierSubTab
-                                                ? 'Cashier'
-                                                : (user?.role === 'admin' ? 'Store Admin' : (user?.role ?? '—'))}
+                                            {user?.role === 'admin' ? 'Store Admin' : (user?.role ?? '—')}
                                         </div>
                                     </div>
                                 </div>
 
                                 <div className="account-section">
-                                    <div className="account-section-title">
-                                        <span>Change password</span>
-                                        <small className="muted">
-                                            {isCashierSubTab && !cashierExists
-                                                ? 'Required when creating the default cashier account.'
-                                                : 'Optional. Leave both fields blank to keep the current password.'}
-                                        </small>
-                                    </div>
-
-                                    <div className="field-row" style={{ alignItems: 'start' }}>
-                                        <label className="field">
-                                            <span className="field-label">
-                                                New password
-                                                <InfoTip text="Minimum 6 characters, with a number and special character." />
-                                            </span>
-                                            <div className="input-with-action">
-                                                <input
-                                                    type={showPassword ? 'text' : 'password'}
-                                                    minLength={6}
-                                                    maxLength={30}
-                                                    autoComplete="new-password"
-                                                    placeholder="******"
-                                                    value={currentForm.password}
-                                                    onChange={setField('password')}
-                                                    disabled={saving || (isCashierSubTab && !cashierLoaded)}
-                                                />
-                                                <button
-                                                    type="button"
-                                                    className="input-action"
-                                                    onClick={() => setShowPassword((visible) => !visible)}
-                                                    disabled={saving}
-                                                >
-                                                    {showPassword ? 'Hide' : 'Show'}
-                                                </button>
-                                            </div>
-                                            <div className="pw-strength" aria-live="polite">
-                                                <div className="pw-meter-row">
-                                                    <div className="pw-meter" aria-hidden="true">
-                                                        {[1, 2, 3].map((step) => (
-                                                            <span
-                                                                key={step}
-                                                                className={`pw-meter-seg${
-                                                                    strengthScore >= step && strengthMeta
-                                                                        ? ` is-${strengthMeta.tone}`
-                                                                        : ''
-                                                                }`}
-                                                            />
-                                                        ))}
-                                                    </div>
-                                                    {currentForm.password.length > 0 && strengthMeta && (
-                                                        <span className={`pw-meter-label is-${strengthMeta.tone}`}>
-                                                            {strengthMeta.label}
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                <ul className="pw-rules">
-                                                    {passwordRules.map((rule) => (
-                                                        <li key={rule.key} className={`pw-rule${rule.met ? ' is-met' : ''}`}>
-                                                            <span className="pw-check-dot" aria-hidden="true">
-                                                                {rule.met && (
-                                                                    <svg viewBox="0 0 12 12" fill="none">
-                                                                        <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
-                                                                    </svg>
-                                                                )}
-                                                            </span>
-                                                            <span>{rule.label}</span>
-                                                        </li>
-                                                    ))}
-                                                </ul>
-                                            </div>
-                                        </label>
-                                        <label className="field">
-                                            <span className="field-label">
-                                                Confirm new password
-                                                <InfoTip text="Re-enter the new password to confirm it." />
-                                            </span>
-                                            <div className="input-with-action">
-                                                <input
-                                                    type={showConfirm ? 'text' : 'password'}
-                                                    minLength={6}
-                                                    maxLength={30}
-                                                    autoComplete="new-password"
-                                                    placeholder="******"
-                                                    value={currentForm.password_confirmation}
-                                                    onChange={setField('password_confirmation')}
-                                                    disabled={saving || (isCashierSubTab && !cashierLoaded)}
-                                                />
-                                                <button
-                                                    type="button"
-                                                    className="input-action"
-                                                    onClick={() => setShowConfirm((visible) => !visible)}
-                                                    disabled={saving}
-                                                >
-                                                    {showConfirm ? 'Hide' : 'Show'}
-                                                </button>
-                                            </div>
-                                            <div
-                                                className={`pw-match${
-                                                    passwordsMatch ? ' is-met' : hasConfirm ? ' is-mismatch' : ''
-                                                }`}
-                                                aria-live="polite"
-                                            >
-                                                <span className="pw-check-dot" aria-hidden="true">
-                                                    {passwordsMatch && (
-                                                        <svg viewBox="0 0 12 12" fill="none">
-                                                            <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
-                                                        </svg>
-                                                    )}
-                                                    {hasConfirm && !passwordsMatch && (
-                                                        <svg viewBox="0 0 12 12" fill="none">
-                                                            <path d="M3.5 3.5 8.5 8.5M8.5 3.5 3.5 8.5" />
-                                                        </svg>
-                                                    )}
-                                                </span>
-                                                <span>
-                                                    {hasConfirm && !passwordsMatch
-                                                        ? 'Passwords do not match'
-                                                        : 'Passwords match'}
-                                                </span>
-                                            </div>
-                                        </label>
+                                    <div className="account-section-title" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                            <span>Password</span>
+                                            <small className="muted">Verify your email with a code to set a new password.</small>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            className="btn btn-ghost"
+                                            disabled={saving}
+                                            onClick={openPasswordModal}
+                                        >
+                                            Change password
+                                        </button>
                                     </div>
                                 </div>
 
@@ -1570,6 +1427,221 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                 </div>
             </div>
         </Modal>
+            {passwordModalOpen && (
+                <Modal
+                    title="Change password"
+                    subtitle={
+                        passwordStep === 'email'
+                            ? 'Verify your account email to continue.'
+                            : passwordStep === 'code'
+                                ? 'Enter the 6-digit verification code sent to your email.'
+                                : 'Create a new password for your account.'
+                    }
+                    loading={sendingPwCode || verifyingPwCode || savingPassword}
+                    onClose={closePasswordModal}
+                >
+                    {passwordStep === 'email' && (
+                        <form className="form" onSubmit={handleSendPasswordCode}>
+                            <div className="field">
+                                <span className="field-label">Registered email</span>
+                                <div className="readonly-field">{maskEmail(user?.email)}</div>
+                            </div>
+                            <label className="field">
+                                <span className="field-label">Enter your complete email *</span>
+                                <input
+                                    type="email"
+                                    required
+                                    autoFocus
+                                    placeholder="Enter your complete email address"
+                                    value={verifyEmailInput}
+                                    onChange={(e) => {
+                                        setVerifyEmailInput(e.target.value);
+                                        setAccountError(null);
+                                    }}
+                                    disabled={sendingPwCode}
+                                />
+                            </label>
+                            <div className="modal-actions modal-actions-end">
+                                <button type="button" className="btn btn-ghost" onClick={closePasswordModal} disabled={sendingPwCode}>
+                                    Cancel
+                                </button>
+                                <button type="submit" className="btn btn-primary" disabled={sendingPwCode || !verifyEmailInput.trim()}>
+                                    {sendingPwCode ? 'Sending…' : 'Send code'}
+                                </button>
+                            </div>
+                        </form>
+                    )}
+
+                    {passwordStep === 'code' && (
+                        <form className="form" onSubmit={handleVerifyPasswordCode}>
+                            <label className="field">
+                                <span className="field-label">Verification code *</span>
+                                <input
+                                    type="text"
+                                    required
+                                    autoFocus
+                                    inputMode="numeric"
+                                    maxLength={6}
+                                    placeholder="Enter 6-digit code"
+                                    value={passwordCode}
+                                    onChange={(e) => {
+                                        setPasswordCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                                        setAccountError(null);
+                                    }}
+                                    disabled={verifyingPwCode || sendingPwCode}
+                                />
+                                {pwDemoCode && (
+                                    <small className="muted">
+                                        Demo mode (no email configured) — code: <strong>{pwDemoCode}</strong>
+                                    </small>
+                                )}
+                            </label>
+                            <div className="modal-actions modal-actions-end">
+                                <button
+                                    type="button"
+                                    className="btn btn-ghost"
+                                    onClick={() => {
+                                        setPasswordStep('email');
+                                        setPasswordCode('');
+                                        setPwDemoCode(null);
+                                        setAccountError(null);
+                                    }}
+                                    disabled={verifyingPwCode || sendingPwCode}
+                                >
+                                    Back
+                                </button>
+                                <button
+                                    type="button"
+                                    className="btn btn-ghost"
+                                    onClick={handleSendPasswordCode}
+                                    disabled={sendingPwCode || verifyingPwCode}
+                                >
+                                    {sendingPwCode ? 'Sending…' : 'Resend'}
+                                </button>
+                                <button type="submit" className="btn btn-primary" disabled={verifyingPwCode || passwordCode.length !== 6}>
+                                    {verifyingPwCode ? 'Verifying…' : 'Verify code'}
+                                </button>
+                            </div>
+                        </form>
+                    )}
+
+                    {passwordStep === 'fields' && (
+                        <form className="form" onSubmit={handlePasswordModalSubmit}>
+                            <label className="field">
+                                <span className="field-label">
+                                    New password *
+                                    <InfoTip text="At least 16 characters with uppercase, lowercase, a special symbol, and a number." />
+                                </span>
+                                <div className="input-with-action">
+                                    <input
+                                        type={showPassword ? 'text' : 'password'}
+                                        required
+                                        autoFocus
+                                        minLength={16}
+                                        maxLength={30}
+                                        autoComplete="new-password"
+                                        placeholder="******"
+                                        value={pwForm.password}
+                                        onChange={(e) => {
+                                            setPwForm((cur) => ({ ...cur, password: e.target.value }));
+                                            setAccountError(null);
+                                        }}
+                                        disabled={savingPassword}
+                                    />
+                                    <button
+                                        type="button"
+                                        className="input-action"
+                                        onClick={() => setShowPassword((visible) => !visible)}
+                                        disabled={savingPassword}
+                                    >
+                                        {showPassword ? 'Hide' : 'Show'}
+                                    </button>
+                                </div>
+                                <div className="pw-strength" aria-live="polite">
+                                    <ul className="pw-rules">
+                                        {passwordRules.map((rule) => (
+                                            <li key={rule.key} className={`pw-rule${rule.met ? ' is-met' : ''}`}>
+                                                <span className="pw-check-dot" aria-hidden="true">
+                                                    {rule.met && (
+                                                        <svg viewBox="0 0 12 12" fill="none">
+                                                            <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
+                                                        </svg>
+                                                    )}
+                                                </span>
+                                                <span>{rule.label}</span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            </label>
+
+                            <label className="field">
+                                <span className="field-label">
+                                    Confirm new password *
+                                    <InfoTip text="Re-enter the new password to confirm it." />
+                                </span>
+                                <div className="input-with-action">
+                                    <input
+                                        type={showConfirm ? 'text' : 'password'}
+                                        required
+                                        minLength={16}
+                                        maxLength={30}
+                                        autoComplete="new-password"
+                                        placeholder="******"
+                                        value={pwForm.password_confirmation}
+                                        onChange={(e) => {
+                                            setPwForm((cur) => ({ ...cur, password_confirmation: e.target.value }));
+                                            setAccountError(null);
+                                        }}
+                                        disabled={savingPassword}
+                                    />
+                                    <button
+                                        type="button"
+                                        className="input-action"
+                                        onClick={() => setShowConfirm((visible) => !visible)}
+                                        disabled={savingPassword}
+                                    >
+                                        {showConfirm ? 'Hide' : 'Show'}
+                                    </button>
+                                </div>
+                                <div
+                                    className={`pw-match${
+                                        passwordsMatch ? ' is-met' : hasConfirm ? ' is-mismatch' : ''
+                                    }`}
+                                    aria-live="polite"
+                                >
+                                    <span className="pw-check-dot" aria-hidden="true">
+                                        {passwordsMatch && (
+                                            <svg viewBox="0 0 12 12" fill="none">
+                                                <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
+                                            </svg>
+                                        )}
+                                        {hasConfirm && !passwordsMatch && (
+                                            <svg viewBox="0 0 12 12" fill="none">
+                                                <path d="M3.5 3.5 8.5 8.5M8.5 3.5 3.5 8.5" />
+                                            </svg>
+                                        )}
+                                    </span>
+                                    <span>
+                                        {hasConfirm && !passwordsMatch
+                                            ? 'Passwords do not match'
+                                            : 'Passwords match'}
+                                    </span>
+                                </div>
+                            </label>
+
+                            <div className="modal-actions modal-actions-end">
+                                <button type="button" className="btn btn-ghost" onClick={closePasswordModal} disabled={savingPassword}>
+                                    Cancel
+                                </button>
+                                <button type="submit" className="btn btn-primary" disabled={savingPassword}>
+                                    {savingPassword ? 'Updating…' : 'Update password'}
+                                </button>
+                            </div>
+                        </form>
+                    )}
+                </Modal>
+            )}
             {restoreConfirm && (
                 <ConfirmDialog
                     tone="warning"
@@ -1583,18 +1655,6 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                         await handleRestoreSubmit({ preventDefault() {} });
                         setRestoreConfirm(false);
                     }}
-                />
-            )}
-            {strengthConfirm && (
-                <ConfirmDialog
-                    tone={strengthConfirm.tone}
-                    title={strengthConfirm.title}
-                    description={strengthConfirm.description}
-                    confirmLabel={strengthConfirm.confirmLabel}
-                    cancelLabel="Cancel"
-                    loading={saving}
-                    onCancel={() => setStrengthConfirm(null)}
-                    onConfirm={submitAccountUpdate}
                 />
             )}
             {clearEmptyNotice && (

@@ -51,6 +51,7 @@ class StockIn extends Model
         'product_id',
         'user_id',
         'supplier_id',
+        'po_number',
         'quantity_received',
         'unit_of_measure',
         'unit_conversion',

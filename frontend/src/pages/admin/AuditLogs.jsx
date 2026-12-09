@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx';
 import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
 import Modal from '../../components/Modal.jsx';
 import { Toast } from '../../components/Feedback.jsx';
-import { get } from '../../lib/api.js';
+import { get, put, validationMessages } from '../../lib/api.js';
 
 const PER_PAGE = 6;
 
@@ -102,6 +102,26 @@ export default function AuditLogs({ scope = 'admin' }) {
     const [exportModalError, setExportModalError] = useState(null);
     const [toast, setToast] = useState(null);
 
+    // Auto-delete (retention) policy state (Admin only)
+    const [retention, setRetention] = useState({
+        enabled: false,
+        mode: 'days',
+        retention_days: 90,
+        delete_before_date: '',
+        last_run_at: null,
+        last_deleted_count: 0,
+    });
+    const [retentionPending, setRetentionPending] = useState(0);
+    const [retentionOpen, setRetentionOpen] = useState(false);
+    const [retentionDraft, setRetentionDraft] = useState({
+        enabled: false,
+        mode: 'days',
+        retention_days: 90,
+        delete_before_date: '',
+    });
+    const [savingRetention, setSavingRetention] = useState(false);
+    const [retentionError, setRetentionError] = useState(null);
+
     const reqIdRef = useRef(0);
     const hasLoadedRef = useRef(false);
 
@@ -143,6 +163,79 @@ export default function AuditLogs({ scope = 'admin' }) {
             }
         }
     }, [isCashier, page, search, moduleFilter, dateFrom, dateTo]);
+
+    const loadRetention = useCallback(async () => {
+        if (isCashier) return;
+        try {
+            const res = await get('/api/activity/retention');
+            if (res?.retention) {
+                setRetention({
+                    enabled: Boolean(res.retention.enabled),
+                    mode: res.retention.mode ?? 'days',
+                    retention_days: Number(res.retention.retention_days ?? 90),
+                    delete_before_date: res.retention.delete_before_date ?? '',
+                    last_run_at: res.retention.last_run_at ?? null,
+                    last_deleted_count: Number(res.retention.last_deleted_count ?? 0),
+                });
+                setRetentionPending(Number(res.pending_count ?? 0));
+            }
+        } catch {
+            // Non-blocking
+        }
+    }, [isCashier]);
+
+    useEffect(() => {
+        loadRetention();
+    }, [loadRetention]);
+
+    function openRetentionModal() {
+        setRetentionDraft({
+            enabled: retention.enabled,
+            mode: retention.mode,
+            retention_days: retention.retention_days,
+            delete_before_date: retention.delete_before_date || new Date().toISOString().slice(0, 10),
+        });
+        setRetentionError(null);
+        setRetentionOpen(true);
+    }
+
+    async function handleSaveRetention(runNow = false) {
+        setRetentionError(null);
+        if (retentionDraft.mode === 'date' && !retentionDraft.delete_before_date) {
+            setRetentionError('Please choose a cutoff date.');
+            return;
+        }
+        setSavingRetention(true);
+        try {
+            const res = await put('/api/activity/retention', {
+                enabled: retentionDraft.enabled,
+                mode: retentionDraft.mode,
+                retention_days: Number(retentionDraft.retention_days || 90),
+                delete_before_date: retentionDraft.mode === 'date' ? retentionDraft.delete_before_date : null,
+                run_now: runNow,
+            });
+            if (res?.retention) {
+                setRetention({
+                    enabled: Boolean(res.retention.enabled),
+                    mode: res.retention.mode ?? 'days',
+                    retention_days: Number(res.retention.retention_days ?? 90),
+                    delete_before_date: res.retention.delete_before_date ?? '',
+                    last_run_at: res.retention.last_run_at ?? null,
+                    last_deleted_count: Number(res.retention.last_deleted_count ?? 0),
+                });
+                setRetentionPending(Number(res.pending_count ?? 0));
+            }
+            setRetentionOpen(false);
+            setToast(res?.message ?? 'Audit log auto-delete policy saved.');
+            if (runNow) {
+                load(true);
+            }
+        } catch (err) {
+            setRetentionError(validationMessages(err)[0] ?? err.message ?? 'Could not save auto-delete policy.');
+        } finally {
+            setSavingRetention(false);
+        }
+    }
 
     useEffect(() => {
         load(hasLoadedRef.current);
@@ -202,30 +295,6 @@ export default function AuditLogs({ scope = 'admin' }) {
         setDateFrom('');
         setDateTo('');
         setPage(1);
-    }
-
-    function handleExportCsv() {
-        setExporting(true);
-        const params = new URLSearchParams();
-        if (search) params.set('search', search);
-        if (moduleFilter) params.set('module', moduleFilter);
-        if (dateFrom) params.set('date_from', dateFrom);
-        if (dateTo) params.set('date_to', dateTo);
-
-        const base = isCashier ? '/api/cashier/activity/logs/export' : '/api/activity/logs/export';
-        const url = params.toString() ? `${base}?${params.toString()}` : base;
-
-        const link = document.createElement('a');
-        link.href = url;
-        link.setAttribute('download', '');
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-
-        window.setTimeout(() => {
-            setExporting(false);
-            load(true);
-        }, 700);
     }
 
     function openExportModal() {
@@ -421,26 +490,16 @@ export default function AuditLogs({ scope = 'admin' }) {
                         <div className="panel-head">
                             <div>
                                 <h3>Export Audit Logs</h3>
-                                <p className="muted">Download the currently filtered audit trail as a CSV or Excel report.</p>
+                                <p className="muted">Download the currently filtered audit trail as an Excel report.</p>
                             </div>
-                            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                                <button
-                                    type="button"
-                                    className="btn btn-ghost"
-                                    disabled={exporting}
-                                    onClick={handleExportCsv}
-                                >
-                                    {exporting ? 'Exporting…' : 'Export CSV'}
-                                </button>
-                                <button
-                                    type="button"
-                                    className="btn btn-primary"
-                                    disabled={exporting}
-                                    onClick={openExportModal}
-                                >
-                                    Export Excel
-                                </button>
-                            </div>
+                            <button
+                                type="button"
+                                className="btn btn-primary"
+                                disabled={exporting}
+                                onClick={openExportModal}
+                            >
+                                Export Excel
+                            </button>
                         </div>
                     </section>
 
@@ -546,8 +605,29 @@ export default function AuditLogs({ scope = 'admin' }) {
                         <div className="filter-head">
                             <div>
                                 <h3>System Audit Trail</h3>
-                                <p className="muted">Every logged create, update, stock movement, and administrative action.</p>
+                                <p className="muted">
+                                    Every logged create, update, stock movement, and administrative action.
+                                    {!isCashier && retention.enabled && (
+                                        <>
+                                            {' '}
+                                            <span className="pill pill-info" style={{ marginLeft: '6px' }}>
+                                                {retention.mode === 'date' && retention.delete_before_date
+                                                    ? `Auto-delete: ≤ ${retention.delete_before_date}`
+                                                    : `Auto-delete: > ${retention.retention_days} days`}
+                                            </span>
+                                        </>
+                                    )}
+                                </p>
                             </div>
+                            {!isCashier && (
+                                <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    onClick={openRetentionModal}
+                                >
+                                    Auto-Delete
+                                </button>
+                            )}
                         </div>
                         <div className="table-shell">
                             <div className="table-wrap">
@@ -740,6 +820,131 @@ export default function AuditLogs({ scope = 'admin' }) {
                             </button>
                         </div>
                     </form>
+                </Modal>
+            )}
+
+            {retentionOpen && (
+                <Modal
+                    title="Audit Log Auto-Delete"
+                    subtitle="Automatically remove old audit log entries after a set number of days or cutoff date."
+                    loading={savingRetention}
+                    onClose={() => !savingRetention && setRetentionOpen(false)}
+                >
+                    <div className="form">
+                        <div className="dev-switch-row">
+                            <div>
+                                <strong>Enable auto-delete</strong>
+                                <small>
+                                    {retentionDraft.enabled
+                                        ? 'Old audit logs matching the rule below will be deleted automatically.'
+                                        : 'Automatic deletion is currently turned off.'}
+                                </small>
+                            </div>
+                            <button
+                                type="button"
+                                role="switch"
+                                aria-checked={retentionDraft.enabled}
+                                aria-label="Toggle Audit Log Auto-Delete"
+                                className={`dev-switch${retentionDraft.enabled ? ' is-on' : ''}`}
+                                disabled={savingRetention}
+                                onClick={() => setRetentionDraft((cur) => ({ ...cur, enabled: !cur.enabled }))}
+                            />
+                        </div>
+
+                        <div className="field">
+                            <span className="field-label">Retention rule</span>
+                            <div className="payment-mode-tabs" role="tablist">
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={retentionDraft.mode === 'days'}
+                                    className={`payment-mode-tab${retentionDraft.mode === 'days' ? ' is-active' : ''}`}
+                                    disabled={savingRetention}
+                                    onClick={() => setRetentionDraft((cur) => ({ ...cur, mode: 'days' }))}
+                                >
+                                    Older than N days
+                                </button>
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={retentionDraft.mode === 'date'}
+                                    className={`payment-mode-tab${retentionDraft.mode === 'date' ? ' is-active' : ''}`}
+                                    disabled={savingRetention}
+                                    onClick={() => setRetentionDraft((cur) => ({ ...cur, mode: 'date' }))}
+                                >
+                                    Set cutoff date
+                                </button>
+                            </div>
+                        </div>
+
+                        {retentionDraft.mode === 'days' ? (
+                            <label className="field">
+                                <span className="field-label">Delete logs older than (days) *</span>
+                                <select
+                                    value={String(retentionDraft.retention_days)}
+                                    disabled={savingRetention}
+                                    onChange={(e) => setRetentionDraft((cur) => ({ ...cur, retention_days: Number(e.target.value) }))}
+                                >
+                                    <option value="7">7 days</option>
+                                    <option value="14">14 days</option>
+                                    <option value="30">30 days</option>
+                                    <option value="60">60 days</option>
+                                    <option value="90">90 days</option>
+                                    <option value="180">180 days</option>
+                                    <option value="365">365 days (1 year)</option>
+                                </select>
+                            </label>
+                        ) : (
+                            <label className="field">
+                                <span className="field-label">Delete logs created on or before *</span>
+                                <input
+                                    type="date"
+                                    value={retentionDraft.delete_before_date}
+                                    disabled={savingRetention}
+                                    onChange={(e) => setRetentionDraft((cur) => ({ ...cur, delete_before_date: e.target.value }))}
+                                />
+                            </label>
+                        )}
+
+                        {retentionPending > 0 && (
+                            <div className="settings-info-box">
+                                <p>
+                                    Currently <strong>{retentionPending}</strong> audit log(s) match the saved cutoff.
+                                </p>
+                            </div>
+                        )}
+
+                        {retentionError && (
+                            <p className="text-danger" style={{ fontSize: '13px', margin: 0 }}>{retentionError}</p>
+                        )}
+
+                        <div className="modal-actions modal-actions-end">
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                disabled={savingRetention}
+                                onClick={() => setRetentionOpen(false)}
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                disabled={savingRetention}
+                                onClick={() => handleSaveRetention(true)}
+                            >
+                                {savingRetention ? 'Running…' : 'Save & Delete Now'}
+                            </button>
+                            <button
+                                type="button"
+                                className="btn btn-primary"
+                                disabled={savingRetention}
+                                onClick={() => handleSaveRetention(false)}
+                            >
+                                {savingRetention ? 'Saving…' : 'Save Policy'}
+                            </button>
+                        </div>
+                    </div>
                 </Modal>
             )}
 

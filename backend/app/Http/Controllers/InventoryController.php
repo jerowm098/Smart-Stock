@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Category;
+use App\Models\DefectivePurchaseOrder;
 use App\Models\Product;
 use App\Models\StockAdjustment;
 use App\Models\StockIn;
@@ -15,6 +16,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -94,9 +96,11 @@ class InventoryController extends Controller
             // choice by the admin and is recorded on the transaction as-is;
             // when absent the server derives it from the product.
             'unit_of_measure' => ['nullable', 'string', 'max:20'],
+            'po_number' => ['nullable', 'string', 'max:50'],
             'note' => ['nullable', 'string', 'max:255'],
         ]);
         $validated['supplier_id'] = $validated['supplier_id'] ?? null;
+        $validated['po_number'] = trim((string) ($validated['po_number'] ?? '')) ?: null;
         $validated['note'] = $validated['note'] ?? null;
 
         $totalQuantity = (int) $validated['quantity_received'];
@@ -170,6 +174,7 @@ class InventoryController extends Controller
         $stockBefore = 0;
         $stockAfter = 0;
         $stockIn = null;
+        $defectivePo = null;
 
         DB::transaction(function () use (
             $user,
@@ -189,7 +194,8 @@ class InventoryController extends Controller
             &$defectPieceDelta,
             &$stockBefore,
             &$stockAfter,
-            &$stockIn
+            &$stockIn,
+            &$defectivePo
         ) {
             if ($hasProductId) {
                 $query = Product::where('id', $validated['product_id']);
@@ -307,6 +313,7 @@ class InventoryController extends Controller
                 'product_id' => $product->id,
                 'user_id' => $user->id,
                 'supplier_id' => $validated['supplier_id'],
+                'po_number' => $validated['po_number'],
                 'quantity_received' => $goodQuantity,
                 'unit_of_measure' => $unitOfMeasure,
                 'unit_conversion' => $piecesPerReceivingUnit,
@@ -339,6 +346,22 @@ class InventoryController extends Controller
                     'stock_before' => $stockAfter + $defectPieceDelta,
                     'stock_after' => $stockAfter,
                 ]);
+
+                if (Schema::hasTable('defective_purchase_orders')) {
+                    $poNumber = $this->generateUniqueDefectivePoNumber($validated['po_number']);
+                    $defectivePo = DefectivePurchaseOrder::create([
+                        'po_number' => $poNumber,
+                        'product_id' => $product->id,
+                        'defect_product_id' => $defectProduct?->id,
+                        'supplier_id' => $validated['supplier_id'],
+                        'stock_in_id' => $stockIn->id,
+                        'user_id' => $user->id,
+                        'defect_quantity' => $defectPieceDelta,
+                        'unit_of_measure' => $unitOfMeasure,
+                        'status' => 'pending_return',
+                        'note' => $defectNote,
+                    ]);
+                }
             }
         });
 
@@ -384,10 +407,12 @@ class InventoryController extends Controller
                 'stock_before' => $stockBefore,
                 'stock_after' => $stockAfter,
                 'supplier_id' => $validated['supplier_id'],
+                'po_number' => $validated['po_number'],
                 'note' => $validated['note'],
             ],
             'product' => $updatedProduct,
             'defect_product' => $defectProduct,
+            'defective_po' => $defectivePo,
         ], 201);
     }
 
@@ -1155,5 +1180,150 @@ public function getProducts(Request $request): JsonResponse
             'deleted' => $deleted,
             'deleted_listed' => $deletedListed,
         ]);
+    }
+
+    /**
+     * List Defective Purchase Orders generated during restocking (Admin only).
+     */
+    public function defectivePos(Request $request): JsonResponse
+    {
+        if (! Schema::hasTable('defective_purchase_orders')) {
+            return response()->json(['defective_pos' => []]);
+        }
+
+        $status = trim((string) $request->query('status', ''));
+
+        $query = DefectivePurchaseOrder::with([
+            'product:id,name,sku,current_stock',
+            'defectProduct:id,name,sku,current_stock',
+            'supplier:id,name',
+            'creator:id,name',
+            'resolver:id,name',
+        ])->latest('id');
+
+        if ($status !== '' && in_array($status, ['pending_return', 'returned_to_supplier', 'replaced', 'written_off'], true)) {
+            $query->where('status', $status);
+        }
+
+        $rows = $query->get()->map(fn (DefectivePurchaseOrder $po) => [
+            'id' => $po->id,
+            'po_number' => $po->po_number,
+            'product_id' => $po->product_id,
+            'product_name' => $po->product?->name ?? 'Deleted Product',
+            'product_sku' => $po->product?->sku ?? '—',
+            'defect_product_id' => $po->defect_product_id,
+            'defect_sku' => $po->defectProduct?->sku ?? null,
+            'supplier_id' => $po->supplier_id,
+            'supplier_name' => $po->supplier?->name ?? 'No Supplier',
+            'defect_quantity' => $po->defect_quantity,
+            'unit_of_measure' => $po->unit_of_measure,
+            'status' => $po->status,
+            'note' => $po->note,
+            'resolution_note' => $po->resolution_note,
+            'created_by' => $po->creator?->name ?? 'System',
+            'resolved_by' => $po->resolver?->name ?? null,
+            'created_at' => optional($po->created_at)->format('M d, Y g:i A'),
+            'resolved_at' => optional($po->resolved_at)->format('M d, Y g:i A'),
+        ]);
+
+        return response()->json([
+            'defective_pos' => $rows,
+        ]);
+    }
+
+    /**
+     * Resolve a pending Defective Purchase Order (return to supplier, replaced, or written off).
+     */
+    public function resolveDefectivePo(Request $request, int $id): JsonResponse
+    {
+        $user = $this->currentUser();
+        if (! $user) {
+            return response()->json(['message' => 'Authentication required.'], 401);
+        }
+
+        $po = DefectivePurchaseOrder::find($id);
+        if (! $po) {
+            return response()->json(['message' => 'Defective PO not found.'], 404);
+        }
+
+        if ($po->status !== 'pending_return') {
+            return response()->json(['message' => 'This defective PO has already been resolved.'], 422);
+        }
+
+        $data = $request->validate([
+            'status' => ['required', 'string', Rule::in(['returned_to_supplier', 'replaced', 'written_off'])],
+            'resolution_note' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $resolutionNote = trim((string) ($data['resolution_note'] ?? '')) ?: null;
+
+        DB::transaction(function () use ($po, $user, $data, $resolutionNote) {
+            // Deduct resolved units from the -DEF product row
+            if ($po->defect_product_id) {
+                $defectProduct = Product::find($po->defect_product_id);
+                if ($defectProduct) {
+                    $newDefectStock = max(0, (int) $defectProduct->current_stock - (int) $po->defect_quantity);
+                    $defectProduct->update(['current_stock' => $newDefectStock]);
+                }
+            }
+
+            // If replaced by supplier, add the replacement units back to active sellable stock
+            if ($data['status'] === 'replaced' && $po->product_id) {
+                $mainProduct = Product::find($po->product_id);
+                if ($mainProduct) {
+                    $before = (int) $mainProduct->current_stock;
+                    $after = $before + (int) $po->defect_quantity;
+                    $mainProduct->update(['current_stock' => $after]);
+
+                    StockIn::create([
+                        'product_id' => $mainProduct->id,
+                        'user_id' => $user->id,
+                        'supplier_id' => $po->supplier_id,
+                        'po_number' => $po->po_number,
+                        'quantity_received' => $po->defect_quantity,
+                        'unit_of_measure' => 'piece',
+                        'unit_conversion' => 1,
+                        'piece_delta' => $po->defect_quantity,
+                        'stock_before' => $before,
+                        'stock_after' => $after,
+                        'note' => "Replacement from {$po->po_number}" . ($resolutionNote ? ": {$resolutionNote}" : ''),
+                    ]);
+                }
+            }
+
+            $po->update([
+                'status' => $data['status'],
+                'resolution_note' => $resolutionNote,
+                'resolved_at' => now(),
+                'resolved_by' => $user->id,
+            ]);
+        });
+
+        $label = match ($data['status']) {
+            'replaced' => 'marked as Replaced (stock restored)',
+            'returned_to_supplier' => 'marked as Returned to Supplier',
+            default => 'marked as Written Off',
+        };
+
+        return response()->json([
+            'message' => "{$po->po_number} {$label}.",
+            'defective_po' => $po->fresh(),
+        ]);
+    }
+
+    private function generateUniqueDefectivePoNumber(?string $basePo): string
+    {
+        $prefix = $basePo ? strtoupper(preg_replace('/\s+/', '-', $basePo)) . '-DEF' : ('DPO-' . now()->format('Ymd'));
+        $candidate = $basePo ? $prefix : ($prefix . '-0001');
+        $seq = 1;
+
+        while (DefectivePurchaseOrder::where('po_number', $candidate)->exists()) {
+            $seq++;
+            $candidate = $basePo
+                ? "{$prefix}-{$seq}"
+                : sprintf('%s-%04d', $prefix, $seq);
+        }
+
+        return substr($candidate, 0, 64);
     }
 }

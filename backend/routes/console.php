@@ -34,3 +34,6 @@ Schedule::call(function () {
 // Order Suggestions dashboard reads. Run manually with: php artisan forecast:orders
 Schedule::command('forecast:orders')->dailyAt('01:00')->timezone('Asia/Manila')
     ->withoutOverlapping();
+
+Schedule::command('audit:prune')->dailyAt('01:30')->timezone('Asia/Manila')
+    ->withoutOverlapping();
