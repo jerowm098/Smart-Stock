@@ -62,6 +62,7 @@ const EMPTY = {
     description_other: '',
     custom_description_checked: false,
     custom_description: '',
+    custom_descriptions: [{ checked: true, text: '' }],
 };
 
 const CATEGORY_PRESETS = [
@@ -519,7 +520,7 @@ export default function Categories() {
         [form.category_choice],
     );
 
-    const presetDescriptions = activePreset?.descriptions ?? [];
+    const presetDescriptions = (activePreset?.descriptions ?? []).slice(0, 5);
     const allDescSelected = presetDescriptions.length > 0
         && form.selected_descriptions.length === presetDescriptions.length;
     const someDescSelected = form.selected_descriptions.length > 0
@@ -575,7 +576,10 @@ export default function Categories() {
 
         let resolvedDescription = '';
         if (form.category_choice === 'other') {
-            resolvedDescription = form.custom_description_checked ? form.custom_description.trim() : '';
+            const customParts = (form.custom_descriptions ?? [])
+                .filter((row) => row.checked && row.text.trim())
+                .map((row) => row.text.trim());
+            resolvedDescription = customParts.length > 0 ? `${customParts.join(', ')}.` : '';
         } else {
             const parts = [...form.selected_descriptions];
             if (form.description_other_checked && form.description_other.trim()) {
@@ -1369,66 +1373,134 @@ export default function Categories() {
                             )}
                         </div>
 
-                        {(form.category_choice === 'other' || activePreset) && (
                         <div className="field">
-                            <span className="field-label">
-                                Description
-                                <InfoTip text="Short note describing the items in this category." />
-                                <span className="text-danger">*</span>
-                            </span>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                <span className="field-label">
+                                    Description
+                                    <InfoTip text="Short note describing the items in this category." />
+                                    <span className="text-danger">*</span>
+                                </span>
+                                {!activePreset && (
+                                    <span className="muted" style={{ fontSize: 12 }}>
+                                        {(form.custom_descriptions?.length ?? 0)} / 5
+                                    </span>
+                                )}
+                            </div>
 
-                            {form.category_choice === 'other' ? (
+                            {!activePreset ? (
                                 <div className="table-shell sample-preview-shell">
                                     <div className="table-wrap">
                                         <table className="table sample-preview-table">
                                             <tbody>
-                                                <tr
-                                                    className={`row-clickable${form.custom_description_checked ? ' is-selected' : ''}`}
-                                                    onClick={() => {
-                                                        if (!saving) {
+                                                {(form.custom_descriptions ?? []).map((row, idx) => (
+                                                    <tr
+                                                        key={idx}
+                                                        className={`row-clickable${row.checked ? ' is-selected' : ''}`}
+                                                        onClick={() => {
+                                                            if (saving) return;
                                                             setForm((c) => ({
                                                                 ...c,
-                                                                custom_description_checked: !c.custom_description_checked,
+                                                                custom_descriptions: c.custom_descriptions.map((item, i) => (
+                                                                    i === idx ? { ...item, checked: !item.checked } : item
+                                                                )),
                                                             }));
-                                                        }
-                                                    }}
-                                                >
-                                                    <td
-                                                        className="sample-check-col"
-                                                        onClick={(e) => e.stopPropagation()}
+                                                        }}
                                                     >
-                                                        <input
-                                                            type="checkbox"
-                                                            className="sample-checkbox"
-                                                            checked={form.custom_description_checked}
-                                                            disabled={saving}
-                                                            aria-label="Enable custom description"
-                                                            onChange={(e) => setForm((c) => ({
-                                                                ...c,
-                                                                custom_description_checked: e.target.checked,
-                                                            }))}
-                                                        />
-                                                    </td>
-                                                    <td>
-                                                        <input
-                                                            type="text"
-                                                            className="choice-item-input"
-                                                            style={{ width: '100%' }}
-                                                            maxLength={255}
-                                                            disabled={saving || !form.custom_description_checked}
-                                                            placeholder={catPlaceholder.description || 'Describe the items in this category…'}
-                                                            value={form.custom_description}
-                                                            onClick={(e) => {
-                                                                if (form.custom_description_checked) e.stopPropagation();
-                                                            }}
-                                                            onChange={(e) => setForm((c) => ({
-                                                                ...c,
-                                                                custom_description_checked: true,
-                                                                custom_description: e.target.value,
-                                                            }))}
-                                                        />
-                                                    </td>
-                                                </tr>
+                                                        <td
+                                                            className="sample-check-col"
+                                                            onClick={(e) => e.stopPropagation()}
+                                                        >
+                                                            <input
+                                                                type="checkbox"
+                                                                className="sample-checkbox"
+                                                                checked={row.checked}
+                                                                disabled={saving}
+                                                                aria-label={`Enable description ${idx + 1}`}
+                                                                onChange={(e) => setForm((c) => ({
+                                                                    ...c,
+                                                                    custom_descriptions: c.custom_descriptions.map((item, i) => (
+                                                                        i === idx ? { ...item, checked: e.target.checked } : item
+                                                                    )),
+                                                                }))}
+                                                            />
+                                                        </td>
+                                                        <td>
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                                                <input
+                                                                    type="text"
+                                                                    className="choice-item-input"
+                                                                    style={{ flex: 1 }}
+                                                                    maxLength={120}
+                                                                    autoFocus={idx > 0 && idx === (form.custom_descriptions.length - 1)}
+                                                                    disabled={saving || !row.checked}
+                                                                    placeholder={idx === 0 ? (catPlaceholder.description || 'Please specify…') : 'Please specify…'}
+                                                                    value={row.text}
+                                                                    onClick={(e) => {
+                                                                        if (row.checked) e.stopPropagation();
+                                                                    }}
+                                                                    onChange={(e) => setForm((c) => ({
+                                                                        ...c,
+                                                                        custom_descriptions: c.custom_descriptions.map((item, i) => (
+                                                                            i === idx ? { ...item, checked: true, text: e.target.value } : item
+                                                                        )),
+                                                                    }))}
+                                                                />
+                                                                {(form.custom_descriptions?.length ?? 0) > 1 && (
+                                                                    <span
+                                                                        role="button"
+                                                                        tabIndex={0}
+                                                                        className="muted"
+                                                                        aria-label={`Remove description ${idx + 1}`}
+                                                                        style={{ cursor: 'pointer', padding: '0 4px', fontSize: 16, lineHeight: 1 }}
+                                                                        onClick={(e) => {
+                                                                            e.stopPropagation();
+                                                                            if (saving) return;
+                                                                            setForm((c) => ({
+                                                                                ...c,
+                                                                                custom_descriptions: c.custom_descriptions.filter((_, i) => i !== idx),
+                                                                            }));
+                                                                        }}
+                                                                        onKeyDown={(e) => {
+                                                                            if ((e.key === 'Enter' || e.key === ' ') && !saving) {
+                                                                                e.preventDefault();
+                                                                                e.stopPropagation();
+                                                                                setForm((c) => ({
+                                                                                    ...c,
+                                                                                    custom_descriptions: c.custom_descriptions.filter((_, i) => i !== idx),
+                                                                                }));
+                                                                            }
+                                                                        }}
+                                                                    >
+                                                                        &times;
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                                {(form.custom_descriptions?.length ?? 0) < 5 && (
+                                                    <tr
+                                                        className="row-clickable"
+                                                        onClick={() => {
+                                                            if (saving) return;
+                                                            setForm((c) => {
+                                                                if ((c.custom_descriptions?.length ?? 0) >= 5) return c;
+                                                                return {
+                                                                    ...c,
+                                                                    custom_descriptions: [...(c.custom_descriptions ?? []), { checked: true, text: '' }],
+                                                                };
+                                                            });
+                                                        }}
+                                                    >
+                                                        <td colSpan={2}>
+                                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 40 }}>
+                                                                <span style={{ color: 'var(--primary)', fontWeight: 500, fontSize: 13.5 }}>
+                                                                    + Add description
+                                                                </span>
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                )}
                                             </tbody>
                                         </table>
                                     </div>
@@ -1442,28 +1514,30 @@ export default function Categories() {
                                                 type="checkbox"
                                                 className="sample-checkbox"
                                                 checked={allDescSelected}
-                                                disabled={saving}
+                                                disabled={saving || !activePreset}
                                                 onChange={toggleAllDescriptions}
                                             />
-                                            <span>Select all ({presetDescriptions.length})</span>
+                                            <span>Select all ({(activePreset ? presetDescriptions : CATEGORY_PRESETS[0].descriptions.slice(0, 5)).length})</span>
                                         </label>
                                         <span className="muted sample-select-count">
-                                            {form.selected_descriptions.length} of {presetDescriptions.length} selected
+                                            {activePreset
+                                                ? `${form.selected_descriptions.length} of ${presetDescriptions.length} selected`
+                                                : 'Select a category above'}
                                         </span>
                                     </div>
 
-                                    <div className="table-shell sample-preview-shell" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                                    <div className="table-shell sample-preview-shell" style={{ maxHeight: 320, overflowY: 'auto' }}>
                                         <div className="table-wrap">
                                             <table className="table sample-preview-table">
                                                 <tbody>
-                                                    {presetDescriptions.map((item) => {
-                                                        const checked = form.selected_descriptions.includes(item);
+                                                    {(activePreset ? presetDescriptions : CATEGORY_PRESETS[0].descriptions.slice(0, 5)).map((item) => {
+                                                        const checked = activePreset ? form.selected_descriptions.includes(item) : false;
                                                         return (
                                                             <tr
                                                                 key={item}
-                                                                className={`row-clickable${checked ? ' is-selected' : ''}`}
+                                                                className={activePreset ? `row-clickable${checked ? ' is-selected' : ''}` : undefined}
                                                                 onClick={() => {
-                                                                    if (!saving) toggleOneDescription(item);
+                                                                    if (activePreset && !saving) toggleOneDescription(item);
                                                                 }}
                                                             >
                                                                 <td
@@ -1474,12 +1548,14 @@ export default function Categories() {
                                                                         type="checkbox"
                                                                         className="sample-checkbox"
                                                                         checked={checked}
-                                                                        disabled={saving}
+                                                                        disabled={saving || !activePreset}
                                                                         aria-label={`Select ${item}`}
-                                                                        onChange={() => toggleOneDescription(item)}
+                                                                        onChange={() => {
+                                                                            if (activePreset) toggleOneDescription(item);
+                                                                        }}
                                                                     />
                                                                 </td>
-                                                                <td>{item}</td>
+                                                                <td className={!activePreset ? 'muted' : undefined}>{item}</td>
                                                             </tr>
                                                         );
                                                     })}
@@ -1540,7 +1616,6 @@ export default function Categories() {
                                 </>
                             )}
                         </div>
-                        )}
 
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={closeAddModal} disabled={saving}>Cancel</button>
