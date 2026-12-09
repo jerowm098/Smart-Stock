@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
-import Modal from '../../components/Modal.jsx';
+import Modal, { MODAL_INFO_ICON } from '../../components/Modal.jsx';
+import InfoTip from '../../components/InfoTip.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
@@ -413,33 +414,74 @@ export default function OrderSuggestions() {
         }
     }
 
-    async function runForecast() {
+    const [forecastModalOpen, setForecastModalOpen] = useState(false);
+    const [forecastError, setForecastError] = useState(null);
+    const [catalogCategories, setCatalogCategories] = useState([]);
+    const [forecastForm, setForecastForm] = useState({
+        mode: 'ai',
+        cover_days: 30,
+        window_days: 30,
+        safety_days: 7,
+        category: '',
+        season: 'normal',
+        context_note: '',
+    });
+
+    async function openForecastModal() {
+        setForecastError(null);
+        setForecastModalOpen(true);
+        try {
+            const res = await get('/api/categories');
+            const list = Array.isArray(res) ? res : (Array.isArray(res?.categories) ? res.categories : []);
+            setCatalogCategories(list.map((c) => c.name).filter(Boolean).sort((a, b) => a.localeCompare(b)));
+        } catch {
+            // Non-blocking: fall back to categories already present in suggestions.
+        }
+    }
+
+    async function runForecast(event) {
+        if (event) event.preventDefault();
         setForecasting(true);
+        setForecastError(null);
         setMessage(null);
         setError(null);
 
+        const safetyDays = Math.max(1, Math.min(30, Number(forecastForm.safety_days) || 7));
+
         try {
-            const response = await post('/api/dashboard/order-suggestions/run');
+            const response = await post('/api/dashboard/order-suggestions/run', {
+                mode: forecastForm.mode,
+                cover_days: Number(forecastForm.cover_days) || 30,
+                window_days: Number(forecastForm.window_days) || 30,
+                safety_days: safetyDays,
+                category: forecastForm.category || null,
+                season: forecastForm.season || 'normal',
+                context_note: forecastForm.mode === 'ai' ? (forecastForm.context_note.trim() || null) : null,
+            });
             const stats = response.stats ?? {};
             const activeProducts = Number(stats.active_products ?? 0);
             const created = Number(stats.created ?? 0);
             const updated = Number(stats.updated ?? 0);
             const preserved = Number(stats.preserved ?? 0);
 
+            setForecastModalOpen(false);
+
             if (activeProducts === 0) {
                 setEmptyNotice({
                     title: 'Nothing to forecast',
-                    description: 'There are no active products in your inventory yet. Receive stock in Stock Inventory first before running a forecast.',
+                    description: forecastForm.category
+                        ? `There are no active products under "${forecastForm.category}" yet.`
+                        : 'There are no active products in your inventory yet. Receive stock in Stock Inventory first before running a forecast.',
                 });
             } else if (created === 0 && updated === 0 && preserved === 0) {
                 setEmptyNotice({
                     title: 'No restock suggestions found',
-                    description: 'All active products currently have sufficient stock above their reorder point, so there is nothing to forecast right now.',
+                    description: 'All matching active products currently have sufficient stock for the selected forecast horizon.',
                 });
             } else {
                 setMessage(
-                    `Forecasts recomputed. ${created} created, ${updated} updated, ` +
-                        `${preserved} preserved, ${stats.skipped_fallback ?? 0} on static fallback.`,
+                    response.message
+                        ?? `Forecasts recomputed. ${created} created, ${updated} updated, ${preserved} preserved.`,
                 );
                 setStatus('active');
                 if (created > 0) {
@@ -448,7 +490,7 @@ export default function OrderSuggestions() {
             }
             await load(true);
         } catch (err) {
-            setError(err.message);
+            setForecastError(validationMessages(err)[0] ?? err.message ?? 'Could not run forecast.');
         } finally {
             setForecasting(false);
         }
@@ -804,7 +846,7 @@ export default function OrderSuggestions() {
                                 <button
                                     type="button"
                                     className="btn btn-primary"
-                                    onClick={() => askConfirm({ tone: 'info', title: 'Run the forecast now?', description: 'Order suggestions will be recalculated from recent sales.', confirmLabel: 'Run forecast' }, runForecast)}
+                                    onClick={openForecastModal}
                                     disabled={forecasting}
                                 >
                                     {forecasting ? 'Computing…' : 'Run forecast'}
@@ -1222,6 +1264,169 @@ export default function OrderSuggestions() {
                     <button type="button" className="btn btn-ghost" onClick={() => setActivityDetail(null)}>Close</button>
                 </div>
             </Modal>
+        )}
+
+        {forecastModalOpen && (
+            <Modal
+                title="Run Restock Forecast"
+                titleIcon={MODAL_INFO_ICON}
+                titleTip="Choose how the system checks your past sales to suggest what products you should order next."
+                loading={forecasting}
+                noClose
+                onClose={() => !forecasting && setForecastModalOpen(false)}
+            >
+                <form className="form" onSubmit={runForecast}>
+                    <label className="field">
+                        <span className="field-label">
+                            How to compute
+                            <InfoTip text="Smart Trend Forecast checks if a product is selling faster lately and adjusts your order list for rising demand. Simple Sales Average uses only your regular daily sales average." />
+                        </span>
+                        <select
+                            className="input"
+                            value={forecastForm.mode}
+                            disabled={forecasting}
+                            onChange={(e) => setForecastForm((f) => ({ ...f, mode: e.target.value }))}
+                        >
+                            <option value="ai">Smart Trend Forecast (Recommended)</option>
+                            <option value="velocity">Simple Sales Average</option>
+                        </select>
+                    </label>
+
+                    <div className="field-row">
+                        <label className="field">
+                            <span className="field-label">
+                                Days to plan ahead
+                                <InfoTip text="How many upcoming days of stock you want to prepare for. For example, choosing 30 days suggests enough items to cover the next 1 month of sales." />
+                            </span>
+                            <select
+                                className="input"
+                                value={forecastForm.cover_days}
+                                disabled={forecasting}
+                                onChange={(e) => setForecastForm((f) => ({ ...f, cover_days: Number(e.target.value) }))}
+                            >
+                                <option value={14}>Next 14 days (2 weeks)</option>
+                                <option value={30}>Next 30 days (1 month)</option>
+                                <option value={60}>Next 60 days (2 months)</option>
+                            </select>
+                        </label>
+                        <label className="field">
+                            <span className="field-label">
+                                Past sales to check
+                                <InfoTip text="How far back the system looks at your completed sales to learn how fast each product sells and whether buying is going up or down." />
+                            </span>
+                            <select
+                                className="input"
+                                value={forecastForm.window_days}
+                                disabled={forecasting}
+                                onChange={(e) => setForecastForm((f) => ({ ...f, window_days: Number(e.target.value) }))}
+                            >
+                                <option value={14}>Last 14 days</option>
+                                <option value={30}>Last 30 days</option>
+                                <option value={60}>Last 60 days</option>
+                                <option value={90}>Last 90 days</option>
+                            </select>
+                        </label>
+                    </div>
+
+                    <div className="field-row">
+                        <label className="field">
+                            <span className="field-label">
+                                Extra backup days
+                                <InfoTip text="Extra days of stock kept as backup so you do not run out while waiting for a supplier delivery. If your current stock will last fewer days than this number, the item is added to your order list." />
+                            </span>
+                            <input
+                                type="number"
+                                min={1}
+                                max={30}
+                                required
+                                disabled={forecasting}
+                                value={forecastForm.safety_days}
+                                onChange={(e) => setForecastForm((f) => ({ ...f, safety_days: e.target.value }))}
+                            />
+                        </label>
+                        <label className="field">
+                            <span className="field-label">
+                                Product category
+                                <InfoTip text='Choose "All categories" to check your whole store, or pick one category to check only those products.' />
+                            </span>
+                            <select
+                                className="input"
+                                value={forecastForm.category}
+                                disabled={forecasting}
+                                onChange={(e) => setForecastForm((f) => ({ ...f, category: e.target.value }))}
+                            >
+                                <option value="">All categories</option>
+                                {(catalogCategories.length > 0 ? catalogCategories : categories).map((cat) => (
+                                    <option key={cat} value={cat}>{cat}</option>
+                                ))}
+                            </select>
+                        </label>
+                    </div>
+
+                    {forecastForm.mode === 'ai' && (
+                        <>
+                            <label className="field">
+                                <span className="field-label">
+                                    Expected store season
+                                    <InfoTip text="Tells the forecast if your store expects heavier buying soon (like paints and cement in summer, or roof sealants during rainy months) so it can suggest higher stock early." />
+                                </span>
+                                <select
+                                    className="input"
+                                    value={forecastForm.season}
+                                    disabled={forecasting}
+                                    onChange={(e) => setForecastForm((f) => ({ ...f, season: e.target.value }))}
+                                >
+                                    <option value="normal">Normal days</option>
+                                    <option value="rainy">Rainy or typhoon season</option>
+                                    <option value="summer_construction">Summer or busy building season</option>
+                                    <option value="holiday_rush">Holiday or busy rush</option>
+                                </select>
+                            </label>
+                            <label className="field">
+                                <span className="field-label">
+                                    Extra note (optional)
+                                    <InfoTip text="Optional short note about upcoming events or projects near your store that may increase buying for certain items." />
+                                </span>
+                                <input
+                                    type="text"
+                                    maxLength={200}
+                                    disabled={forecasting}
+                                    placeholder="e.g. Local house repairs or town fiesta next month"
+                                    value={forecastForm.context_note}
+                                    onChange={(e) => setForecastForm((f) => ({ ...f, context_note: e.target.value }))}
+                                />
+                            </label>
+                        </>
+                    )}
+
+                    <div className="modal-actions modal-actions-center">
+                        <button
+                            type="button"
+                            className="btn btn-ghost"
+                            disabled={forecasting}
+                            onClick={() => setForecastModalOpen(false)}
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            type="submit"
+                            className="btn btn-primary"
+                            disabled={forecasting}
+                        >
+                            {forecasting ? 'Computing…' : 'Run forecast'}
+                        </button>
+                    </div>
+                </form>
+            </Modal>
+        )}
+
+        {forecastError && (
+            <MessageDialog
+                tone="danger"
+                title="Cannot run forecast"
+                description={forecastError}
+                onClose={() => setForecastError(null)}
+            />
         )}
 
         {viewingSuggestion && (

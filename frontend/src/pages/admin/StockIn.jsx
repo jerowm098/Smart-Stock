@@ -2963,171 +2963,156 @@ export default function StockIn() {
                         </span>
                     )}
                     noClose
-                    className="modal-receive-wide"
                     onClose={resetReceive}
                 >
                     <form className="form" onSubmit={confirmBefore({ tone: 'warning', title: 'Save stock changes?', description: 'The stock details will be updated.', confirmLabel: 'Save changes' }, handleReceive)}>
+                        <label className="field">
+                            <span>Product name</span>
+                            <input
+                                className="input"
+                                type="text"
+                                required
+                                maxLength={255}
+                                value={receiveForm.product_name}
+                                onChange={(event) => {
+                                    setReceiveField('product_name', event.target.value);
+                                    setReceiveFieldErrors((prev) => ({ ...prev, name: undefined }));
+                                }}
+                            />
+                        </label>
 
-                        <div className="receive-modal-grid">
-                            <div className="receive-modal-main">
-                                <div className="field-row">
-                                    <label className="field">
-                                        <span>Product name</span>
-                                        <input
-                                            className="input"
-                                            type="text"
-                                            required
-                                            maxLength={255}
-                                            value={receiveForm.product_name}
-                                            onChange={(event) => {
-                                                setReceiveField('product_name', event.target.value);
-                                                setReceiveFieldErrors((prev) => ({ ...prev, name: undefined }));
-                                            }}
-                                        />
-                                    </label>
-                                    <span aria-hidden="true" />
-                                </div>
+                        <label className="field">
+                            <span>Product size</span>
+                            <input
+                                type="text"
+                                inputMode="text"
+                                className="input"
+                                maxLength={12}
+                                placeholder="e.g. 2 or 1 1/2"
+                                value={receiveForm.spec_value ?? ''}
+                                onChange={(event) => {
+                                    const clean = event.target.value
+                                        .replace(/[^0-9/ ]/g, '')
+                                        .replace(/\s{2,}/g, ' ');
+                                    setReceiveField('spec_value', clean);
+                                }}
+                            />
+                        </label>
 
-                                <div className="field-row">
-                                    <label className="field">
-                                        <span>Product size</span>
-                                        <input
-                                            type="text"
-                                            inputMode="text"
-                                            className="input"
-                                            maxLength={12}
-                                            placeholder="e.g. 2 or 1 1/2"
-                                            value={receiveForm.spec_value ?? ''}
-                                            onChange={(event) => {
-                                                const clean = event.target.value
-                                                    .replace(/[^0-9/ ]/g, '')
-                                                    .replace(/\s{2,}/g, ' ');
-                                                setReceiveField('spec_value', clean);
-                                            }}
-                                        />
-                                    </label>
-                                    <label className="field">
-                                        <span>Receiving unit</span>
-                                        {receiveForm.unit_choice === 'other' ? (
-                                            <div className="unit-other-wrap">
-                                                <input
-                                                    type="text"
-                                                    className="input"
-                                                    maxLength={20}
-                                                    placeholder="Specify unit…"
-                                                    value={receiveForm.unit_other ?? ''}
-                                                    onChange={(event) => setReceiveField('unit_other', event.target.value)}
-                                                />
-                                                <button
-                                                    type="button"
-                                                    className="unit-other-back"
-                                                    title="Choose from unit list"
-                                                    aria-label="Choose from unit list"
-                                                    onClick={() => setReceiveForm((c) => ({ ...c, unit_choice: 'piece', unit_other: '' }))}
-                                                >
-                                                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                                        <path d="m6 9 6 6 6-6" />
-                                                    </svg>
-                                                </button>
-                                            </div>
-                                        ) : (
-                                            <select
-                                                className="input"
-                                                value={receiveForm.unit_choice ?? 'piece'}
-                                                onChange={(event) => setReceiveField('unit_choice', event.target.value)}
-                                            >
-                                                {RECEIVING_UNIT_OPTIONS.map((opt) => (
-                                                    <option key={opt.value} value={opt.value}>
-                                                        {opt.label}
-                                                    </option>
-                                                ))}
-                                                <option value="other">Other…</option>
-                                            </select>
-                                        )}
-                                    </label>
-                                </div>
-
-                                <div className="field-row">
-                                    <label className="field">
-                                        <span>SKU code</span>
-                                        <input
-                                            className="input mono"
-                                            type="text"
-                                            required
-                                            maxLength={50}
-                                            value={receiveForm.sku}
-                                            onChange={(event) => {
-                                                setReceiveField('sku', event.target.value);
-                                                setReceiveFieldErrors((prev) => ({ ...prev, sku: undefined }));
-                                            }}
-                                        />
-                                    </label>
-                                    {receiveForm.dataset_code ? (
-                                        <div className="field">
-                                            <span>Code (from dataset)</span>
-                                            <input
-                                                className="input mono"
-                                                type="text"
-                                                value={receiveForm.dataset_code}
-                                                readOnly
-                                                disabled
-                                            />
-                                        </div>
-                                    ) : (
-                                        <span aria-hidden="true" />
-                                    )}
-                                </div>
-
-                                <div className="field-row">
-                                    <div className="field">
-                                        <span>Current stock</span>
-                                        <div className="readonly-field">{receiveForm.current_stock}</div>
-                                    </div>
-                                    <label className="field">
-                                        <span>Reorder threshold</span>
-                                        <input
-                                            className="input"
-                                            type="number"
-                                            min="0"
-                                            step="1"
-                                            required
-                                            value={receiveForm.reorder_threshold}
-                                            onChange={(event) => setReceiveField('reorder_threshold', event.target.value)}
-                                        />
-                                    </label>
-                                </div>
-                            </div>
-
-                            <div className="receive-modal-aside">
-                                <label className="field">
-                                    <span>Supplier</span>
-                                    <select className="input" disabled={suppliers.length === 0} {...receiveInput('supplier_id')}>
-                                        <option value="" disabled hidden>No supplier</option>
-                                        {suppliers.map((supplier) => (
-                                            <option key={supplier.id} value={supplier.id}>
-                                                {supplier.name}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </label>
-                                <label className="field">
-                                    <span>Category</span>
-                                    <select
+                        <label className="field">
+                            <span>Receiving unit</span>
+                            {receiveForm.unit_choice === 'other' ? (
+                                <div className="unit-other-wrap">
+                                    <input
+                                        type="text"
                                         className="input"
-                                        disabled={dropdownCategories.length === 0}
-                                        value={receiveForm.category}
-                                        onChange={(event) => setReceiveField('category', event.target.value)}
+                                        maxLength={20}
+                                        placeholder="Specify unit…"
+                                        value={receiveForm.unit_other ?? ''}
+                                        onChange={(event) => setReceiveField('unit_other', event.target.value)}
+                                    />
+                                    <button
+                                        type="button"
+                                        className="unit-other-back"
+                                        title="Choose from unit list"
+                                        aria-label="Choose from unit list"
+                                        onClick={() => setReceiveForm((c) => ({ ...c, unit_choice: 'piece', unit_other: '' }))}
                                     >
-                                        <option value="" disabled hidden>No category</option>
-                                        {dropdownCategories.map((cat) => (
-                                            <option key={cat} value={cat}>
-                                                {cat}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </label>
+                                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <path d="m6 9 6 6 6-6" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            ) : (
+                                <select
+                                    className="input input-compact"
+                                    value={receiveForm.unit_choice ?? 'piece'}
+                                    onChange={(event) => setReceiveField('unit_choice', event.target.value)}
+                                >
+                                    {RECEIVING_UNIT_OPTIONS.map((opt) => (
+                                        <option key={opt.value} value={opt.value}>
+                                            {opt.label}
+                                        </option>
+                                    ))}
+                                    <option value="other">Other…</option>
+                                </select>
+                            )}
+                        </label>
+
+                        <label className="field">
+                            <span>SKU code</span>
+                            <input
+                                className="input mono"
+                                type="text"
+                                required
+                                maxLength={50}
+                                value={receiveForm.sku}
+                                onChange={(event) => {
+                                    setReceiveField('sku', event.target.value);
+                                    setReceiveFieldErrors((prev) => ({ ...prev, sku: undefined }));
+                                }}
+                            />
+                        </label>
+
+                        {receiveForm.dataset_code && (
+                            <div className="field">
+                                <span>Code (from dataset)</span>
+                                <input
+                                    className="input mono"
+                                    type="text"
+                                    value={receiveForm.dataset_code}
+                                    readOnly
+                                    disabled
+                                />
                             </div>
+                        )}
+
+                        <div className="field">
+                            <span>Current stock</span>
+                            <div className="readonly-field">{receiveForm.current_stock}</div>
                         </div>
+
+                        <label className="field">
+                            <span>Reorder threshold</span>
+                            <input
+                                className="input"
+                                type="number"
+                                min="0"
+                                step="1"
+                                required
+                                value={receiveForm.reorder_threshold}
+                                onChange={(event) => setReceiveField('reorder_threshold', event.target.value)}
+                            />
+                        </label>
+
+                        <label className="field">
+                            <span>Supplier</span>
+                            <select className="input" disabled={suppliers.length === 0} {...receiveInput('supplier_id')}>
+                                <option value="" disabled hidden>No supplier</option>
+                                {suppliers.map((supplier) => (
+                                    <option key={supplier.id} value={supplier.id}>
+                                        {supplier.name}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+
+                        <label className="field">
+                            <span>Category</span>
+                            <select
+                                className="input"
+                                disabled={dropdownCategories.length === 0}
+                                value={receiveForm.category}
+                                onChange={(event) => setReceiveField('category', event.target.value)}
+                            >
+                                <option value="" disabled hidden>No category</option>
+                                {dropdownCategories.map((cat) => (
+                                    <option key={cat} value={cat}>
+                                        {cat}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
 
                         <div className="modal-actions modal-actions-center">
                             <button type="button" className="btn btn-ghost" onClick={resetReceive}>Cancel</button>
@@ -3208,7 +3193,7 @@ export default function StockIn() {
                                         type="text"
                                         className="input"
                                         maxLength={50}
-                                        placeholder="e.g. PO-2026-001 (auto-generated for defects if blank)"
+                                        placeholder="e.g. PO-2026-001"
                                         value={addStockForm.po_number}
                                         onChange={(event) => setAddStockForm((c) => ({ ...c, po_number: event.target.value }))}
                                     />
