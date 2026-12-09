@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import MessageDialog from '../components/MessageDialog.jsx';
 import ThemeToggle from '../components/ThemeToggle.jsx';
 import { post, validationMessages } from '../lib/api.js';
 import { evaluatePasswordRequirements } from '../lib/passwordStrength.js';
@@ -90,7 +91,7 @@ export default function ResetPassword() {
                         </div>
                     </div>
                     <header className="auth-main-head">
-                        <h1>Reset password</h1>
+                        <h1>Reset Forgot Password</h1>
                         <p>
                             {hasUrlToken
                                 ? 'Choose a new password for your account.'
@@ -99,17 +100,17 @@ export default function ResetPassword() {
                     </header>
 
                     {hasUrlToken ? (
-                        <form onSubmit={handleSubmit} className="form">
+                        <form onSubmit={handleSubmit} className="form" noValidate>
                             <label className="field">
                                 <span className="field-label">New password</span>
                                 <div className="input-with-action">
                                     <input
                                         type={showPassword ? 'text' : 'password'}
                                         required
-                                        autoFocus
                                         minLength={16}
                                         maxLength={30}
                                         autoComplete="new-password"
+                                        autoFocus
                                         placeholder="******"
                                         value={password}
                                         onChange={(e) => setPassword(e.target.value)}
@@ -187,18 +188,12 @@ export default function ResetPassword() {
                                 </div>
                             </label>
 
-                            {error && (
-                                <p className="form-error" role="alert">
-                                    {error}
-                                </p>
-                            )}
-
                             <button
                                 type="submit"
                                 className="btn btn-primary btn-block btn-lg"
                                 disabled={submitting || !passwordRequirementsMet || !passwordsMatch}
                             >
-                                {submitting ? 'Resetting…' : 'Reset password'}
+                                {submitting ? 'Updating…' : 'Update password'}
                             </button>
                         </form>
                     ) : (
@@ -215,6 +210,16 @@ export default function ResetPassword() {
                     </p>
                 </main>
             </div>
+
+            {error && (
+                <MessageDialog
+                    tone="warning"
+                    title="Unable to reset password"
+                    description={error}
+                    closeLabel="OK"
+                    onClose={() => setError(null)}
+                />
+            )}
         </div>
     );
 }
