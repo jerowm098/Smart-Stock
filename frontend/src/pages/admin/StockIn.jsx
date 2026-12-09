@@ -398,6 +398,7 @@ const EMPTY_ADD_STOCK_FORM = {
     current_stock: '',
     supplier_id: '',
     unit_of_measure: '',
+    po_number: '',
     quantity_received: '',
     defect_quantity: '',
     note_type: '',
@@ -410,6 +411,7 @@ const EMPTY_ADD_FORM = {
     sku: '',
     category: '',
     supplier_id: '',
+    po_number: '',
     unit_choice: '',
     unit_other: '',
     quantity_received: '',
@@ -477,6 +479,14 @@ const STOCK_TABS = [
         description: 'Defective items sorted during receiving or deducted via stock adjustments.',
         emptyTitle: 'No defect items yet',
         emptySub: 'Defective items sorted on receive or deducted via stock adjustments will appear here.',
+    },
+    {
+        key: 'defective_pos',
+        label: 'Defective POs',
+        title: 'Defective Purchase Orders',
+        description: 'Track and resolve defective batches received during restocking.',
+        emptyTitle: 'No defective POs yet',
+        emptySub: 'Defective items received during restocking will automatically create a Defective PO here.',
     },
     {
         key: 'no_supplier',
@@ -578,6 +588,14 @@ export default function StockIn() {
     const [addStockSubmitting, setAddStockSubmitting] = useState(false);
     const [addStockError, setAddStockError] = useState(null);
     const [addStockFieldErrors, setAddStockFieldErrors] = useState([]);
+
+    // Defective Purchase Orders (Restocking - Defective PO)
+    const [defectivePos, setDefectivePos] = useState([]);
+    const [resolvePo, setResolvePo] = useState(null);
+    const [resolveStatus, setResolveStatus] = useState('replaced');
+    const [resolveNote, setResolveNote] = useState('');
+    const [resolvingPo, setResolvingPo] = useState(false);
+    const [resolvePoError, setResolvePoError] = useState(null);
 
     // Receive New Stock (create + first stock-in) — modal via its panel
     // button. SKU + Category hints show up as ghost placeholders while the
@@ -708,12 +726,13 @@ export default function StockIn() {
     }, [activityOptionsOpen, stockOptionsOpen]);
 
     const refresh = useCallback(async () => {
-        const [productsRes, suppliersRes, categoriesRes, statsRes, feedRes] = await Promise.allSettled([
+        const [productsRes, suppliersRes, categoriesRes, statsRes, feedRes, defectivePosRes] = await Promise.allSettled([
             get('/api/inventory/products'),
             get('/api/suppliers/active'),
             get('/api/categories'),
             get('/api/dashboard/stats'),
             get('/api/activity/recent', { limit: 12, actions: 'stock_received,stock_adjusted,product_deactivated,product_reactivated' }),
+            get('/api/inventory/defective-pos'),
         ]);
 
         if (productsRes.status === 'fulfilled') {
@@ -731,6 +750,9 @@ export default function StockIn() {
         }
         if (feedRes.status === 'fulfilled') {
             setActivity(Array.isArray(feedRes.value) ? feedRes.value : []);
+        }
+        if (defectivePosRes.status === 'fulfilled') {
+            setDefectivePos(Array.isArray(defectivePosRes.value?.defective_pos) ? defectivePosRes.value.defective_pos : []);
         }
 
         setLoading(false);
@@ -1689,6 +1711,7 @@ export default function StockIn() {
             const response = await post('/api/inventory/stock-in', {
                 product_id: addStockForm.product_id || null,
                 supplier_id: addStockForm.supplier_id || null,
+                po_number: addStockForm.po_number?.trim() || null,
                 quantity_received: totalQty,
                 defect_quantity: defectQty,
                 unit_of_measure: addStockForm.unit_of_measure || null,
@@ -1709,6 +1732,27 @@ export default function StockIn() {
             setAddStockFieldErrors(validationMessages(err));
         } finally {
             setAddStockSubmitting(false);
+        }
+    }
+
+    async function handleResolveDefectivePo(event) {
+        event.preventDefault();
+        if (!resolvePo) return;
+        setResolvePoError(null);
+        setResolvingPo(true);
+        try {
+            const response = await post(`/api/inventory/defective-pos/${resolvePo.id}/resolve`, {
+                status: resolveStatus,
+                resolution_note: resolveNote.trim() || null,
+            });
+            setToast(response?.message ?? 'Defective PO resolved.');
+            setResolvePo(null);
+            setResolveNote('');
+            await refresh();
+        } catch (err) {
+            setResolvePoError(err.message ?? 'Could not resolve defective PO.');
+        } finally {
+            setResolvingPo(false);
         }
     }
 
@@ -1836,6 +1880,7 @@ export default function StockIn() {
                 ? {
                     product_id: matchedExistingProduct.id,
                     supplier_id: merged.supplier_id || null,
+                    po_number: merged.po_number?.trim() || null,
                     unit_of_measure: resolvedUnit,
                     quantity_received: totalQty,
                     defect_quantity: defectQty,
@@ -1849,6 +1894,7 @@ export default function StockIn() {
                     custom_category: merged.category || null,
                     unit_of_measure: resolvedUnit,
                     supplier_id: merged.supplier_id || null,
+                    po_number: merged.po_number?.trim() || null,
                     quantity_received: totalQty,
                     defect_quantity: defectQty,
                     reorder_threshold: merged.reorder_threshold !== '' ? Number(merged.reorder_threshold) : 0,
@@ -2306,8 +2352,78 @@ export default function StockIn() {
                             )}
                         </div>
                     </div>
-                    <div className="table-shell">
-                        <div className="table-wrap">
+                    {stockTab === 'defective_pos' ? (
+                        <div className="table-shell">
+                            <div className="table-wrap">
+                                <table className="table">
+                                    <thead>
+                                        <tr>
+                                            <th>PO Number</th>
+                                            <th>Product</th>
+                                            <th>Supplier</th>
+                                            <th>Defect Qty</th>
+                                            <th>Status</th>
+                                            <th>Date</th>
+                                            <th>Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {defectivePos.map((po) => {
+                                            const statusPill = po.status === 'pending_return'
+                                                ? { label: 'Pending Return', cls: 'pill-warn' }
+                                                : po.status === 'replaced'
+                                                    ? { label: 'Replaced', cls: 'pill-ok' }
+                                                    : po.status === 'returned_to_supplier'
+                                                        ? { label: 'Returned', cls: 'pill-info' }
+                                                        : { label: 'Written Off', cls: 'pill-neutral' };
+                                            return (
+                                                <tr key={po.id}>
+                                                    <td><strong>{po.po_number}</strong></td>
+                                                    <td>
+                                                        <div><strong>{po.product_name}</strong></div>
+                                                        <small className="muted">{po.product_sku}</small>
+                                                    </td>
+                                                    <td>{po.supplier_name}</td>
+                                                    <td><strong>{po.defect_quantity}</strong> pcs</td>
+                                                    <td><span className={`pill ${statusPill.cls}`}>{statusPill.label}</span></td>
+                                                    <td className="txn-date">{po.created_at}</td>
+                                                    <td className="actions-cell">
+                                                        {po.status === 'pending_return' ? (
+                                                            <button
+                                                                type="button"
+                                                                className="btn btn-primary btn-sm"
+                                                                onClick={() => {
+                                                                    setResolvePo(po);
+                                                                    setResolveStatus('replaced');
+                                                                    setResolveNote('');
+                                                                    setResolvePoError(null);
+                                                                }}
+                                                            >
+                                                                Resolve
+                                                            </button>
+                                                        ) : (
+                                                            <span className="muted" style={{ fontSize: '12px' }}>
+                                                                {po.resolved_by ? `By ${po.resolved_by}` : 'Resolved'}
+                                                            </span>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                                {defectivePos.length === 0 && (
+                                    <div className="table-empty table-empty-solid">
+                                        <p className="table-empty-title">{activeTabMeta.emptyTitle}</p>
+                                        <p className="table-empty-sub">{activeTabMeta.emptySub}</p>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    ) : (
+                        <>
+                            <div className="table-shell">
+                                <div className="table-wrap">
                             <table className="table">
                                 <thead>
                                     <tr>
@@ -2388,7 +2504,53 @@ export default function StockIn() {
                                             <td>{product.current_stock}</td>
                                             <td>{product.reorder_threshold}</td>
                                             <td>
-                                                {(() => {
+                                                {resolvePo && (
+                <Modal
+                    title={`Resolve ${resolvePo.po_number}`}
+                    subtitle={`${resolvePo.product_name} — ${resolvePo.defect_quantity} defective pcs (${resolvePo.supplier_name})`}
+                    loading={resolvingPo}
+                    onClose={() => !resolvingPo && setResolvePo(null)}
+                >
+                    <form className="form" onSubmit={handleResolveDefectivePo}>
+                        <label className="field">
+                            <span className="field-label">Resolution action *</span>
+                            <select
+                                value={resolveStatus}
+                                disabled={resolvingPo}
+                                onChange={(e) => setResolveStatus(e.target.value)}
+                            >
+                                <option value="replaced">Replaced by Supplier (restock to active inventory)</option>
+                                <option value="returned_to_supplier">Returned to Supplier (remove from defect stock)</option>
+                                <option value="written_off">Written Off / Disposed (remove from defect stock)</option>
+                            </select>
+                        </label>
+                        <label className="field">
+                            <span className="field-label">Resolution note (optional)</span>
+                            <input
+                                type="text"
+                                maxLength={255}
+                                placeholder="e.g. Supplier replaced batch on Dec 9"
+                                value={resolveNote}
+                                disabled={resolvingPo}
+                                onChange={(e) => setResolveNote(e.target.value)}
+                            />
+                        </label>
+                        {resolvePoError && (
+                            <p className="text-danger" style={{ fontSize: '13px', margin: 0 }}>{resolvePoError}</p>
+                        )}
+                        <div className="modal-actions modal-actions-end">
+                            <button type="button" className="btn btn-ghost" disabled={resolvingPo} onClick={() => setResolvePo(null)}>
+                                Cancel
+                            </button>
+                            <button type="submit" className="btn btn-primary" disabled={resolvingPo}>
+                                {resolvingPo ? 'Saving…' : 'Confirm Resolution'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
+            )}
+
+            {(() => {
                                                     const st = stockStatusPill(product);
                                                     return st.label
                                                         ? <span className={`pill ${st.className}`}>{st.label}</span>
@@ -2524,6 +2686,8 @@ export default function StockIn() {
                             </button>
                             <span className="page-detail">{Math.min(safePage * PRODUCTS_PER_PAGE, filteredProducts.length)} of {filteredProducts.length}</span>
                         </div>
+                    )}
+                        </>
                     )}
                 </section>
 
@@ -3039,6 +3203,19 @@ export default function StockIn() {
                                     />
                                 </label>
                                 <div className="field">
+                                    <span className="field-label">PO Number (optional)</span>
+                                    <input
+                                        type="text"
+                                        className="input"
+                                        maxLength={50}
+                                        placeholder="e.g. PO-2026-001 (auto-generated for defects if blank)"
+                                        value={addStockForm.po_number}
+                                        onChange={(event) => setAddStockForm((c) => ({ ...c, po_number: event.target.value }))}
+                                    />
+                                </div>
+                            </div>
+                            <div className="field-row">
+                                <div className="field">
                                     <span className="field-label">Note</span>
                                     {addStockForm.note_type === 'other' ? (
                                         <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
@@ -3335,7 +3512,53 @@ export default function StockIn() {
                                             )}
                                         </div>
                                     </div>
-                                    {(() => {
+                                    {resolvePo && (
+                <Modal
+                    title={`Resolve ${resolvePo.po_number}`}
+                    subtitle={`${resolvePo.product_name} — ${resolvePo.defect_quantity} defective pcs (${resolvePo.supplier_name})`}
+                    loading={resolvingPo}
+                    onClose={() => !resolvingPo && setResolvePo(null)}
+                >
+                    <form className="form" onSubmit={handleResolveDefectivePo}>
+                        <label className="field">
+                            <span className="field-label">Resolution action *</span>
+                            <select
+                                value={resolveStatus}
+                                disabled={resolvingPo}
+                                onChange={(e) => setResolveStatus(e.target.value)}
+                            >
+                                <option value="replaced">Replaced by Supplier (restock to active inventory)</option>
+                                <option value="returned_to_supplier">Returned to Supplier (remove from defect stock)</option>
+                                <option value="written_off">Written Off / Disposed (remove from defect stock)</option>
+                            </select>
+                        </label>
+                        <label className="field">
+                            <span className="field-label">Resolution note (optional)</span>
+                            <input
+                                type="text"
+                                maxLength={255}
+                                placeholder="e.g. Supplier replaced batch on Dec 9"
+                                value={resolveNote}
+                                disabled={resolvingPo}
+                                onChange={(e) => setResolveNote(e.target.value)}
+                            />
+                        </label>
+                        {resolvePoError && (
+                            <p className="text-danger" style={{ fontSize: '13px', margin: 0 }}>{resolvePoError}</p>
+                        )}
+                        <div className="modal-actions modal-actions-end">
+                            <button type="button" className="btn btn-ghost" disabled={resolvingPo} onClick={() => setResolvePo(null)}>
+                                Cancel
+                            </button>
+                            <button type="submit" className="btn btn-primary" disabled={resolvingPo}>
+                                {resolvingPo ? 'Saving…' : 'Confirm Resolution'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
+            )}
+
+            {(() => {
                                         const rule = matchUnitSuggestion(addForm.name);
                                         const activeMeta = RECEIVING_UNIT_OPTIONS.find((opt) => opt.value === addForm.unit_choice);
                                         const sizePlaceholder = activeMeta?.sizePlaceholder ?? rule?.sizePlaceholder ?? 'e.g. 1';
@@ -3521,6 +3744,16 @@ export default function StockIn() {
                                                 }}
                                             />
                                         </label>
+                                        <label className="field">
+                                            <span className="field-label">PO Number (optional)</span>
+                                            <input
+                                                type="text"
+                                                maxLength={50}
+                                                placeholder="e.g. PO-2026-001"
+                                                value={addForm.po_number}
+                                                onChange={(event) => setAddForm((current) => ({ ...current, po_number: event.target.value }))}
+                                            />
+                                        </label>
                                     </div>
                                     <div className="field-row field-row-equal">
                                         <label className="field">
@@ -3662,7 +3895,53 @@ export default function StockIn() {
                                             </span>
                                         )}
                                     </label>
-                                    {(() => {
+                                    {resolvePo && (
+                <Modal
+                    title={`Resolve ${resolvePo.po_number}`}
+                    subtitle={`${resolvePo.product_name} — ${resolvePo.defect_quantity} defective pcs (${resolvePo.supplier_name})`}
+                    loading={resolvingPo}
+                    onClose={() => !resolvingPo && setResolvePo(null)}
+                >
+                    <form className="form" onSubmit={handleResolveDefectivePo}>
+                        <label className="field">
+                            <span className="field-label">Resolution action *</span>
+                            <select
+                                value={resolveStatus}
+                                disabled={resolvingPo}
+                                onChange={(e) => setResolveStatus(e.target.value)}
+                            >
+                                <option value="replaced">Replaced by Supplier (restock to active inventory)</option>
+                                <option value="returned_to_supplier">Returned to Supplier (remove from defect stock)</option>
+                                <option value="written_off">Written Off / Disposed (remove from defect stock)</option>
+                            </select>
+                        </label>
+                        <label className="field">
+                            <span className="field-label">Resolution note (optional)</span>
+                            <input
+                                type="text"
+                                maxLength={255}
+                                placeholder="e.g. Supplier replaced batch on Dec 9"
+                                value={resolveNote}
+                                disabled={resolvingPo}
+                                onChange={(e) => setResolveNote(e.target.value)}
+                            />
+                        </label>
+                        {resolvePoError && (
+                            <p className="text-danger" style={{ fontSize: '13px', margin: 0 }}>{resolvePoError}</p>
+                        )}
+                        <div className="modal-actions modal-actions-end">
+                            <button type="button" className="btn btn-ghost" disabled={resolvingPo} onClick={() => setResolvePo(null)}>
+                                Cancel
+                            </button>
+                            <button type="submit" className="btn btn-primary" disabled={resolvingPo}>
+                                {resolvingPo ? 'Saving…' : 'Confirm Resolution'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
+            )}
+
+            {(() => {
                                         const hasCategories = categoriesList.length > 0;
                                         const allCats = hasCategories ? dropdownCategories : [];
 
@@ -3952,6 +4231,52 @@ export default function StockIn() {
                     }
                 }}
             />
+
+            {resolvePo && (
+                <Modal
+                    title={`Resolve ${resolvePo.po_number}`}
+                    subtitle={`${resolvePo.product_name} — ${resolvePo.defect_quantity} defective pcs (${resolvePo.supplier_name})`}
+                    loading={resolvingPo}
+                    onClose={() => !resolvingPo && setResolvePo(null)}
+                >
+                    <form className="form" onSubmit={handleResolveDefectivePo}>
+                        <label className="field">
+                            <span className="field-label">Resolution action *</span>
+                            <select
+                                value={resolveStatus}
+                                disabled={resolvingPo}
+                                onChange={(e) => setResolveStatus(e.target.value)}
+                            >
+                                <option value="replaced">Replaced by Supplier (restock to active inventory)</option>
+                                <option value="returned_to_supplier">Returned to Supplier (remove from defect stock)</option>
+                                <option value="written_off">Written Off / Disposed (remove from defect stock)</option>
+                            </select>
+                        </label>
+                        <label className="field">
+                            <span className="field-label">Resolution note (optional)</span>
+                            <input
+                                type="text"
+                                maxLength={255}
+                                placeholder="e.g. Supplier replaced batch on Dec 9"
+                                value={resolveNote}
+                                disabled={resolvingPo}
+                                onChange={(e) => setResolveNote(e.target.value)}
+                            />
+                        </label>
+                        {resolvePoError && (
+                            <p className="text-danger" style={{ fontSize: '13px', margin: 0 }}>{resolvePoError}</p>
+                        )}
+                        <div className="modal-actions modal-actions-end">
+                            <button type="button" className="btn btn-ghost" disabled={resolvingPo} onClick={() => setResolvePo(null)}>
+                                Cancel
+                            </button>
+                            <button type="submit" className="btn btn-primary" disabled={resolvingPo}>
+                                {resolvingPo ? 'Saving…' : 'Confirm Resolution'}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
+            )}
 
             {(() => {
                 const receiveMsgs = [...new Set([receiveError, ...Object.values(receiveFieldErrors)].filter(Boolean))];

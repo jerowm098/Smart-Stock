@@ -4,8 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Services\ActivityLogger;
+use App\Services\BrevoMailer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -72,11 +74,8 @@ class AccountController extends Controller
         $data = $request->validate([
             'name'     => ['sometimes', 'required', 'string', 'max:100', 'regex:/^[A-Za-zÑñ]+(?: [A-Za-zÑñ]+)*$/'],
             'username' => ['sometimes', 'required', 'string', 'min:3', 'max:255', 'regex:/^[A-Za-z0-9]+$/', Rule::unique('users', 'username')->ignore($user->id)],
-            'email'    => ['sometimes', 'required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
-            // Optional: an empty password keeps the current one.
-            'password' => ['nullable', 'string', 'min:6', 'max:30', 'confirmed'],
         ], [
-            'name.regex' => 'Full name may only contain letters and spaces.',
+            'name.regex'     => 'Full name may only contain letters and spaces.',
             'username.regex' => 'Username may only contain letters and numbers, no special characters.',
         ]);
 
@@ -84,35 +83,146 @@ class AccountController extends Controller
         if (isset($data['username']) && User::where('id', '!=', $user->id)->whereRaw('LOWER(TRIM(username)) = ?', [strtolower(trim($data['username']))])->exists()) {
             $dupErrors['username'] = 'This username is already taken.';
         }
-        if (isset($data['email']) && User::where('id', '!=', $user->id)->whereRaw('LOWER(TRIM(email)) = ?', [strtolower(trim($data['email']))])->exists()) {
-            $dupErrors['email'] = 'This email address is already registered.';
-        }
         if (! empty($dupErrors)) {
             throw ValidationException::withMessages($dupErrors);
         }
 
-        // The role is intentionally NOT accepted here: nobody can promote or
-        // demote themselves from the account modal.
+        // The role and email are intentionally NOT accepted here.
         $before = $user->only(['name', 'username', 'email', 'role']);
 
-        $passwordChanged = ! empty($data['password']);
-
-        $user->fill(array_intersect_key($data, array_flip(['name', 'username', 'email'])));
-
-        if ($passwordChanged) {
-            $user->password = Hash::make($data['password']);
-        }
-
+        $user->fill(array_intersect_key($data, array_flip(['name', 'username'])));
         $user->save();
 
-        ActivityLogger::safe(fn () => ActivityLogger::userUpdated($user, $user->fresh(), $before, $passwordChanged));
+        ActivityLogger::safe(fn () => ActivityLogger::userUpdated($user, $user->fresh(), $before, false));
 
         return response()->json([
-            'message' => $passwordChanged
-                ? 'Account and password updated successfully.'
-                : 'Account updated successfully.',
+            'message' => 'Account updated successfully.',
             'user'    => $this->present($user->fresh()),
         ]);
+    }
+
+    /**
+     * Complete password change after email OTP verification (no current password needed).
+     */
+    public function changePassword(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user) {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+
+        $passwordOtp = Cache::get($this->passwordOtpCacheKey($user->id));
+        if (! is_array($passwordOtp) || empty($passwordOtp['verified'])) {
+            throw ValidationException::withMessages([
+                'password' => 'Please verify your email with the code before changing your password.',
+            ]);
+        }
+
+        $data = $request->validate([
+            'password' => ['required', 'string', 'max:30', 'regex:/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{16,}$/', 'confirmed'],
+        ], [
+            'password.regex' => 'Password must be at least 16 characters and include an uppercase letter, a lowercase letter, a special symbol, and a number.',
+        ]);
+
+        $before = $user->only(['name', 'username', 'email', 'role']);
+        $user->password = Hash::make($data['password']);
+        $user->save();
+
+        Cache::forget($this->passwordOtpCacheKey($user->id));
+
+        ActivityLogger::safe(fn () => ActivityLogger::userUpdated($user, $user->fresh(), $before, true));
+
+        return response()->json([
+            'message' => 'Password changed successfully.',
+        ]);
+    }
+
+    /**
+     * Verify the signed-in user's full email and send a 6-digit code for password change.
+     */
+    public function sendPasswordChangeCode(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user) {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+
+        $data = $request->validate([
+            'email' => ['required', 'email', 'max:255'],
+        ], [
+            'email.required' => 'Please enter your complete email address.',
+            'email.email'    => 'Please enter a valid email address.',
+        ]);
+
+        $enteredEmail = strtolower(trim((string) $data['email']));
+        if ($enteredEmail !== strtolower(trim((string) $user->email))) {
+            throw ValidationException::withMessages([
+                'email' => 'The email address you entered does not match your account email.',
+            ]);
+        }
+
+        $code = (string) random_int(100000, 999999);
+        Cache::put($this->passwordOtpCacheKey($user->id), [
+            'code'     => Hash::make($code),
+            'verified' => false,
+        ], now()->addMinutes(10));
+
+        if (BrevoMailer::isConfigured()) {
+            $sent = BrevoMailer::sendVerificationCode((string) $user->email, (string) $user->name, $code, 'password_change', 10);
+
+            return response()->json([
+                'message'    => $sent
+                    ? 'Verification code sent to your email address.'
+                    : 'Unable to send the verification code right now. Please try again.',
+                'email_sent' => $sent,
+            ], $sent ? 200 : 503);
+        }
+
+        return response()->json([
+            'message'   => 'Verification code generated (demo mode).',
+            'demo_mode' => true,
+            'demo_code' => $code,
+        ]);
+    }
+
+    /**
+     * Verify the 6-digit code before revealing password change inputs.
+     */
+    public function verifyPasswordChangeCode(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user) {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+
+        $data = $request->validate([
+            'code' => ['required', 'string', 'size:6'],
+        ], [
+            'code.required' => 'Please enter the 6-digit verification code.',
+            'code.size'     => 'Verification code must be 6 digits.',
+        ]);
+
+        $entry = Cache::get($this->passwordOtpCacheKey($user->id));
+        if (! is_array($entry) || ! Hash::check(trim((string) $data['code']), (string) ($entry['code'] ?? ''))) {
+            throw ValidationException::withMessages([
+                'code' => 'The verification code is invalid or has expired.',
+            ]);
+        }
+
+        Cache::put($this->passwordOtpCacheKey($user->id), [
+            'code'     => $entry['code'],
+            'verified' => true,
+        ], now()->addMinutes(15));
+
+        return response()->json([
+            'message'  => 'Email verified. You may now enter your current and new password.',
+            'verified' => true,
+        ]);
+    }
+
+    private function passwordOtpCacheKey(int $userId): string
+    {
+        return "account_password_otp:{$userId}";
     }
 
     /**

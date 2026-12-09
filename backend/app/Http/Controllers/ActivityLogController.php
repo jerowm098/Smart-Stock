@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\ActivityLog;
 use App\Services\ActivityLogger;
+use App\Services\AuditRetentionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -213,6 +214,56 @@ class ActivityLogController extends Controller
     }
 
     /**
+     * Get the current Audit Log auto-delete (retention) policy (Admin only).
+     */
+    public function retention(): JsonResponse
+    {
+        $cfg = AuditRetentionService::get();
+
+        return response()->json([
+            'retention' => $cfg,
+            'pending_count' => AuditRetentionService::pendingCount($cfg),
+        ]);
+    }
+
+    /**
+     * Update the Audit Log auto-delete (retention) policy and optionally prune immediately.
+     */
+    public function updateRetention(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'enabled' => ['required', 'boolean'],
+            'mode' => ['required', 'string', 'in:days,date'],
+            'retention_days' => ['required_if:mode,days', 'integer', 'min:1', 'max:3650'],
+            'delete_before_date' => ['required_if:mode,date', 'nullable', 'date_format:Y-m-d'],
+            'run_now' => ['sometimes', 'boolean'],
+        ]);
+
+        $saved = AuditRetentionService::save([
+            'enabled' => (bool) $data['enabled'],
+            'mode' => $data['mode'],
+            'retention_days' => (int) ($data['retention_days'] ?? 90),
+            'delete_before_date' => $data['delete_before_date'] ?? null,
+        ]);
+
+        $deleted = 0;
+        if (! empty($data['run_now'])) {
+            $result = AuditRetentionService::pruneNow();
+            $deleted = (int) ($result['deleted'] ?? 0);
+            $saved = AuditRetentionService::get();
+        }
+
+        return response()->json([
+            'message' => ! empty($data['run_now'])
+                ? "Auto-delete policy saved and {$deleted} old audit log(s) deleted."
+                : 'Audit log auto-delete policy saved.',
+            'retention' => $saved,
+            'pending_count' => AuditRetentionService::pendingCount($saved),
+            'deleted' => $deleted,
+        ]);
+    }
+
+    /**
      * SS-24 / SS-107: Centralized Audit Logs table with date-range, module, and search filters.
      *
      * Admin-only paginated view across ALL recorded activity_logs rows.
@@ -222,6 +273,8 @@ class ActivityLogController extends Controller
         if (! Auth::check()) {
             return response()->json(['message' => 'Authentication required.'], 401);
         }
+
+        AuditRetentionService::pruneIfDue();
 
         $isExport = $request->boolean('export');
         $perPage = $isExport ? 2000 : max(1, min((int) $request->query('per_page', 6), 50));

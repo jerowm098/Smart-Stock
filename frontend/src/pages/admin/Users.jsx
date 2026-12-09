@@ -241,6 +241,12 @@ export default function Users() {
         load();
     }, [load]);
 
+    useEffect(() => {
+        const onAccountUpdated = () => load(true);
+        window.addEventListener('smart-stock:account-updated', onAccountUpdated);
+        return () => window.removeEventListener('smart-stock:account-updated', onAccountUpdated);
+    }, [load]);
+
     // Options dropdown (kebab) on the Recent Activity card header: closes on
     // outside click and Escape, same behaviour as the other admin pages.
     useEffect(() => {

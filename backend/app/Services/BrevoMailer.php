@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Mail\AccountCreatedMail;
+use App\Mail\AccountVerificationCodeMail;
 use App\Mail\PasswordResetMail;
 use Illuminate\Mail\Mailable;
 use Illuminate\Support\Facades\Http;
@@ -127,6 +128,42 @@ class BrevoMailer
             $mail->textBody,
             $mail,
             'account-created'
+        );
+    }
+
+    /**
+     * Send a 6-digit verification code for self-service email or password changes.
+     */
+    public static function sendVerificationCode(
+        string $toEmail,
+        string $toName,
+        string $code,
+        string $purpose,
+        int $minutes = 10
+    ): bool {
+        if (! self::isConfigured()) {
+            return false;
+        }
+
+        $mail = new AccountVerificationCodeMail(
+            $toName,
+            $code,
+            $purpose,
+            $minutes,
+            (string) config('services.brevo.from_email'),
+            (string) config('services.brevo.from_name')
+        );
+
+        return self::deliver(
+            $toEmail,
+            $toName,
+            $mail->mailSubject,
+            $mail->fromEmail,
+            $mail->fromName,
+            $mail->htmlBody,
+            $mail->textBody,
+            $mail,
+            $purpose === 'email_change' ? 'email-change-code' : 'password-change-code'
         );
     }
 

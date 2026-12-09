@@ -105,6 +105,13 @@ Route::middleware(['auth', EnsureAccountSetupComplete::class])->group(function (
     Route::get('/api/inventory/defects', [InventoryController::class, 'defectCount'])
         ->name('inventory.defects')
         ->middleware(EnsureUserIsAdmin::class);
+    Route::get('/api/inventory/defective-pos', [InventoryController::class, 'defectivePos'])
+        ->name('inventory.defectivePos')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::post('/api/inventory/defective-pos/{id}/resolve', [InventoryController::class, 'resolveDefectivePo'])
+        ->where('id', '[0-9]{1,18}')
+        ->name('inventory.defectivePos.resolve')
+        ->middleware(EnsureUserIsAdmin::class);
     // AI product-field suggestions (Google Gemini) for the Add/Edit form.
     Route::post('/api/inventory/suggest', [ProductSuggestionController::class, 'suggest'])
         ->name('inventory.suggest')
@@ -133,6 +140,12 @@ Route::middleware(['auth', EnsureAccountSetupComplete::class])->group(function (
         ->middleware(EnsureUserIsAdmin::class);
     Route::get('/api/activity/logs/export', [ActivityLogController::class, 'export'])
         ->name('activity.logs.export')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::get('/api/activity/retention', [ActivityLogController::class, 'retention'])
+        ->name('activity.retention')
+        ->middleware(EnsureUserIsAdmin::class);
+    Route::put('/api/activity/retention', [ActivityLogController::class, 'updateRetention'])
+        ->name('activity.retention.update')
         ->middleware(EnsureUserIsAdmin::class);
     // Destructive: clears a page-scoped slice of the feed (?actions=...).
     Route::delete('/api/activity/recent', [ActivityLogController::class, 'clear'])
@@ -187,6 +200,12 @@ Route::middleware(['auth', EnsureAccountSetupComplete::class])->group(function (
     // The header account menu edits the "Currently Using" account from here;
     // /api/users remains the Admin-only surface for every OTHER account.
     Route::put('/api/account', [AccountController::class, 'update'])->name('account.update');
+    Route::post('/api/account/password/send-code', [AccountController::class, 'sendPasswordChangeCode'])
+        ->name('account.password.sendCode');
+    Route::post('/api/account/password/verify-code', [AccountController::class, 'verifyPasswordChangeCode'])
+        ->name('account.password.verifyCode');
+    Route::post('/api/account/password/change', [AccountController::class, 'changePassword'])
+        ->name('account.password.change');
     Route::post('/api/account/complete-password-setup', [AccountController::class, 'completePasswordSetup'])
         ->name('account.complete-setup');
     Route::get('/api/account/default-cashier', [AccountController::class, 'defaultCashier'])
