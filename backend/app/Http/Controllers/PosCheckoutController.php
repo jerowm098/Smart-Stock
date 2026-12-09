@@ -6,6 +6,7 @@ use App\Models\Product;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Services\ActivityLogger;
+use App\Services\BrevoMailer;
 use App\Services\XenditGcashService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -321,6 +322,8 @@ class PosCheckoutController extends Controller
             // excludes sale_completed, so inventory activity stays unaffected.
             ActivityLogger::safe(fn () => ActivityLogger::saleCompleted($user, $sale, $saleItemsData));
 
+            $this->notifyLowStockProducts(array_column($saleItemsData, 'product_id'));
+
             return response()->json([
                 'message' => 'Checkout completed successfully.',
                 'sale_id' => $sale->id,
@@ -614,6 +617,8 @@ class PosCheckoutController extends Controller
 
             ActivityLogger::safe(fn () => ActivityLogger::saleCompleted($user, $sale, $saleItemsData));
 
+            $this->notifyLowStockProducts(array_column($saleItemsData, 'product_id'));
+
             $payload = [
                 'message' => 'GCash payment completed successfully.',
                 'sale_id' => $sale->id,
@@ -670,5 +675,43 @@ class PosCheckoutController extends Controller
         }
 
         return array_values($normalized);
+    }
+
+    /**
+     * Tier 1 (#1): Notify valid Store Admins via Brevo when checked-out items
+     * cross into low-stock or out-of-stock status (6h per-product cooldown).
+     *
+     * @param  array<int, int>  $productIds
+     */
+    private function notifyLowStockProducts(array $productIds): void
+    {
+        $ids = array_values(array_unique(array_map('intval', $productIds)));
+        if (empty($ids)) {
+            return;
+        }
+
+        try {
+            $lowItems = Product::query()
+                ->whereIn('id', $ids)
+                ->where('is_active', true)
+                ->where('is_defect', false)
+                ->whereColumn('current_stock', '<=', 'reorder_threshold')
+                ->get(['id', 'name', 'sku', 'current_stock', 'reorder_threshold'])
+                ->map(fn (Product $p): array => [
+                    'id' => (int) $p->id,
+                    'name' => (string) $p->name,
+                    'sku' => (string) ($p->sku ?? '—'),
+                    'current_stock' => (int) $p->current_stock,
+                    'reorder_threshold' => (int) $p->reorder_threshold,
+                    'severity' => (int) $p->current_stock <= 0 ? 'critical' : 'low',
+                ])
+                ->all();
+
+            if (! empty($lowItems)) {
+                BrevoMailer::sendLowStockAlert($lowItems, false);
+            }
+        } catch (\Throwable) {
+            // Best-effort inventory alert: never block checkout.
+        }
     }
 }

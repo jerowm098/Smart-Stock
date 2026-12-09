@@ -9,6 +9,7 @@ use App\Models\StockAdjustment;
 use App\Models\StockIn;
 use App\Models\Supplier;
 use App\Services\ActivityLogger;
+use App\Services\BrevoMailer;
 use App\Services\DefectStockRouter;
 use App\Services\HardwareValidator;
 use App\Services\SkuGenerator;
@@ -942,9 +943,31 @@ public function getProducts(Request $request): JsonResponse
 
         ActivityLogger::safe(fn () => ActivityLogger::stockAdjusted($user, $adjustment, $product));
 
+        $freshProduct = $product->fresh();
+        if (
+            $delta < 0
+            && $freshProduct
+            && $freshProduct->is_active
+            && ! $freshProduct->is_defect
+            && (int) $freshProduct->current_stock <= (int) $freshProduct->reorder_threshold
+        ) {
+            try {
+                BrevoMailer::sendLowStockAlert([[
+                    'id' => (int) $freshProduct->id,
+                    'name' => (string) $freshProduct->name,
+                    'sku' => (string) ($freshProduct->sku ?? '—'),
+                    'current_stock' => (int) $freshProduct->current_stock,
+                    'reorder_threshold' => (int) $freshProduct->reorder_threshold,
+                    'severity' => (int) $freshProduct->current_stock <= 0 ? 'critical' : 'low',
+                ]], false);
+            } catch (\Throwable) {
+                // Best-effort low-stock email alert.
+            }
+        }
+
         return response()->json([
             'message' => 'Stock adjusted successfully',
-            'product' => $product->fresh(),
+            'product' => $freshProduct,
             'defect_product' => $defectProduct,
             'adjustment' => [
                 'reason' => $validated['reason'],

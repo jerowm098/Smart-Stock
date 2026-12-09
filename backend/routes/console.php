@@ -35,5 +35,8 @@ Schedule::call(function () {
 Schedule::command('forecast:orders')->dailyAt('01:00')->timezone('Asia/Manila')
     ->withoutOverlapping();
 
+Schedule::command('inventory:notify-low-stock')->dailyAt('01:15')->timezone('Asia/Manila')
+    ->withoutOverlapping();
+
 Schedule::command('audit:prune')->dailyAt('01:30')->timezone('Asia/Manila')
     ->withoutOverlapping();

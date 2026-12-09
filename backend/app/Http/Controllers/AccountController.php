@@ -47,8 +47,22 @@ class AccountController extends Controller
             'is_active' => true,
         ])->save();
 
+        $mailResult = ['sent' => false, 'notice' => null];
+        try {
+            $mailResult = BrevoMailer::sendPasswordChanged(
+                $user->email,
+                (string) $user->name,
+                (string) $user->username,
+                'Initial Account Password Setup'
+            );
+        } catch (\Throwable) {
+            // Best-effort security confirmation email.
+        }
+
         return response()->json([
             'message' => 'Password set successfully. Your account is now active.',
+            'email_notified' => (bool) ($mailResult['sent'] ?? false),
+            'email_notice' => $mailResult['notice'] ?? null,
             'user' => [
                 'id' => $user->id,
                 'name' => $user->name,
@@ -132,8 +146,22 @@ class AccountController extends Controller
 
         ActivityLogger::safe(fn () => ActivityLogger::userUpdated($user, $user->fresh(), $before, true));
 
+        $mailResult = ['sent' => false, 'notice' => null];
+        try {
+            $mailResult = BrevoMailer::sendPasswordChanged(
+                $user->email,
+                (string) $user->name,
+                (string) $user->username,
+                'Self-Service Account Settings'
+            );
+        } catch (\Throwable) {
+            // Best-effort security confirmation email.
+        }
+
         return response()->json([
             'message' => 'Password changed successfully.',
+            'email_notified' => (bool) ($mailResult['sent'] ?? false),
+            'email_notice' => $mailResult['notice'] ?? null,
         ]);
     }
 
@@ -327,11 +355,28 @@ class AccountController extends Controller
 
         ActivityLogger::safe(fn () => ActivityLogger::userUpdated($admin, $cashier->fresh(), $before, $passwordChanged));
 
+        $mailResult = ['sent' => false, 'notice' => null];
+        if ($passwordChanged) {
+            try {
+                $mailResult = BrevoMailer::sendPasswordChanged(
+                    $cashier->email,
+                    (string) $cashier->name,
+                    (string) $cashier->username,
+                    'Administrator Password Reset',
+                    (string) $admin->name
+                );
+            } catch (\Throwable) {
+                // Best-effort security confirmation email.
+            }
+        }
+
         return response()->json([
             'message' => $passwordChanged
                 ? 'Default cashier account and password updated successfully.'
                 : 'Default cashier account updated successfully.',
             'cashier' => $this->present($cashier->fresh()),
+            'email_notified' => $passwordChanged ? (bool) ($mailResult['sent'] ?? false) : null,
+            'email_notice' => $passwordChanged ? ($mailResult['notice'] ?? null) : null,
         ]);
     }
 

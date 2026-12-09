@@ -9,6 +9,7 @@ use App\Models\StockIn;
 use App\Models\Supplier;
 use App\Models\User;
 use App\Services\ActivityLogger;
+use App\Services\BrevoMailer;
 use App\Services\DefectStockRouter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -777,6 +778,23 @@ class DashboardController extends Controller
 
             ActivityLogger::safe(fn () => ActivityLogger::saleRefunded($user, $record, $lines, $routeToDefect));
 
+            $mailResult = ['sent_count' => 0, 'notice' => null];
+            try {
+                $cashier = $record->user_id ? User::find($record->user_id) : null;
+                $mailResult = BrevoMailer::sendTransactionRefund(
+                    $receiptNo,
+                    $refundMethod,
+                    (float) $record->total_amount,
+                    (string) $user->name,
+                    (string) ($cashier?->name ?? 'Cashier'),
+                    $cashier?->email,
+                    $refundReason,
+                    $lines
+                );
+            } catch (\Throwable) {
+                // Best-effort notification: never roll back a completed refund.
+            }
+
             $methodLabel = $refundMethod === 'gcash' ? 'GCash' : 'Cash';
             $stockActionMsg = $routeToDefect
                 ? 'Defective items were moved to Defect Items.'
@@ -791,6 +809,8 @@ class DashboardController extends Controller
                 'routed_to_defect' => $routeToDefect,
                 'returned_lines' => count($lines),
                 'returned_units' => array_sum(array_column($lines, 'quantity')),
+                'email_notified' => ((int) ($mailResult['sent_count'] ?? 0)) > 0,
+                'email_notice' => $mailResult['notice'] ?? null,
             ]);
         });
     }

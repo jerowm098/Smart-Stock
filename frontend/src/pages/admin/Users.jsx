@@ -506,6 +506,12 @@ export default function Users() {
 
             setActivateUser(null);
             setMessage(response.message);
+            if (response?.email_notice) {
+                setEmptyNotice({
+                    title: 'Email notification skipped',
+                    description: response.email_notice,
+                });
+            }
             await refresh();
         } catch (err) {
             setActivateError(validationMessages(err)[0] ?? err.message ?? 'Could not activate the account.');
@@ -529,6 +535,12 @@ export default function Users() {
 
             setDeactivateUser(null);
             setMessage(response.message);
+            if (response?.email_notice) {
+                setEmptyNotice({
+                    title: 'Email notification skipped',
+                    description: response.email_notice,
+                });
+            }
             await refresh();
         } catch (err) {
             setDeactivateError(validationMessages(err)[0] ?? err.message ?? 'Could not deactivate the account.');
