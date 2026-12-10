@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Mail\AccountCreatedMail;
+use App\Mail\AccountLockedMail;
 use App\Mail\AccountStatusChangedMail;
 use App\Mail\AccountVerificationCodeMail;
 use App\Mail\LowStockAlertMail;
@@ -694,6 +695,61 @@ class BrevoMailer
         }
 
         return ['sent_count' => $sent, 'throttled' => false, 'notice' => null];
+    }
+
+    /**
+     * Send an account-locked security email with an embedded password-reset
+     * link directly to the affected user so they can unlock their account
+     * immediately by resetting their password.
+     *
+     * @return array{sent:bool, skipped:bool, notice:?string}
+     */
+    public static function sendAccountLocked(
+        string $toEmail,
+        string $toName,
+        string $identifier,
+        string $ipAddress,
+        int $attemptCount,
+        string $resetUrl,
+        int $lockMinutes = 60
+    ): array {
+        $check = self::validateRecipientEmail($toEmail);
+        if (! $check['valid']) {
+            return ['sent' => false, 'skipped' => true, 'notice' => $check['reason']];
+        }
+
+        if (! self::isConfigured()) {
+            return ['sent' => false, 'skipped' => false, 'notice' => 'Brevo email delivery is not configured.'];
+        }
+
+        $mail = new AccountLockedMail(
+            $toName,
+            $identifier,
+            $ipAddress,
+            $attemptCount,
+            $resetUrl,
+            $lockMinutes,
+            (string) config('services.brevo.from_email'),
+            (string) config('services.brevo.from_name')
+        );
+
+        $ok = self::deliver(
+            $check['email'],
+            $toName,
+            $mail->mailSubject,
+            $mail->fromEmail,
+            $mail->fromName,
+            $mail->htmlBody,
+            $mail->textBody,
+            $mail,
+            'account-locked'
+        );
+
+        return [
+            'sent' => $ok,
+            'skipped' => false,
+            'notice' => $ok ? null : "Could not deliver account locked email to {$check['email']}.",
+        ];
     }
 
     private static function deliver(

@@ -60,6 +60,7 @@ export default function MessageDialog({
     tone = 'info',
     title,
     description,
+    highlight = null,
     messages = [],
     closeLabel = 'Close',
     onClose,
@@ -110,6 +111,8 @@ export default function MessageDialog({
     // One continuous paragraph: the lead-in sentence plus every message line, so
     // the dialog never splits into a separate block/list of "error-looking" text.
     const body = [description, ...messages].filter(Boolean).join(' ');
+    const highlightText = typeof highlight === 'string' ? highlight : highlight?.text;
+    const highlightTone = typeof highlight === 'object' && highlight?.tone ? highlight.tone : tone;
 
     return (
         <Modal bare className="modal-confirm" onClose={onClose} ariaLabel={title ?? TONE_LABELS[tone]}>
@@ -123,6 +126,11 @@ export default function MessageDialog({
                     <div className="confirm-dialog-body">
                         {title && <p className="confirm-dialog-title">{title}</p>}
                         {body && <p className="muted confirm-dialog-text">{body}</p>}
+                        {highlightText && (
+                            <p className={`confirm-dialog-highlight confirm-dialog-highlight-${highlightTone}`}>
+                                {highlightText}
+                            </p>
+                        )}
                     </div>
                 </div>
 

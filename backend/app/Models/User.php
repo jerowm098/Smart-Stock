@@ -51,6 +51,7 @@ class User extends Authenticatable
         return [
             'email_verified_at' => 'datetime',
             'reset_token_expires_at' => 'datetime',
+            'locked_until' => 'datetime',
             'password' => 'hashed',
             'role' => 'string',
             'is_active' => 'boolean',
