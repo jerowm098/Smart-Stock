@@ -1495,6 +1495,12 @@ select.input.is-ghost { color: var(--placeholder); font-style: italic; }
     line-height: 1.45;
 }
 
+.gcash-actions {
+    width: 100%;
+    margin-top: 18px;
+    justify-content: center;
+}
+
 .gcash-status-row {
     display: inline-flex;
     align-items: center;
@@ -2694,8 +2700,8 @@ html.landing-page body {
     border-radius: 12px;
     background: var(--bg-soft);
 }
-.dev-switch-row strong { display: block; font-size: 14px; }
-.dev-switch-row small { color: var(--muted); }
+.dev-switch-row strong { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.dev-switch-row small { display: block; color: var(--muted); line-height: 1.4; min-height: 1.4em; }
 .dev-switch {
     position: relative;
     flex: none;
@@ -2994,22 +3000,73 @@ html.landing-page body {
 .field-supplier-narrow { max-width: 248px; }
 
 /* ==========================================================================
-   Global Dashboard Form Modal Standardization (Admin & Cashier Dashboards)
-   Matches Receive New Stock modal outer dimensions (860px wide, ~640px tall,
-   zero desktop scrollbar) across all dashboard modals that contain forms or
-   input fields, while strictly excluding confirmations, notice/info dialogs,
-   read-only detail modals, and non-dashboard pages (Login / Forgot / Reset).
-
-   Column fill rule (NEVER stretch fields to fill empty space):
-   - Always uses a 3-column grid (~261px per column, matching Receive New Stock).
-   - Fields fill Columns 1 & 2 first (leaving clean space in Column 3 when a
-     modal has fewer fields — fields are NEVER stretched across 860px).
-   - Once Columns 1 & 2 fill vertically (7th+ field), extra fields flow into
-     Column 3 automatically.
+   Global Dashboard Form Modal System (Admin & Cashier Dashboards)
+   Proportional 4-tier sizing (25 / 50 / 75 / 100) based on the Receive New
+   Stock modal (860px reference), fitted to each form's actual field count and
+   content height with zero excess dead space and zero text/input wrapping.
+   Strictly excludes confirmations, message/info dialogs, read-only detail
+   modals, and non-dashboard pages (Login / Forgot / Reset).
    ========================================================================== */
-body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) {
-    width: min(860px, 96vw);
+/* Tiered square-proportioned widths & columns (tagged automatically by Modal.jsx) */
+body:has(.app-shell) .modal[data-form-tier="25"] {
+    --modal-form-width: min(420px, 94vw);
+    --modal-form-cols: minmax(0, 1fr);
+}
+
+body:has(.app-shell) .modal[data-form-tier="50"] {
+    --modal-form-width: min(480px, 94vw);
+    --modal-form-cols: repeat(2, minmax(0, 1fr));
+}
+
+body:has(.app-shell) .modal[data-form-tier="75"] {
+    --modal-form-width: min(620px, 95vw);
+    --modal-form-cols: repeat(2, minmax(0, 1fr));
+}
+
+body:has(.app-shell) .modal[data-form-tier="100"] {
+    --modal-form-width: min(860px, 96vw);
+    --modal-form-cols: repeat(3, minmax(0, 1fr));
+}
+
+body:has(.app-shell) .modal.modal-receive-wide {
+    --modal-form-width: min(860px, 96vw);
     max-height: 96vh;
+}
+
+/* Database Backup unified modal: lock width & height to the Automatic Backup
+   tab so switching between Automatic Backup and Manual Backup never shifts,
+   and pin actions cleanly at the bottom-center on both tabs. */
+body:has(.app-shell) .modal.modal-backup-unified {
+    --modal-form-width: min(480px, 94vw);
+    --modal-form-cols: minmax(0, 1fr);
+    min-height: 525px;
+}
+
+body:has(.app-shell) .modal.modal-backup-unified .modal-body {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    padding: 16px 20px 18px;
+}
+
+body:has(.app-shell) .modal.modal-backup-unified .form {
+    flex: 1 1 auto !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 12px !important;
+}
+
+body:has(.app-shell) .modal.modal-backup-unified .modal-actions {
+    width: 100%;
+    margin-top: auto !important;
+    padding-top: 14px !important;
+    justify-content: center !important;
+}
+
+body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) {
+    width: var(--modal-form-width, min(480px, 94vw));
+    max-height: 94vh;
     display: flex;
     flex-direction: column;
 }
@@ -3020,46 +3077,27 @@ body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-confir
 }
 
 body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .modal-body {
-    position: relative;
-    padding: 16px 20px 74px;
+    padding: 16px 20px 18px;
     flex: 1 1 auto;
     display: flex;
     flex-direction: column;
 }
 
-@media (min-width: 901px) and (min-height: 680px) {
-    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) {
-        min-height: 620px;
-        overflow-y: visible;
-    }
-}
-
 @media (min-width: 761px) {
-    /* Unified row-first (left -> right) stacking across dashboard form modals
-       (excludes Receive New Stock which stays intact):
-       - Preserves Column 3 space (280px on the right) so Columns 1 & 2 NEVER
-         stretch into Column 3
-       - Fills Column 1 (left) -> Column 2 (right), repeating row by row
-       - Long-placeholder / wide text fields stretch across Columns 1 & 2 ONLY
-         (span 2 = ~540px) without wrapping and without squeezing a sibling beside them
-       - Unlocks Column 3 automatically when a dense form exceeds 12 items
-       - Bottom actions bar stays dead-center across the full 860px modal width */
+    /* Fitted proportional grid across dashboard form modals (Receive New Stock stays intact):
+       - Tier 25 (1–3 fields): 440px, 1 column (content-fitted, zero wrapping)
+       - Tier 50 (4–6 fields): 560px, 2 columns
+       - Tier 75 (7–10 fields): 700px, 2 columns
+       - Tier 100 (11+ fields): 860px, 3 columns
+       - No forced min-height void and no empty 280px side padding */
     body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) {
-        flex: 1 1 auto;
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: var(--modal-form-cols, repeat(2, minmax(0, 1fr)));
         grid-auto-rows: max-content;
         grid-auto-flow: row;
-        gap: 12px 18px;
+        gap: 12px 16px;
         align-items: start;
         align-content: start;
-        padding-right: 280px;
-    }
-
-    /* Unlock Column 3 when a dense form exceeds 12 items */
-    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)):has(> :nth-child(14)) {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        padding-right: 0;
     }
 
     body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) > .field-row,
@@ -3067,12 +3105,17 @@ body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receiv
         display: contents;
     }
 
-    /* Only fields whose measured content/placeholder/dropdown text exceeds 1 column
-       (tagged .field-span-2 by Modal.jsx) or block elements span Columns 1 & 2 ONLY */
-    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) .field.field-span-2,
-    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) .field:has(textarea, input[type="checkbox"]),
-    body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) > :is(.alert, .form-error, .dev-switch-row, .settings-info-box, .settings-danger-box, .supplier-contact-card, .choice-list, p, hr) {
-        grid-column: span 2;
+    /* Full-row span for wide/measured fields & block cards on multi-column tiers */
+    body:has(.app-shell) .modal[data-form-tier="50"] .form:not(:has(.receive-modal-grid)) .field.field-span-2,
+    body:has(.app-shell) .modal[data-form-tier="75"] .form:not(:has(.receive-modal-grid)) .field.field-span-2,
+    body:has(.app-shell) .modal[data-form-tier="100"] .form:not(:has(.receive-modal-grid)) .field.field-span-2,
+    body:has(.app-shell) .modal[data-form-tier="50"] .form:not(:has(.receive-modal-grid)) .field:has(textarea, input[type="checkbox"]),
+    body:has(.app-shell) .modal[data-form-tier="75"] .form:not(:has(.receive-modal-grid)) .field:has(textarea, input[type="checkbox"]),
+    body:has(.app-shell) .modal[data-form-tier="100"] .form:not(:has(.receive-modal-grid)) .field:has(textarea, input[type="checkbox"]),
+    body:has(.app-shell) .modal[data-form-tier="50"] .form:not(:has(.receive-modal-grid)) > :is(.alert, .form-error, .dev-switch-row, .settings-info-box, .settings-danger-box, .supplier-contact-card, .choice-list, p, hr),
+    body:has(.app-shell) .modal[data-form-tier="75"] .form:not(:has(.receive-modal-grid)) > :is(.alert, .form-error, .dev-switch-row, .settings-info-box, .settings-danger-box, .supplier-contact-card, .choice-list, p, hr),
+    body:has(.app-shell) .modal[data-form-tier="100"] .form:not(:has(.receive-modal-grid)) > :is(.alert, .form-error, .dev-switch-row, .settings-info-box, .settings-danger-box, .supplier-contact-card, .choice-list, p, hr) {
+        grid-column: 1 / -1;
     }
 
     body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) input {
@@ -3085,14 +3128,11 @@ body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receiv
         max-width: 100%;
     }
 
-    /* Actions bar pinned cleanly inside bottom of .modal-body & dead-center across full 860px modal */
+    /* Actions bar flows naturally right below the fields (no empty bottom void), centered */
     body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receive-wide):not(.modal-confirm):not(.modal-message):not(.modal-activity):not(.modal-detail-wide):not(.modal-receipt):not(.modal-sample-data):not(.modal-system-settings):not(.modal-gcash-wide) .form:not(:has(.receive-modal-grid)) > .modal-actions {
-        position: absolute;
-        left: 20px;
-        right: 20px;
-        bottom: 16px;
-        margin: 0;
-        padding-top: 0;
+        grid-column: 1 / -1;
+        margin: 6px 0 0;
+        padding-top: 10px;
         justify-content: center;
     }
 
@@ -3557,6 +3597,26 @@ body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receiv
     padding-inline: 18px;
 }
 
+/* When ConfirmProvider opens a confirmation modal over an existing form modal:
+   - Hide the underlying .modal-overlay synchronously (via useLayoutEffect) while
+     keeping its React state alive in case the user clicks Cancel.
+   - Keep the confirm layer's own backdrop at full opacity with animation: none
+     so there is ZERO flash on open/cancel, ONE consistent overlay darkness, and
+     the backdrop never disappears if the underlying form unmounts before finish. */
+body.confirm-over-modal .modal-overlay {
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+}
+
+body.confirm-over-modal .confirm-provider-layer .modal-overlay {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+    background: var(--backdrop);
+    animation: none;
+}
+
 .modal-note { font-size: 13.5px; margin-bottom: 14px; }
 
 .alert {
@@ -3957,6 +4017,29 @@ body:has(.app-shell) .modal:has(form, input, select, textarea):not(.modal-receiv
     line-height: 1.5;
     max-width: 40ch;
     margin-inline: auto;
+}
+
+.confirm-dialog-highlight {
+    margin: 10px auto 0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.45;
+    max-width: 40ch;
+    border: 1px solid transparent;
+}
+
+.confirm-dialog-highlight-warning {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.35);
+    color: var(--warn-text);
+}
+
+.confirm-dialog-highlight-danger {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.32);
+    color: var(--danger-text);
 }
 
 /* Plain message dialog (MessageDialog) — single paragraph, no alert box,
@@ -5791,8 +5874,13 @@ body,
     font-weight: 600;
 }
 
+.audit-inner-card {
+    padding: 12px 16px;
+}
+
 .audit-inner-tabs {
-    width: 100%;
+    width: fit-content;
+    max-width: 100%;
     flex-wrap: nowrap;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;

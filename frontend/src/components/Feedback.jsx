@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useConfirmBusy } from './ConfirmProvider.jsx';
 
 /** Inline status banner. Renders nothing when there is no message. */
 export function Alert({ tone = 'info', children, onClose }) {
@@ -25,20 +26,24 @@ export function Alert({ tone = 'info', children, onClose }) {
  * visual countdown and the dismiss timer always stay in step.
  */
 export function Toast({ tone = 'success', children, onClose, duration = 3200 }) {
+    // Wait until any active confirmation modal finishes its "Saving…" / "Adding…"
+    // animation and closes before displaying the toast and starting its timer.
+    const confirmBusy = useConfirmBusy();
+
     // Keep the latest close handler in a ref: a parent re-render should not
     // restart the countdown (inline arrow handlers change identity every time).
     const closeRef = useRef(onClose);
     closeRef.current = onClose;
 
     useEffect(() => {
-        if (!children) {
+        if (!children || confirmBusy) {
             return undefined;
         }
         const timer = setTimeout(() => closeRef.current?.(), duration);
         return () => clearTimeout(timer);
-    }, [children, duration]);
+    }, [children, duration, confirmBusy]);
 
-    if (!children) {
+    if (!children || confirmBusy) {
         return null;
     }
 
