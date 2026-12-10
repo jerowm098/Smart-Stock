@@ -1127,7 +1127,14 @@ export default function Transactions({ scope = 'admin' }) {
                                                             Refund
                                                         </button>
                                                     ) : (
-                                                        <span className="muted">—</span>
+                                                        <button
+                                                            type="button"
+                                                            className="btn btn-ghost btn-sm muted"
+                                                            title="Refunds are only valid within 3 days (72 hours) of purchase."
+                                                            onClick={() => openRefundModal(sale)}
+                                                        >
+                                                            Refund Expired
+                                                        </button>
                                                     )}
                                                 </td>
                                             )}
@@ -1524,6 +1531,16 @@ export default function Transactions({ scope = 'admin' }) {
                                 {viewing.is_refunded && viewing.refunded_at ? ` ${viewing.refunded_at}` : ''}
                             </dd>
                         </div>
+                        {!viewing.is_refunded && (
+                            <div className="activity-detail-item">
+                                <dt>Refund policy</dt>
+                                <dd>
+                                    {isSaleRefundable(viewing)
+                                        ? 'Eligible (within 3-day / 72-hour policy)'
+                                        : 'Expired (past 3-day / 72-hour refund policy)'}
+                                </dd>
+                            </div>
+                        )}
                         {viewing.is_refunded && (
                             <>
                                 <div className="activity-detail-item">
