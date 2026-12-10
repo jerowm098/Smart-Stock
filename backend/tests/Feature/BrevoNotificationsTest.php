@@ -247,25 +247,102 @@ class BrevoNotificationsTest extends TestCase
             'is_active' => true,
         ]);
 
-        for ($i = 1; $i <= 2; $i++) {
-            $this->postJson('/api/auth/login', [
-                'username' => 'secadmin',
-                'password' => 'WrongPassword999!',
-            ])->assertStatus(401);
-        }
-
-        Http::assertNothingSent();
-
-        // 3rd consecutive failed attempt triggers the suspicious login alert
+        // 1st failed attempt: no email alert yet, no countdown warning yet
         $this->postJson('/api/auth/login', [
             'username' => 'secadmin',
             'password' => 'WrongPassword999!',
-        ])->assertStatus(401);
+        ])->assertStatus(401)
+            ->assertJsonPath('failed_attempts', 1)
+            ->assertJsonPath('remaining_attempts', 4)
+            ->assertJsonPath('show_attempt_warning', false)
+            ->assertJsonPath('attempt_window_minutes', 3);
+
+        Http::assertNothingSent();
+
+        // 2nd consecutive failed attempt within 3 minutes triggers the suspicious login alert & countdown
+        $this->postJson('/api/auth/login', [
+            'username' => 'secadmin',
+            'password' => 'WrongPassword999!',
+        ])->assertStatus(401)
+            ->assertJsonPath('failed_attempts', 2)
+            ->assertJsonPath('remaining_attempts', 3)
+            ->assertJsonPath('show_attempt_warning', true)
+            ->assertJsonPath('attempt_window_minutes', 3);
 
         Http::assertSentCount(1);
         Http::assertSent(function ($request): bool {
             $body = $request->data();
             return str_contains((string) ($body['subject'] ?? ''), 'Repeated Failed Sign-In Attempts');
         });
+
+        // 3rd & 4th consecutive failed attempts update remaining count without spamming Brevo (15-min cooldown)
+        $this->postJson('/api/auth/login', [
+            'username' => 'secadmin',
+            'password' => 'WrongPassword999!',
+        ])->assertStatus(401)
+            ->assertJsonPath('failed_attempts', 3)
+            ->assertJsonPath('remaining_attempts', 2)
+            ->assertJsonPath('show_attempt_warning', true);
+
+        $this->postJson('/api/auth/login', [
+            'username' => 'secadmin',
+            'password' => 'WrongPassword999!',
+        ])->assertStatus(401)
+            ->assertJsonPath('failed_attempts', 4)
+            ->assertJsonPath('remaining_attempts', 1)
+            ->assertJsonPath('show_attempt_warning', true);
+
+        Http::assertSentCount(1);
+
+        // 5th consecutive failed attempt locks the account for 1 hour and emails a password reset link
+        $lockedRes = $this->postJson('/api/auth/login', [
+            'username' => 'secadmin',
+            'password' => 'WrongPassword999!',
+        ])->assertStatus(429)
+            ->assertJsonPath('locked', true)
+            ->assertJsonPath('just_locked', true)
+            ->assertJsonPath('lockout_minutes', 60);
+
+        $this->assertGreaterThan(3500, (int) $lockedRes->json('retry_after'));
+        Http::assertSentCount(2);
+
+        $resetToken = null;
+        Http::assertSent(function ($request) use (&$resetToken): bool {
+            $body = $request->data();
+            $subject = (string) ($body['subject'] ?? '');
+            $text = (string) ($body['textContent'] ?? '');
+            if (! str_contains($subject, 'Account Locked for 1 hour')) {
+                return false;
+            }
+            if (preg_match('/reset-password\?token=([A-Za-z0-9]+)/', $text, $matches)) {
+                $resetToken = $matches[1];
+            }
+            return $resetToken !== null;
+        });
+
+        $this->assertNotNull($resetToken, 'Expected account locked email to contain a password reset token.');
+
+        // While locked and NOT reset, even the correct password is blocked by the 1-hour cooldown
+        $stillLocked = $this->postJson('/api/auth/login', [
+            'username' => 'secadmin',
+            'password' => 'ValidAdminPass123!@#',
+        ])->assertStatus(429)
+            ->assertJsonPath('locked', true)
+            ->assertJsonPath('just_locked', false);
+        $this->assertGreaterThan(0, (int) $stillLocked->json('retry_after'));
+
+        // Resetting the password clears the 1-hour lock immediately
+        $this->postJson('/api/auth/reset-password', [
+            'token' => $resetToken,
+            'password' => 'BrandNewPass456!@#',
+            'password_confirmation' => 'BrandNewPass456!@#',
+        ])->assertOk();
+
+        // User can sign in immediately after resetting their password
+        $this->postJson('/api/auth/login', [
+            'username' => 'secadmin',
+            'password' => 'BrandNewPass456!@#',
+        ])->assertOk()
+            ->assertJsonPath('user.username', 'secadmin');
     }
 }

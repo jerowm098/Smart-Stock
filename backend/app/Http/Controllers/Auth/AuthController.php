@@ -8,14 +8,79 @@ use App\Services\ActivityLogger;
 use App\Services\BrevoMailer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
+    private const MAX_LOGIN_ATTEMPTS = 5;
+    private const SUSPICIOUS_LOGIN_THRESHOLD = 2;
+    private const FAILED_ATTEMPT_WINDOW_MINUTES = 3;
+    private const ACCOUNT_LOCKOUT_MINUTES = 60;
+
+    private function resolveFrontendBase(Request $request): string
+    {
+        $configuredBase = rtrim((string) config('app.frontend_url'), '/');
+        $requestHost = strtolower((string) $request->getHost());
+        $isDeployedRequest = $requestHost !== '' && ! in_array($requestHost, ['localhost', '127.0.0.1'], true);
+        $looksLocalConfig = $configuredBase === '' || str_contains($configuredBase, 'localhost') || str_contains($configuredBase, '127.0.0.1');
+
+        return ($isDeployedRequest && $looksLocalConfig)
+            ? rtrim($request->getSchemeAndHttpHost(), '/')
+            : $configuredBase;
+    }
+
+    private function formatRemainingLockout(int $remainingSeconds): string
+    {
+        if ($remainingSeconds >= 3600) {
+            return '1 hour';
+        }
+        $minutes = max(1, (int) ceil($remainingSeconds / 60));
+
+        return $minutes === 1 ? '1 minute' : "{$minutes} minutes";
+    }
+
+    private function lockoutResponse(Carbon $lockedUntil, bool $justLocked = false): JsonResponse
+    {
+        $remainingSeconds = max(1, (int) now()->diffInSeconds($lockedUntil, false));
+        $remainingLabel = $this->formatRemainingLockout($remainingSeconds);
+
+        $message = $justLocked
+            ? 'Your account has been temporarily locked for 1 hour due to too many failed sign-in attempts. A password reset link has been sent to your email so you can unlock your account immediately, or wait 1 hour for the lock to expire.'
+            : "Your account is temporarily locked due to too many failed sign-in attempts. Please wait {$remainingLabel} before trying again, or reset your password using the link sent to your email to unlock your account immediately.";
+
+        return response()->json([
+            'message' => $message,
+            'locked' => true,
+            'just_locked' => $justLocked,
+            'retry_after' => $remainingSeconds,
+            'locked_until' => $lockedUntil->toISOString(),
+            'lockout_minutes' => self::ACCOUNT_LOCKOUT_MINUTES,
+        ], 429);
+    }
+
+    private function clearLoginAttemptsForUser(User $user, string $ip): void
+    {
+        $identifiers = array_unique(array_filter([
+            strtolower(trim((string) $user->username)),
+            strtolower(trim((string) $user->email)),
+        ]));
+
+        foreach ($identifiers as $id) {
+            $hash = sha1($id . '|' . $ip);
+            Cache::forget('auth_failed_attempts:' . $hash);
+            Cache::forget('auth_lockout:' . $hash);
+            RateLimiter::clear('login:' . $id . '|' . $ip);
+            RateLimiter::clear('login-user:' . $id);
+        }
+        RateLimiter::clear('login-ip:' . $ip);
+    }
+
     /**
      * Resolve the account for a login identifier.
      *
@@ -100,6 +165,36 @@ class AuthController extends Controller
 
         $user = $this->findAuthenticatable($identifier);
 
+        $attemptHash = sha1(strtolower($identifier) . '|' . (string) $request->ip());
+        $failCounterKey = 'auth_failed_attempts:' . $attemptHash;
+        $lockoutCacheKey = 'auth_lockout:' . $attemptHash;
+
+        // Check active 1-hour account lockout before authenticating.
+        $lockedUntil = null;
+        if ($user && $user->locked_until) {
+            if ($user->locked_until->isFuture()) {
+                $lockedUntil = $user->locked_until;
+            } else {
+                $user->forceFill(['locked_until' => null])->save();
+            }
+        }
+        if (! $lockedUntil) {
+            $cachedLockTs = Cache::get($lockoutCacheKey);
+            if (is_numeric($cachedLockTs) && (int) $cachedLockTs > now()->timestamp) {
+                $lockedUntil = Carbon::createFromTimestamp((int) $cachedLockTs);
+            }
+        }
+        if ($lockedUntil) {
+            ActivityLogger::safe(fn () => ActivityLogger::authLoginFailed(
+                (string) $validated['username'],
+                'Account locked (1 hour)',
+                $user,
+                $request->ip()
+            ));
+
+            return $this->lockoutResponse($lockedUntil, false);
+        }
+
         // Security hardening: laging mag-bcrypt check kahit walang user, para
         // pareho ang response time ng "walang ganitong username" at "maling
         // password" (iwas username enumeration sa pamamagitan ng timing).
@@ -107,8 +202,6 @@ class AuthController extends Controller
             $validated['password'],
             $user?->password ?? '$2y$12$pYR/XLCnZWxT4j7B.T6xTOkgzIzzkTC3MmqmkosY1gYk50ayejHiK'
         );
-
-        $failCounterKey = 'auth_failed_attempts:' . sha1(strtolower($identifier) . '|' . (string) $request->ip());
 
         if (! $user || (! $user->isActive() && ! $user->password_setup_pending) || ! $passwordOk) {
             $reason = ! $user
@@ -122,8 +215,42 @@ class AuthController extends Controller
             ));
 
             $attempts = (int) Cache::get($failCounterKey, 0) + 1;
-            Cache::put($failCounterKey, $attempts, now()->addMinutes(10));
-            if ($attempts >= 3) {
+            Cache::put($failCounterKey, $attempts, now()->addMinutes(self::FAILED_ATTEMPT_WINDOW_MINUTES));
+
+            if ($attempts >= self::MAX_LOGIN_ATTEMPTS) {
+                $lockedUntil = now()->addMinutes(self::ACCOUNT_LOCKOUT_MINUTES);
+                Cache::forget($failCounterKey);
+                Cache::put($lockoutCacheKey, $lockedUntil->timestamp, $lockedUntil);
+
+                if ($user && ($user->isActive() || $user->password_setup_pending)) {
+                    $plainToken = Str::random(64);
+                    $user->forceFill([
+                        'locked_until' => $lockedUntil,
+                        'reset_token' => hash('sha256', $plainToken),
+                        'reset_token_expires_at' => $lockedUntil,
+                    ])->save();
+
+                    $resetUrl = $this->resolveFrontendBase($request) . "/reset-password?token={$plainToken}&theme=light";
+
+                    try {
+                        BrevoMailer::sendAccountLocked(
+                            (string) $user->email,
+                            (string) $user->name,
+                            $identifier,
+                            (string) $request->ip(),
+                            $attempts,
+                            $resetUrl,
+                            self::ACCOUNT_LOCKOUT_MINUTES
+                        );
+                    } catch (\Throwable) {
+                        // Best-effort account lockout security email.
+                    }
+                }
+
+                return $this->lockoutResponse($lockedUntil, true);
+            }
+
+            if ($attempts >= self::SUSPICIOUS_LOGIN_THRESHOLD) {
                 try {
                     BrevoMailer::sendSuspiciousLoginAlert(
                         $identifier,
@@ -136,12 +263,22 @@ class AuthController extends Controller
                 }
             }
 
+            $remainingAttempts = max(0, self::MAX_LOGIN_ATTEMPTS - $attempts);
+            $showAttemptWarning = $attempts >= self::SUSPICIOUS_LOGIN_THRESHOLD;
+
             return response()->json([
                 'message' => 'The provided credentials do not match our records.',
+                'failed_attempts' => $attempts,
+                'max_attempts' => self::MAX_LOGIN_ATTEMPTS,
+                'remaining_attempts' => $remainingAttempts,
+                'show_attempt_warning' => $showAttemptWarning,
+                'attempt_window_minutes' => self::FAILED_ATTEMPT_WINDOW_MINUTES,
+                'lockout_minutes' => self::ACCOUNT_LOCKOUT_MINUTES,
             ], 401);
         }
 
         Cache::forget($failCounterKey);
+        Cache::forget($lockoutCacheKey);
         Auth::login($user, $request->boolean('remember'));
         $request->session()->regenerate();
 
@@ -251,13 +388,7 @@ class AuthController extends Controller
             // Emailed links must open the SPA, not the API-only backend.
             // Production: FRONTEND_URL = deployed domain (same service).
             // Local: FRONTEND_URL = http://localhost:5173 (Vite).
-            $configuredBase = rtrim((string) config('app.frontend_url'), '/');
-            $requestHost = strtolower((string) $request->getHost());
-            $isDeployedRequest = $requestHost !== '' && ! in_array($requestHost, ['localhost', '127.0.0.1'], true);
-            $looksLocalConfig = $configuredBase === '' || str_contains($configuredBase, 'localhost') || str_contains($configuredBase, '127.0.0.1');
-            $frontendBase = ($isDeployedRequest && $looksLocalConfig)
-                ? rtrim($request->getSchemeAndHttpHost(), '/')
-                : $configuredBase;
+            $frontendBase = $this->resolveFrontendBase($request);
 
             $resetUrl = $frontendBase . $resetPath . '&theme=light';
 
@@ -341,10 +472,13 @@ class AuthController extends Controller
             'password' => Hash::make($validated['password']),
             'reset_token' => null,
             'reset_token_expires_at' => null,
+            'locked_until' => null,
             'default_password_hint' => null,
             'password_setup_pending' => false,
             'is_active' => true,
         ])->save();
+
+        $this->clearLoginAttemptsForUser($user, (string) $request->ip());
 
         ActivityLogger::safe(fn () => ActivityLogger::passwordResetCompleted($user, $request->ip()));
 

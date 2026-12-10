@@ -301,13 +301,7 @@ class ActivityLogController extends Controller
         }
 
         if ($search !== '') {
-            $like = '%' . $search . '%';
-            $query->where(function ($q) use ($like) {
-                $q->where('description', 'like', $like)
-                    ->orWhere('subject_name', 'like', $like)
-                    ->orWhere('action', 'like', $like)
-                    ->orWhereHas('user', fn ($u) => $u->where('name', 'like', $like));
-            });
+            $this->applyAuditSearch($query, $search, false);
         }
 
         $total = (clone $query)->count();
@@ -443,12 +437,7 @@ class ActivityLogController extends Controller
         }
 
         if ($search !== '') {
-            $like = '%' . $search . '%';
-            $query->where(function ($q) use ($like) {
-                $q->where('description', 'like', $like)
-                    ->orWhere('subject_name', 'like', $like)
-                    ->orWhere('action', 'like', $like);
-            });
+            $this->applyAuditSearch($query, $search, true);
         }
 
         $total = (clone $query)->count();
@@ -502,12 +491,76 @@ class ActivityLogController extends Controller
         return $this->streamAuditCsv($request, $user, true);
     }
 
+    /**
+     * Case-insensitive audit log search portable across PostgreSQL, MySQL, and SQLite.
+     * Matches description, subject_name, action, user identity, Guest/System rows,
+     * and Target Module display labels.
+     */
+    private function applyAuditSearch($query, string $search, bool $cashierOnly): void
+    {
+        $needle = mb_strtolower($search);
+        $like = '%' . $needle . '%';
+
+        $moduleLabels = [
+            'auth'        => 'account access',
+            'reset'       => 'password reset',
+            'stock'       => 'stock inventory',
+            'product'     => 'products',
+            'transaction' => 'pos & sales',
+            'category'    => 'categories',
+            'supplier'    => 'suppliers',
+            'suggestion'  => 'order suggestions',
+            'user'        => 'users & account',
+            'backup'      => 'backups & system',
+        ];
+        $matchedModuleActions = [];
+        foreach ($moduleLabels as $key => $label) {
+            if (str_contains($label, $needle) && isset(self::ADMIN_MODULE_MAP[$key])) {
+                $matchedModuleActions = array_merge($matchedModuleActions, self::ADMIN_MODULE_MAP[$key]);
+            }
+        }
+        $matchedModuleActions = array_values(array_unique($matchedModuleActions));
+
+        $matchesGuest = str_contains('guest / unknown', $needle);
+        $matchesSystem = str_contains('system', $needle);
+
+        $query->where(function ($q) use ($like, $cashierOnly, $matchedModuleActions, $matchesGuest, $matchesSystem) {
+            $q->whereRaw('LOWER(description) LIKE ?', [$like])
+                ->orWhereRaw('LOWER(COALESCE(subject_name, \'\')) LIKE ?', [$like])
+                ->orWhereRaw('LOWER(action) LIKE ?', [$like]);
+
+            if (! empty($matchedModuleActions)) {
+                $q->orWhereIn('action', $matchedModuleActions);
+            }
+
+            if (! $cashierOnly) {
+                $q->orWhereHas('user', function ($u) use ($like) {
+                    $u->whereRaw('LOWER(name) LIKE ?', [$like])
+                        ->orWhereRaw('LOWER(username) LIKE ?', [$like])
+                        ->orWhereRaw('LOWER(email) LIKE ?', [$like]);
+                });
+
+                if ($matchesGuest) {
+                    $q->orWhere(function ($gq) {
+                        $gq->whereNull('user_id')->where('action', 'auth_login_failed');
+                    });
+                }
+
+                if ($matchesSystem) {
+                    $q->orWhere(function ($sq) {
+                        $sq->whereNull('user_id')->where('action', '!=', 'auth_login_failed');
+                    });
+                }
+            }
+        });
+    }
+
     private function resolveModuleLabel(ActivityLog $log): string
     {
         $action = (string) $log->action;
 
         return match (true) {
-            str_starts_with($action, 'auth_'), in_array($action, ['user_logged_in', 'user_logged_out'], true) => 'Auth & Login',
+            str_starts_with($action, 'auth_'), in_array($action, ['user_logged_in', 'user_logged_out'], true) => 'Account Access',
             str_starts_with($action, 'password_reset_'), $action === 'user_password_reset' => 'Password Reset',
             str_starts_with($action, 'stock_') => 'Stock Inventory',
             str_starts_with($action, 'product_') => 'Products',
@@ -548,15 +601,7 @@ class ActivityLogController extends Controller
         }
 
         if ($search !== '') {
-            $like = '%' . $search . '%';
-            $query->where(function ($q) use ($like, $cashierOnly) {
-                $q->where('description', 'like', $like)
-                    ->orWhere('subject_name', 'like', $like)
-                    ->orWhere('action', 'like', $like);
-                if (! $cashierOnly) {
-                    $q->orWhereHas('user', fn ($u) => $u->where('name', 'like', $like));
-                }
-            });
+            $this->applyAuditSearch($query, $search, $cashierOnly);
         }
 
         $rowCount = (clone $query)->count();

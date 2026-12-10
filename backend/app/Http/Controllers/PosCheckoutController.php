@@ -123,14 +123,12 @@ class PosCheckoutController extends Controller
             ->orderByDesc('updated_at');
 
         if ($search !== '') {
-            // LIKE instead of ILIKE: PostgreSQL's LIKE is already
-            // case-insensitive for ASCII, and ILIKE is a hard syntax error on
-            // MySQL/SQLite. One portable statement, no driver branching.
-            $like = '%'.$search.'%';
+            // Case-insensitive search portable across PostgreSQL, MySQL, and SQLite.
+            $like = '%' . mb_strtolower($search) . '%';
 
             $query->where(function ($q) use ($search, $like) {
-                $q->where('name', 'LIKE', $like)
-                    ->orWhere('sku', 'LIKE', $like);
+                $q->whereRaw('LOWER(name) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(sku) LIKE ?', [$like]);
 
                 if (ctype_digit($search)) {
                     $q->orWhere('id', (int) $search);

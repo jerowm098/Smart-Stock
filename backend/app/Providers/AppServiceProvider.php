@@ -54,14 +54,21 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('login', function (Request $request) {
             $identifier = Str::lower((string) ($request->input('username') ?: $request->input('email')));
 
-            $tooMany = fn (Request $request, array $headers) => response()->json([
-                'message' => 'Too many login attempts. Please wait a minute and try again.',
-            ], 429, $headers);
+            $tooMany = function (Request $request, array $headers) {
+                $retryAfter = isset($headers['Retry-After']) ? (int) $headers['Retry-After'] : 180;
+                $waitMinutes = max(1, (int) ceil($retryAfter / 60));
+                $waitLabel = $waitMinutes === 1 ? '1 minute' : "{$waitMinutes} minutes";
+
+                return response()->json([
+                    'message' => "Too many login attempts. Please wait {$waitLabel} and try again.",
+                    'retry_after' => $retryAfter,
+                ], 429, $headers);
+            };
 
             return [
-                Limit::perMinute(5)->by('login:'.$identifier.'|'.$request->ip())->response($tooMany),
-                Limit::perMinute(10)->by('login-user:'.$identifier)->response($tooMany),
-                Limit::perMinute(30)->by('login-ip:'.$request->ip())->response($tooMany),
+                Limit::perMinutes(3, 15)->by('login:'.$identifier.'|'.$request->ip())->response($tooMany),
+                Limit::perMinutes(3, 25)->by('login-user:'.$identifier)->response($tooMany),
+                Limit::perMinutes(3, 40)->by('login-ip:'.$request->ip())->response($tooMany),
             ];
         });
     }

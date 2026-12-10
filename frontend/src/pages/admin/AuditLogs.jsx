@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
-import Modal from '../../components/Modal.jsx';
+import Modal, { MODAL_INFO_ICON } from '../../components/Modal.jsx';
+import InfoTip from '../../components/InfoTip.jsx';
 import { Toast } from '../../components/Feedback.jsx';
 import { get, put, validationMessages } from '../../lib/api.js';
 
@@ -9,18 +10,18 @@ const PER_PAGE = 6;
 
 const ADMIN_GROUPS = [
     { key: 'all', label: 'All Events', defaultModule: '' },
-    { key: 'auth', label: 'Login & Auth Events', defaultModule: 'auth' },
+    { key: 'auth', label: 'Account Access', defaultModule: 'auth' },
     { key: 'dashboard', label: 'Dashboard Events', defaultModule: 'dashboard' },
 ];
 
 const CASHIER_GROUPS = [
     { key: 'all', label: 'All Events', defaultModule: '' },
-    { key: 'auth', label: 'Login & Auth Events', defaultModule: 'auth' },
+    { key: 'auth', label: 'Account Access', defaultModule: 'auth' },
     { key: 'dashboard', label: 'POS & Account', defaultModule: 'dashboard' },
 ];
 
 const AUTH_INNER_TABS = [
-    { value: 'auth', label: 'All Auth' },
+    { value: 'auth', label: 'All Access' },
     { value: 'auth_login', label: 'Sign In' },
     { value: 'auth_login_failed', label: 'Failed Attempts' },
     { value: 'auth_logout', label: 'Sign Out' },
@@ -55,6 +56,17 @@ const SORT_FIELDS = {
 /** Hide the `.json` extension on backup filenames in display text (downloads stay `.json`). */
 function cleanDisplayText(text) {
     return String(text ?? '').replace(/\.json\b/gi, '');
+}
+
+function highlight(text, needle) {
+    const str = String(text ?? '');
+    if (!needle) return str;
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const parts = str.split(new RegExp(`(${escaped})`, 'ig'));
+    if (parts.length === 1) return str;
+    return parts.map((part, idx) =>
+        idx % 2 === 1 ? <mark key={idx} className="search-highlight">{part}</mark> : part
+    );
 }
 
 function isoDateOffset(daysAgo = 0) {
@@ -576,8 +588,10 @@ export default function AuditLogs({ scope = 'admin' }) {
                                 );
                             })}
                         </div>
+                    </section>
 
-                        {innerTabs.length > 0 && (
+                    {innerTabs.length > 0 && (
+                        <section className="card tabs-card audit-inner-card">
                             <div className="mode-tabs audit-inner-tabs" role="tablist" aria-label="Audit log sub-categories">
                                 {innerTabs.map((tab) => {
                                     const active = moduleFilter === tab.value;
@@ -598,8 +612,8 @@ export default function AuditLogs({ scope = 'admin' }) {
                                     );
                                 })}
                             </div>
-                        )}
-                    </section>
+                        </section>
+                    )}
 
                     <section className="card padded">
                         <div className="filter-head">
@@ -622,7 +636,7 @@ export default function AuditLogs({ scope = 'admin' }) {
                             {!isCashier && (
                                 <button
                                     type="button"
-                                    className="btn btn-ghost btn-sm"
+                                    className="btn btn-primary"
                                     onClick={openRetentionModal}
                                 >
                                     Auto-Delete
@@ -671,9 +685,9 @@ export default function AuditLogs({ scope = 'admin' }) {
                                         {sortedLogs.map((item) => (
                                             <tr key={item.id} className="row-clickable" onClick={() => setDetail(item)}>
                                                 <td className="txn-date">{item.timestamp || item.created_at_human}</td>
-                                                <td><strong>{item.user_name}</strong></td>
-                                                <td>{cleanDisplayText(item.description || item.action_label)}</td>
-                                                <td><span className="pill pill-info">{item.module}</span></td>
+                                                <td><strong>{highlight(item.user_name, search)}</strong></td>
+                                                <td>{highlight(cleanDisplayText(item.description || item.action_label), search)}</td>
+                                                <td><span className="pill pill-info">{highlight(item.module, search)}</span></td>
                                                 <td className="actions-cell">
                                                     <button
                                                         type="button"
@@ -826,18 +840,22 @@ export default function AuditLogs({ scope = 'admin' }) {
             {retentionOpen && (
                 <Modal
                     title="Audit Log Auto-Delete"
-                    subtitle="Automatically remove old audit log entries after a set number of days or cutoff date."
+                    titleIcon={MODAL_INFO_ICON}
+                    titleTip="Automatically clean up old audit log entries after a chosen number of days or on a specific cutoff date."
                     loading={savingRetention}
                     onClose={() => !savingRetention && setRetentionOpen(false)}
                 >
                     <div className="form">
                         <div className="dev-switch-row">
                             <div>
-                                <strong>Enable auto-delete</strong>
+                                <strong className="label-with-tip">
+                                    Enable auto-delete
+                                    <InfoTip text="Turn this on to automatically remove older audit logs using the retention rule below." />
+                                </strong>
                                 <small>
                                     {retentionDraft.enabled
-                                        ? 'Old audit logs matching the rule below will be deleted automatically.'
-                                        : 'Automatic deletion is currently turned off.'}
+                                        ? 'Automatic deletion is turned on.'
+                                        : 'Automatic deletion is turned off.'}
                                 </small>
                             </div>
                             <button
@@ -852,7 +870,10 @@ export default function AuditLogs({ scope = 'admin' }) {
                         </div>
 
                         <div className="field">
-                            <span className="field-label">Retention rule</span>
+                            <span className="field-label label-with-tip">
+                                Retention rule
+                                <InfoTip text="Choose whether to delete logs after a set number of days (By days) or delete all logs recorded on or before a chosen calendar date (By cutoff date)." />
+                            </span>
                             <div className="payment-mode-tabs" role="tablist">
                                 <button
                                     type="button"
@@ -862,7 +883,7 @@ export default function AuditLogs({ scope = 'admin' }) {
                                     disabled={savingRetention}
                                     onClick={() => setRetentionDraft((cur) => ({ ...cur, mode: 'days' }))}
                                 >
-                                    Older than N days
+                                    By days
                                 </button>
                                 <button
                                     type="button"
@@ -872,14 +893,17 @@ export default function AuditLogs({ scope = 'admin' }) {
                                     disabled={savingRetention}
                                     onClick={() => setRetentionDraft((cur) => ({ ...cur, mode: 'date' }))}
                                 >
-                                    Set cutoff date
+                                    By cutoff date
                                 </button>
                             </div>
                         </div>
 
                         {retentionDraft.mode === 'days' ? (
                             <label className="field">
-                                <span className="field-label">Delete logs older than (days) *</span>
+                                <span className="field-label label-with-tip">
+                                    Delete logs older than (days) <span className="text-danger">*</span>
+                                    <InfoTip text="Any audit log older than the selected number of days will be automatically removed." />
+                                </span>
                                 <select
                                     value={String(retentionDraft.retention_days)}
                                     disabled={savingRetention}
@@ -896,7 +920,10 @@ export default function AuditLogs({ scope = 'admin' }) {
                             </label>
                         ) : (
                             <label className="field">
-                                <span className="field-label">Delete logs created on or before *</span>
+                                <span className="field-label label-with-tip">
+                                    Delete logs created on or before <span className="text-danger">*</span>
+                                    <InfoTip text="All audit logs recorded on or before this calendar date will be removed when cleanup runs." />
+                                </span>
                                 <input
                                     type="date"
                                     value={retentionDraft.delete_before_date}
@@ -918,7 +945,7 @@ export default function AuditLogs({ scope = 'admin' }) {
                             <p className="text-danger" style={{ fontSize: '13px', margin: 0 }}>{retentionError}</p>
                         )}
 
-                        <div className="modal-actions modal-actions-end">
+                        <div className="modal-actions modal-actions-center">
                             <button
                                 type="button"
                                 className="btn btn-ghost"

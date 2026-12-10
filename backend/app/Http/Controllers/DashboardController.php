@@ -285,7 +285,7 @@ class DashboardController extends Controller
             return;
         }
 
-        $like = '%' . $search . '%';
+        $like = '%' . mb_strtolower($search) . '%';
 
         $receiptId = null;
         if (preg_match('/^(?:SS-?)?0*(\d+)$/i', $search, $matches)) {
@@ -297,16 +297,15 @@ class DashboardController extends Controller
                 $q->where('id', $receiptId);
             }
 
-            // Cashier name — the filter header promises "receipt, product,
-            // cashier or date range".
+            // Cashier name — case-insensitive across PostgreSQL, MySQL, and SQLite.
             $q->orWhereHas('cashier', function ($uq) use ($like) {
-                $uq->where('name', 'LIKE', $like);
+                $uq->whereRaw('LOWER(name) LIKE ?', [$like]);
             });
 
             // Product name / SKU on any line item of the sale.
             $q->orWhereHas('items.product', function ($pq) use ($like) {
-                $pq->where('name', 'LIKE', $like)
-                    ->orWhere('sku', 'LIKE', $like);
+                $pq->whereRaw('LOWER(name) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(sku) LIKE ?', [$like]);
             });
         });
     }
@@ -888,7 +887,19 @@ class DashboardController extends Controller
         $cashier = \App\Models\User::where('role', 'cashier')->first();
         $created = 0;
 
-        DB::transaction(function () use ($products, $sampleTotals, $selectedIndices, $user, $cashier, &$created) {
+        // Stagger sample timestamps across recent (< 72h, refundable) and
+        // older (3+ days, past the 72-hour refund policy) windows.
+        $sampleAgeMinutes = [
+            17,            // #1: ~17 mins ago (refundable)
+            120,           // #2: ~2 hrs ago (refundable)
+            24 * 60,       // #3: 1 day ago (refundable)
+            48 * 60,       // #4: 2 days ago (refundable)
+            75 * 60,       // #5: 3 days ago (past 72h refund window)
+            96 * 60,       // #6: 4 days ago (past 72h refund window)
+            120 * 60,      // #7: 5 days ago (past 72h refund window)
+        ];
+
+        DB::transaction(function () use ($products, $sampleTotals, $sampleAgeMinutes, $selectedIndices, $user, $cashier, &$created) {
             foreach ($selectedIndices as $i) {
                 $product = $products->isNotEmpty() ? $products[$i % $products->count()] : null;
                 $qty = ($i % 3) + 1;
@@ -897,7 +908,7 @@ class DashboardController extends Controller
                 $payment = ceil($lineTotal / 50) * 50;
                 $change = round($payment - $lineTotal, 2);
                 $useCashier = $cashier && ($i % 2 === 1);
-                $ts = now()->subMinutes((7 - $i) * 17);
+                $ts = now()->subMinutes($sampleAgeMinutes[$i] ?? ((7 - $i) * 17));
 
                 $sale = Sale::create([
                     'user_id' => $useCashier ? $cashier->id : $user->id,

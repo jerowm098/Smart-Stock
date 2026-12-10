@@ -43,7 +43,7 @@ class SuspiciousLoginAlertMail extends Mailable
         $this->htmlBody = '<div style="font-family:Arial,sans-serif;max-width:600px">'
             . '<h2 style="color:#b91c1c">Suspicious Sign-In Activity Detected</h2>'
             . "<p>Hello {$safeName},</p>"
-            . '<p>Multiple consecutive failed sign-in attempts were detected on Smart-Stock and temporary rate-limiting was triggered.</p>'
+            . '<p>Multiple consecutive failed sign-in attempts were detected on Smart-Stock within a 3-minute window.</p>'
             . '<ul>'
             . "<li><strong>Attempted Account:</strong> {$safeId}</li>"
             . "<li><strong>Failed Attempts:</strong> {$attemptCount}</li>"
@@ -59,7 +59,7 @@ class SuspiciousLoginAlertMail extends Mailable
 
         $this->textBody = "Suspicious Sign-In Activity Detected\n\n"
             . "Hello {$toName},\n\n"
-            . "Multiple consecutive failed sign-in attempts were detected on Smart-Stock.\n"
+            . "Multiple consecutive failed sign-in attempts were detected on Smart-Stock within a 3-minute window.\n"
             . "- Attempted Account: {$identifier}\n"
             . "- Failed Attempts: {$attemptCount}\n"
             . "- Source IP: {$ipAddress}\n"

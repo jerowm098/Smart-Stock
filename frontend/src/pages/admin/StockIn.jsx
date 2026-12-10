@@ -114,7 +114,7 @@ function activityChanges(item) {
 }
 
 const ACTIVITY_ICONS = {
-    product_created: (<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg>),
+    product_created: (<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h7" /><path d="M3 9h18" /><path d="M18 14v7" /><path d="m15 18 3 3 3-3" /></svg>),
     product_updated: (<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>),
     product_deactivated: (<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M8 12h8" /></svg>),
     product_reactivated: (<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5" /></svg>),
@@ -1353,22 +1353,21 @@ export default function StockIn() {
                 ? String(p.last_supplier_id)
                 : (addForm.supplier_id || pickDefaultSupplierId(p.category));
 
-            setSelectedExistingId(p.id);
-            unitTouchedRef.current = true;
-            sizeTouchedRef.current = true;
-            skuTouchedRef.current = true;
+            setSelectedExistingId(null);
+            unitTouchedRef.current = false;
+            sizeTouchedRef.current = false;
+            skuTouchedRef.current = false;
             categoryTouchedRef.current = Boolean(p.category && p.category !== 'Uncategorized');
-            reorderTouchedRef.current = true;
+            reorderTouchedRef.current = false;
 
             setAddForm((current) => ({
                 ...current,
-                name: parsed.baseName || p.name || '',
-                spec_value: parsed.specValue || '',
+                name: option.label || parsed.baseName || p.name || '',
+                spec_value: '',
                 unit_choice: parsed.unitChoice || 'piece',
                 unit_other: parsed.unitOther || '',
-                sku: p.sku || '',
+                sku: '',
                 category: p.category && p.category !== 'Uncategorized' ? p.category : current.category,
-                reorder_threshold: String(p.reorder_threshold ?? 0),
                 supplier_id: existingSup || current.supplier_id,
             }));
             return;
@@ -1399,7 +1398,7 @@ export default function StockIn() {
                 return {
                     ...current,
                     name: item.baseName,
-                    spec_value: item.size || '',
+                    spec_value: '',
                     unit_choice: item.unit || 'piece',
                     unit_other: '',
                     sku: generatedSku,
@@ -2568,7 +2567,10 @@ export default function StockIn() {
                                                     onClick={() => openAddStock(product)}
                                                 >
                                                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                        <path d="M12 5v14M5 12h14" />
+                                                        <path d="M21 11V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h7" />
+                                                        <path d="M3 9h18" />
+                                                        <path d="M18 14v7" />
+                                                        <path d="m15 18 3 3 3-3" />
                                                     </svg>
                                                 </Tooltip>
                                                 <Tooltip
@@ -3134,7 +3136,10 @@ export default function StockIn() {
                         titleIcon={(
                             <span className="modal-title-icon" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M12 5v14M5 12h14" />
+                                    <path d="M21 11V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h7" />
+                                    <path d="M3 9h18" />
+                                    <path d="M18 14v7" />
+                                    <path d="m15 18 3 3 3-3" />
                                 </svg>
                             </span>
                         )}
@@ -3188,7 +3193,10 @@ export default function StockIn() {
                                     />
                                 </label>
                                 <div className="field">
-                                    <span className="field-label">PO Number (optional)</span>
+                                    <span className="field-label label-with-tip">
+                                        PO Number (optional)
+                                        <InfoTip text="Purchase Order (PO) reference number from the supplier delivery receipt. Used to track incoming deliveries and link any defective units under Defective POs." />
+                                    </span>
                                     <input
                                         type="text"
                                         className="input"
@@ -3730,7 +3738,10 @@ export default function StockIn() {
                                             />
                                         </label>
                                         <label className="field">
-                                            <span className="field-label">PO Number (optional)</span>
+                                            <span className="field-label label-with-tip">
+                                                PO Number (optional)
+                                                <InfoTip text="Purchase Order (PO) reference number from the supplier delivery receipt. Used to track incoming deliveries and link any defective units under Defective POs." />
+                                            </span>
                                             <input
                                                 type="text"
                                                 maxLength={50}

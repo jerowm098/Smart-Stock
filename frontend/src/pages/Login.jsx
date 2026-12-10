@@ -154,17 +154,59 @@ export default function Login() {
             navigate(signedIn.password_setup_pending ? '/complete-account-setup' : homeFor(signedIn), { replace: true });
         } catch (err) {
             if (err.status === 429) {
-                openNotice({
-                    tone: 'warning',
-                    title: 'Too many sign-in attempts',
-                    description: 'Too many failed login attempts. Please wait a moment before trying again.',
-                    refocusRef: passwordInputRef,
-                });
+                const payload = err.payload || {};
+                const retryAfter = typeof payload.retry_after === 'number' ? payload.retry_after : null;
+                if (payload.locked) {
+                    let waitLabel = '1 hour';
+                    if (retryAfter !== null && retryAfter < 3600) {
+                        const waitMinutes = Math.max(1, Math.ceil(retryAfter / 60));
+                        waitLabel = waitMinutes === 1 ? '1 minute' : `${waitMinutes} minutes`;
+                    }
+                    const description = payload.just_locked
+                        ? 'A password reset link has been sent to your email so you can unlock your account immediately, or wait for the lock to expire.'
+                        : 'Reset your password using the link sent to your email to unlock your account immediately, or wait for the cooldown to finish.';
+                    const highlightText = payload.just_locked
+                        ? 'Account locked for 1 hour due to 5 consecutive failed sign-in attempts.'
+                        : `Account locked: ${waitLabel} remaining before you can sign in again.`;
+                    openNotice({
+                        tone: 'danger',
+                        title: 'Account temporarily locked',
+                        description,
+                        highlight: { tone: 'danger', text: highlightText },
+                        refocusRef: passwordInputRef,
+                    });
+                } else {
+                    const waitMinutes = retryAfter ? Math.max(1, Math.ceil(retryAfter / 60)) : 3;
+                    const waitLabel = waitMinutes === 1 ? '1 minute' : `${waitMinutes} minutes`;
+                    openNotice({
+                        tone: 'warning',
+                        title: 'Too many sign-in attempts',
+                        description: `Too many failed login attempts. Please wait ${waitLabel} before trying again.`,
+                        refocusRef: passwordInputRef,
+                    });
+                }
             } else if (err.status === 401) {
+                const payload = err.payload || {};
+                const showWarning = Boolean(payload.show_attempt_warning);
+                const remaining = typeof payload.remaining_attempts === 'number' ? payload.remaining_attempts : null;
+                const lockMinutes = payload.lockout_minutes || 60;
+                const lockLabel = lockMinutes === 60 ? '1 hour' : `${lockMinutes} minutes`;
+
+                const description = 'We could not find an account matching those credentials, or the password you entered is incorrect. Please check your username/email and password and try again.';
+                let highlight = null;
+                if (showWarning && remaining !== null && remaining > 0) {
+                    const attemptLabel = remaining === 1 ? 'login attempt' : 'login attempts';
+                    highlight = {
+                        tone: remaining === 1 ? 'danger' : 'warning',
+                        text: `You have ${remaining} ${attemptLabel} remaining before your account is temporarily locked for ${lockLabel}.`,
+                    };
+                }
+
                 openNotice({
-                    tone: 'warning',
+                    tone: remaining === 1 && showWarning ? 'danger' : 'warning',
                     title: 'Unable to sign in',
-                    description: 'We could not find an account matching those credentials, or the password you entered is incorrect. Please check your username/email and password and try again.',
+                    description,
+                    highlight,
                     refocusRef: passwordInputRef,
                 });
             } else {
@@ -300,6 +342,7 @@ export default function Login() {
                     tone={limitNotice.tone}
                     title={limitNotice.title}
                     description={limitNotice.description}
+                    highlight={limitNotice.highlight}
                     closeLabel="OK"
                     onClose={closeLimitNotice}
                 />

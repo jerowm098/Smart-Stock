@@ -1489,20 +1489,20 @@ export default function PosTerminal({ channel = 'cashier' }) {
                             </p>
 
                             {gcashError && <Alert tone="error">{gcashError}</Alert>}
-
-                            <div className="gcash-actions">
-                                <button
-                                    type="button"
-                                    className="btn btn-ghost"
-                                    onClick={() => {
-                                        setGcashSession(null);
-                                        setGcashError(null);
-                                    }}
-                                >
-                                    Cancel
-                                </button>
-                            </div>
                         </div>
+                    </div>
+
+                    <div className="modal-actions modal-actions-center gcash-actions">
+                        <button
+                            type="button"
+                            className="btn btn-ghost"
+                            onClick={() => {
+                                setGcashSession(null);
+                                setGcashError(null);
+                            }}
+                        >
+                            Cancel
+                        </button>
                     </div>
                 </Modal>
             )}

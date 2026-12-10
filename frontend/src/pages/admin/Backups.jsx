@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { usePageLoadbar } from '../../components/PageLoadbar.jsx';
-import Modal from '../../components/Modal.jsx';
+import Modal, { MODAL_INFO_ICON } from '../../components/Modal.jsx';
+import InfoTip from '../../components/InfoTip.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import Alert, { Toast } from '../../components/Feedback.jsx';
 import SuccessDialog from '../../components/SuccessDialog.jsx';
 import MessageDialog from '../../components/MessageDialog.jsx';
 import SampleDataModal from '../../components/SampleDataModal.jsx';
 import DevOnly from '../../components/DevOnly.jsx';
-import { del, get, post, validationMessages } from '../../lib/api.js';
+import { del, get, post, put, validationMessages } from '../../lib/api.js';
 import { formatDate } from '../../lib/format.js';
 
 const PER_PAGE = 6;
@@ -180,6 +181,94 @@ export default function Backups() {
     const [clearError, setClearError] = useState(null);
     const [toast, setToast] = useState(null);
     const ACTIVITY_PER_PAGE = 3;
+
+    // Unified Backup modal (Automatic Backup + Manual Backup tabs).
+    const [backupModalOpen, setBackupModalOpen] = useState(false);
+    const [backupTab, setBackupTab] = useState('automatic');
+    const [backupRange, setBackupRange] = useState('all');
+    const [backupFrom, setBackupFrom] = useState('');
+    const [backupTo, setBackupTo] = useState('');
+    const [runningBackup, setRunningBackup] = useState(false);
+    const [savingSchedule, setSavingSchedule] = useState(false);
+    const [backupModalError, setBackupModalError] = useState(null);
+    const [scheduleDraft, setScheduleDraft] = useState({
+        enabled: true,
+        frequency: 'daily',
+        interval_days: 1,
+        time: '05:00',
+    });
+
+    function openBackupModal() {
+        const cfg = data?.schedule_config;
+        setScheduleDraft({
+            enabled: cfg ? Boolean(cfg.enabled) : true,
+            frequency: cfg?.frequency ?? 'daily',
+            interval_days: Number(cfg?.interval_days ?? 1) || 1,
+            time: cfg?.time ?? '05:00',
+        });
+        setBackupTab('automatic');
+        setBackupRange('all');
+        setBackupFrom('');
+        setBackupTo('');
+        setBackupModalError(null);
+        setBackupModalOpen(true);
+    }
+
+    async function handleRunManualBackup(event) {
+        event.preventDefault();
+        if (backupRange === 'custom') {
+            if (!backupFrom || !backupTo) {
+                setBackupModalError('Please choose both From date and To date for a custom backup range.');
+                return;
+            }
+            if (backupTo < backupFrom) {
+                setBackupModalError('To date must be on or after From date.');
+                return;
+            }
+        }
+
+        setRunningBackup(true);
+        setBackupModalError(null);
+        try {
+            const payload = { range: backupRange };
+            if (backupRange === 'custom') {
+                payload.from = backupFrom;
+                payload.to = backupTo;
+            }
+            const res = await post('/api/backups/run', payload);
+            setBackupModalOpen(false);
+            setToast({ tone: 'success', text: res?.message || 'Backup created successfully.' });
+            refresh();
+        } catch (err) {
+            setBackupModalError(validationMessages(err)[0] ?? err.message ?? 'Could not run backup right now.');
+        } finally {
+            setRunningBackup(false);
+        }
+    }
+
+    async function handleSaveSchedule(event) {
+        event.preventDefault();
+        setSavingSchedule(true);
+        setBackupModalError(null);
+        try {
+            const res = await put('/api/backups/schedule', {
+                enabled: Boolean(scheduleDraft.enabled),
+                frequency: scheduleDraft.frequency,
+                interval_days: scheduleDraft.frequency === 'custom_days'
+                    ? Math.max(1, Math.min(30, Number(scheduleDraft.interval_days) || 1))
+                    : 1,
+                time: scheduleDraft.time || '05:00',
+            });
+            window.dispatchEvent(new CustomEvent('smartstock:backup-schedule-updated'));
+            setBackupModalOpen(false);
+            setToast({ tone: 'success', text: res?.message || 'Automatic backup schedule updated.' });
+            refresh();
+        } catch (err) {
+            setBackupModalError(validationMessages(err)[0] ?? err.message ?? 'Could not save backup schedule.');
+        } finally {
+            setSavingSchedule(false);
+        }
+    }
 
     const load = useCallback(async (silent = false) => {
         if (!silent) {
@@ -536,9 +625,16 @@ export default function Backups() {
             <section className="card panel panel-add">
                 <header className="panel-head">
                     <div>
-                        <h3>Automatic Backup</h3>
-                        <p className="muted">{data?.schedule ?? 'Automatic backup daily at 5:00 AM (Manila) · Excel (.xlsx)'}</p>
+                        <h3>Database Backup</h3>
+                        <p className="muted">Run a manual backup or manage your automatic schedule.</p>
                     </div>
+                    <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={openBackupModal}
+                    >
+                        Run Backup
+                    </button>
                 </header>
             </section>
 
@@ -878,6 +974,209 @@ export default function Backups() {
                 )}
             </section>
             </>
+            )}
+
+            {backupModalOpen && (
+                <Modal
+                    title="Database Backup"
+                    titleIcon={MODAL_INFO_ICON}
+                    titleTip="Configure the automatic backup schedule or run an immediate manual backup."
+                    className="modal-backup-unified"
+                    loading={runningBackup || savingSchedule}
+                    onClose={() => {
+                        if (!runningBackup && !savingSchedule) {
+                            setBackupModalOpen(false);
+                        }
+                    }}
+                >
+                    <form
+                        className="form"
+                        onSubmit={backupTab === 'manual' ? handleRunManualBackup : handleSaveSchedule}
+                    >
+                        <div className="field">
+                            <span className="field-label label-with-tip">
+                                Backup mode
+                                <InfoTip text="Choose Automatic Backup to schedule recurring backups, or Manual Backup to create a database snapshot right now." />
+                            </span>
+                            <div className="payment-mode-tabs" role="tablist" aria-label="Backup mode">
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={backupTab === 'automatic'}
+                                    className={`payment-mode-tab${backupTab === 'automatic' ? ' is-active' : ''}`}
+                                    disabled={runningBackup || savingSchedule}
+                                    onClick={() => {
+                                        setBackupTab('automatic');
+                                        setBackupModalError(null);
+                                    }}
+                                >
+                                    Automatic Backup
+                                </button>
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={backupTab === 'manual'}
+                                    className={`payment-mode-tab${backupTab === 'manual' ? ' is-active' : ''}`}
+                                    disabled={runningBackup || savingSchedule}
+                                    onClick={() => {
+                                        setBackupTab('manual');
+                                        setBackupModalError(null);
+                                    }}
+                                >
+                                    Manual Backup
+                                </button>
+                            </div>
+                        </div>
+
+                        {backupTab === 'manual' ? (
+                            <>
+                                <label className="field">
+                                    <span className="field-label label-with-tip">
+                                        Data range <span className="text-danger">*</span>
+                                        <InfoTip text="Select which date range of records to include in this manual backup." />
+                                    </span>
+                                    <select
+                                        value={backupRange}
+                                        disabled={runningBackup}
+                                        onChange={(e) => {
+                                            setBackupRange(e.target.value);
+                                            setBackupModalError(null);
+                                        }}
+                                    >
+                                        <option value="all">All data</option>
+                                        <option value="1d">Last 1 day</option>
+                                        <option value="1w">Last 1 week</option>
+                                        <option value="1m">Last 1 month</option>
+                                        <option value="custom">Custom date range</option>
+                                    </select>
+                                </label>
+
+                                {backupRange === 'custom' && (
+                                    <>
+                                        <label className="field">
+                                            <span className="field-label">From date <span className="text-danger">*</span></span>
+                                            <input
+                                                type="date"
+                                                value={backupFrom}
+                                                disabled={runningBackup}
+                                                onChange={(e) => setBackupFrom(e.target.value)}
+                                                required
+                                            />
+                                        </label>
+                                        <label className="field">
+                                            <span className="field-label">To date <span className="text-danger">*</span></span>
+                                            <input
+                                                type="date"
+                                                value={backupTo}
+                                                disabled={runningBackup}
+                                                onChange={(e) => setBackupTo(e.target.value)}
+                                                required
+                                            />
+                                        </label>
+                                    </>
+                                )}
+                            </>
+                        ) : (
+                            <>
+                                <div className="dev-switch-row">
+                                    <div>
+                                        <strong className="label-with-tip">
+                                            Enable automatic backup
+                                            <InfoTip text="Automatically create a full database backup on the schedule configured below." />
+                                        </strong>
+                                        <small>
+                                            {scheduleDraft.enabled
+                                                ? 'Scheduled automatic backups are turned on.'
+                                                : 'Scheduled automatic backups are currently turned off.'}
+                                        </small>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={scheduleDraft.enabled}
+                                        aria-label="Toggle automatic backup"
+                                        className={`dev-switch${scheduleDraft.enabled ? ' is-on' : ''}`}
+                                        disabled={savingSchedule}
+                                        onClick={() => setScheduleDraft((cur) => ({ ...cur, enabled: !cur.enabled }))}
+                                    />
+                                </div>
+
+                                <label className="field">
+                                    <span className="field-label label-with-tip">
+                                        Frequency <span className="text-danger">*</span>
+                                        <InfoTip text="Choose how often the system automatically runs a backup." />
+                                    </span>
+                                    <select
+                                        value={scheduleDraft.frequency}
+                                        disabled={savingSchedule}
+                                        onChange={(e) => setScheduleDraft((cur) => ({ ...cur, frequency: e.target.value }))}
+                                    >
+                                        <option value="daily">Daily</option>
+                                        <option value="every_3_days">Every 3 days</option>
+                                        <option value="weekly">Weekly</option>
+                                        <option value="custom_days">Custom days</option>
+                                    </select>
+                                </label>
+
+                                {scheduleDraft.frequency === 'custom_days' && (
+                                    <label className="field">
+                                        <span className="field-label label-with-tip">
+                                            Every (days) <span className="text-danger">*</span>
+                                            <InfoTip text="Number of days between automatic backups (1 to 30)." />
+                                        </span>
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            max={30}
+                                            value={scheduleDraft.interval_days}
+                                            disabled={savingSchedule}
+                                            onChange={(e) => setScheduleDraft((cur) => ({ ...cur, interval_days: e.target.value }))}
+                                            required
+                                        />
+                                    </label>
+                                )}
+
+                                <label className="field">
+                                    <span className="field-label label-with-tip">
+                                        Backup time (Manila) <span className="text-danger">*</span>
+                                        <InfoTip text="Time of day (Asia/Manila) when the automatic backup runs." />
+                                    </span>
+                                    <input
+                                        type="time"
+                                        value={scheduleDraft.time}
+                                        disabled={savingSchedule}
+                                        onChange={(e) => setScheduleDraft((cur) => ({ ...cur, time: e.target.value }))}
+                                        required
+                                    />
+                                </label>
+                            </>
+                        )}
+
+                        {backupModalError && (
+                            <p className="text-danger" style={{ fontSize: '13px', margin: 0 }}>{backupModalError}</p>
+                        )}
+
+                        <div className="modal-actions modal-actions-center">
+                            <button
+                                type="button"
+                                className="btn btn-ghost"
+                                disabled={runningBackup || savingSchedule}
+                                onClick={() => setBackupModalOpen(false)}
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                className="btn btn-primary"
+                                disabled={runningBackup || savingSchedule}
+                            >
+                                {backupTab === 'manual'
+                                    ? (runningBackup ? 'Running…' : 'Run Backup Now')
+                                    : (savingSchedule ? 'Saving…' : 'Save Schedule')}
+                            </button>
+                        </div>
+                    </form>
+                </Modal>
             )}
 
             {success && (

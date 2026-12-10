@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ConfirmDialog from './ConfirmDialog.jsx';
 
 /**
@@ -15,13 +15,40 @@ import ConfirmDialog from './ConfirmDialog.jsx';
  */
 
 const ConfirmContext = createContext(null);
+const ConfirmBusyContext = createContext(false);
 
 const SILENT_EVENT = { preventDefault() {}, stopPropagation() {} };
+
+function deriveLoadingLabel(confirmLabel) {
+    const label = String(confirmLabel ?? '').trim();
+    const lower = label.toLowerCase();
+    if (lower.startsWith('save')) return 'Saving…';
+    if (lower.startsWith('add')) return 'Adding…';
+    if (lower.startsWith('create')) return 'Creating…';
+    if (lower.startsWith('receive')) return 'Receiving…';
+    if (lower.startsWith('apply')) return 'Applying…';
+    if (lower.startsWith('refund')) return 'Refunding…';
+    if (lower.startsWith('delete') || lower.startsWith('remove')) return 'Deleting…';
+    return 'Processing…';
+}
 
 export function ConfirmProvider({ children }) {
     const [pending, setPending] = useState(null);
     const [busy, setBusy] = useState(false);
     const busyRef = useRef(false);
+
+    useLayoutEffect(() => {
+        if (typeof document === 'undefined') return undefined;
+        const overlays = Array.from(document.querySelectorAll('.modal-overlay'));
+        const confirmLayer = document.querySelector('.confirm-provider-layer');
+        const hasUnderlying = Boolean(
+            pending && overlays.some((el) => !confirmLayer?.contains(el)),
+        );
+        document.body.classList.toggle('confirm-over-modal', hasUnderlying);
+        return () => {
+            document.body.classList.remove('confirm-over-modal');
+        };
+    }, [pending]);
 
     const askConfirm = useCallback((config, handler) => {
         setPending({ config: config ?? {}, handler });
@@ -64,22 +91,30 @@ export function ConfirmProvider({ children }) {
 
     return (
         <ConfirmContext.Provider value={value}>
-            {children}
-            {pending && (
-                <ConfirmDialog
-                    tone={cfg.tone ?? 'info'}
-                    title={cfg.title ?? 'Are you sure?'}
-                    description={cfg.description}
-                    confirmLabel={cfg.confirmLabel ?? 'Confirm'}
-                    cancelLabel={cfg.cancelLabel ?? 'Cancel'}
-                    loadingLabel={cfg.loadingLabel}
-                    loading={busy}
-                    onConfirm={run}
-                    onCancel={close}
-                />
-            )}
+            <ConfirmBusyContext.Provider value={busy}>
+                {children}
+                {pending && (
+                    <div className="confirm-provider-layer">
+                        <ConfirmDialog
+                            tone={cfg.tone ?? 'info'}
+                            title={cfg.title ?? 'Are you sure?'}
+                            description={cfg.description}
+                            confirmLabel={cfg.confirmLabel ?? 'Confirm'}
+                            cancelLabel={cfg.cancelLabel ?? 'Cancel'}
+                            loadingLabel={cfg.loadingLabel ?? deriveLoadingLabel(cfg.confirmLabel)}
+                            loading={busy}
+                            onConfirm={run}
+                            onCancel={close}
+                        />
+                    </div>
+                )}
+            </ConfirmBusyContext.Provider>
         </ConfirmContext.Provider>
     );
+}
+
+export function useConfirmBusy() {
+    return useContext(ConfirmBusyContext);
 }
 
 export function useConfirm() {
