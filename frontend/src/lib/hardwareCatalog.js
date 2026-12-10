@@ -35,9 +35,14 @@ export const HARDWARE_EQUIPMENT_CATALOG = [
     { baseName: 'Crowbar Wrecking Bar', size: '24', unit: 'inch', category: 'Hand Tools', reorder: 5, keywords: ['bareta', 'crowbar'] },
 
     // Fasteners & Door Hardware
-    { baseName: 'Common Wire Nails', size: '2', unit: 'inch', category: 'Fasteners', reorder: 25, keywords: ['pako', 'nails'] },
-    { baseName: 'Concrete Nails', size: '2', unit: 'inch', category: 'Fasteners', reorder: 20, keywords: ['pako sa semento', 'nails'] },
-    { baseName: 'Finishing Nails', size: '1 1/2', unit: 'inch', category: 'Fasteners', reorder: 20, keywords: ['pako', 'nails'] },
+    { baseName: 'Common Wire Nails', size: '2', unit: 'inch', category: 'Fasteners', reorder: 25, keywords: ['pako', 'nails', 'nail'] },
+    { baseName: 'Concrete Nails', size: '2', unit: 'inch', category: 'Fasteners', reorder: 20, keywords: ['pako sa semento', 'nails', 'nail'] },
+    { baseName: 'Finishing Nails', size: '1 1/2', unit: 'inch', category: 'Fasteners', reorder: 20, keywords: ['pako', 'nails', 'nail'] },
+    { baseName: 'Umbrella Roofing Nails', size: '2 1/2', unit: 'inch', category: 'Fasteners', reorder: 20, keywords: ['pako sa yero', 'roofing nail', 'nails', 'nail'] },
+    { baseName: 'Masonry Nails', size: '2', unit: 'inch', category: 'Fasteners', reorder: 20, keywords: ['pako sa pader', 'nails', 'nail'] },
+    { baseName: 'Box Nails', size: '2', unit: 'inch', category: 'Fasteners', reorder: 20, keywords: ['pako', 'nails', 'nail'] },
+    { baseName: 'Brad Nails', size: '1', unit: 'inch', category: 'Fasteners', reorder: 20, keywords: ['pako', 'air nail', 'nails', 'nail'] },
+    { baseName: 'Casing Nails', size: '2', unit: 'inch', category: 'Fasteners', reorder: 20, keywords: ['pako', 'wood trim', 'nails', 'nail'] },
     { baseName: 'Wood Screws', size: '1 1/2', unit: 'inch', category: 'Fasteners', reorder: 25, keywords: ['turnilyo', 'tornilyo', 'screws'] },
     { baseName: 'Black Drywall Screws', size: '1', unit: 'inch', category: 'Fasteners', reorder: 30, keywords: ['turnilyo', 'gypsum screw'] },
     { baseName: 'Tekscrew Roofing Screws', size: '2', unit: 'inch', category: 'Fasteners', reorder: 30, keywords: ['turnilyo sa yero', 'tekscrew'] },
@@ -166,7 +171,14 @@ function normalizeText(value) {
 
 function stripSizeToken(value) {
     return normalizeText(value)
-        .replace(/\s+\d+(?:\s+\d+\/\d+|\/\d+)?\s*(?:oz|in|inch|mm|cm|m|ft|kg|g|l|ml|gal|v|w|awg|pc|pcs|rl|sht|bx|sck|set)?$/i, '')
+        .replace(/\s+\d+(?:\s+\d+\/\d+|\/\d+)?\s*(?:oz|in|inch|mm|cm|m|ft|kg|g|l|ml|gal|v|w|awg|pc|pcs|rl|sht|bx|sck|set|btl|can|bag|pk)?$/i, '')
+        .trim();
+}
+
+function stripDisplaySizeToken(value) {
+    return String(value ?? '')
+        .trim()
+        .replace(/\s+\d+(?:\s+\d+\/\d+|\/\d+)?\s*(?:oz|in|inch|mm|cm|m|ft|kg|g|l|ml|gal|v|w|awg|pc|pcs|rl|sht|bx|sck|set|btl|can|bag|pk)\b$/i, '')
         .trim();
 }
 
@@ -336,38 +348,37 @@ export function buildProductAutocomplete(query, existingProducts = [], unitOptio
     const unitMap = new Map(unitOptions.map((u) => [u.value, u.suffix]));
 
     const existingHits = [];
+    const seenBaseNames = new Set();
     for (const product of nonDefect) {
         const pName = String(product.name ?? '');
+        const cleanLabel = stripDisplaySizeToken(pName) || pName;
+        const baseNorm = normalizeText(cleanLabel);
+        if (!baseNorm || seenBaseNames.has(baseNorm)) continue;
+
         const pNorm = normalizeText(pName);
         const skuNorm = normalizeText(product.sku);
         const catNorm = normalizeText(product.category);
 
         let score = 0;
-        if (pNorm === q) score = 120;
-        else if (pNorm.startsWith(q)) score = 100;
-        else if (pNorm.includes(q)) score = 80;
+        if (baseNorm === q || pNorm === q) score = 120;
+        else if (baseNorm.startsWith(q)) score = 100;
+        else if (baseNorm.includes(q)) score = 80;
         else if (skuNorm.includes(q)) score = 70;
         else if (catNorm.includes(q)) score = 45;
 
         if (score > 0) {
-            existingHits.push({ source: 'existing', score, product, label: pName });
+            seenBaseNames.add(baseNorm);
+            existingHits.push({ source: 'existing', score, product, label: cleanLabel });
         }
     }
 
     existingHits.sort((a, b) => b.score - a.score);
 
-    const existingNamesSet = new Set(nonDefect.map((p) => stripSizeToken(p.name)));
     const catalogHits = [];
 
     for (const item of HARDWARE_EQUIPMENT_CATALOG) {
         const baseNorm = normalizeText(item.baseName);
-        if (existingNamesSet.has(baseNorm)) continue;
-
-        const suffix = unitMap.get(item.unit) ?? item.unit;
-        const displaySpec = item.size ? `${item.size}${suffix === 'AWG' ? ' AWG' : suffix}` : '';
-        const fullLabel = displaySpec && item.unit !== 'piece' && item.unit !== 'set'
-            ? `${item.baseName} ${displaySpec}`
-            : item.baseName;
+        if (seenBaseNames.has(baseNorm)) continue;
 
         const kwMatch = (item.keywords || []).some((kw) => normalizeText(kw).includes(q) || q.includes(normalizeText(kw)));
         let score = 0;
@@ -378,7 +389,8 @@ export function buildProductAutocomplete(query, existingProducts = [], unitOptio
         else if (normalizeText(item.category).includes(q)) score = 40;
 
         if (score > 0) {
-            catalogHits.push({ source: 'catalog', score, item, label: fullLabel, displaySpec });
+            seenBaseNames.add(baseNorm);
+            catalogHits.push({ source: 'catalog', score, item, label: item.baseName, displaySpec: '' });
         }
     }
 

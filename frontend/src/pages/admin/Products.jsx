@@ -151,7 +151,10 @@ function activityChanges(item) {
 const ACTIVITY_ICONS = {
     product_created: (
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 5v14M5 12h14" />
+            <path d="M21 11V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h7" />
+            <path d="M3 9h18" />
+            <path d="M18 14v7" />
+            <path d="m15 18 3 3 3-3" />
         </svg>
     ),
     product_updated: (
