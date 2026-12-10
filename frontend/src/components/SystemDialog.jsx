@@ -677,7 +677,7 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                 noClose
                 ariaLabel="Settings"
                 className="modal-system-settings"
-                loading={busy}
+                loading={busy || sendingPwCode || verifyingPwCode || savingPassword}
                 onClose={() => {
                     if (!busy && !clearEmptyNotice) onClose?.();
                 }}
@@ -789,98 +789,316 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                 <div className="settings-content">
                     {activeTab === 'account' && (
                         <div className="settings-pane" role="tabpanel" aria-label="Account">
-                            <header className="settings-pane-head">
-                                <h4>Account</h4>
-                                <p className="muted">Update the details of the account you are currently using.</p>
-                            </header>
+                            {!passwordModalOpen ? (
+                                <>
+                                    <header className="settings-pane-head">
+                                        <h4>Account</h4>
+                                        <p className="muted">Update the details of the account you are currently using.</p>
+                                    </header>
 
-                            <form className="form" onSubmit={handleAccountSubmit}>
-                                <div className="field-row">
-                                    <label className="field">
-                                        <span className="field-label">Full name *</span>
-                                        <div className="input-prefix-wrap has-icon">
-                                            <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                    <circle cx="12" cy="8" r="4" />
-                                                    <path d="M4 21a8 8 0 0 1 16 0" />
-                                                </svg>
-                                            </span>
-                                            <input
-                                                type="text"
-                                                required
-                                                maxLength={100}
-                                                placeholder="e.g. Juan Dela Cruz"
-                                                value={form.name}
-                                                onChange={setField('name')}
-                                                disabled={saving}
-                                            />
+                                    <form className="form" onSubmit={handleAccountSubmit}>
+                                        <div className="field-row">
+                                            <label className="field">
+                                                <span className="field-label">Full name *</span>
+                                                <div className="input-prefix-wrap has-icon">
+                                                    <span className="input-prefix input-prefix-icon" aria-hidden="true">
+                                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                            <circle cx="12" cy="8" r="4" />
+                                                            <path d="M4 21a8 8 0 0 1 16 0" />
+                                                        </svg>
+                                                    </span>
+                                                    <input
+                                                        type="text"
+                                                        required
+                                                        maxLength={100}
+                                                        placeholder="e.g. Juan Dela Cruz"
+                                                        value={form.name}
+                                                        onChange={setField('name')}
+                                                        disabled={saving}
+                                                    />
+                                                </div>
+                                            </label>
+                                            <label className="field">
+                                                <span className="field-label">Username *</span>
+                                                <div className="input-prefix-wrap has-icon">
+                                                    <span className="input-prefix input-prefix-icon" aria-hidden="true">
+                                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                            <circle cx="12" cy="8" r="4" />
+                                                            <path d="M4 21a8 8 0 0 1 16 0" />
+                                                        </svg>
+                                                    </span>
+                                                    <input
+                                                        type="text"
+                                                        required
+                                                        minLength={3}
+                                                        maxLength={255}
+                                                        pattern="[A-Za-z0-9]+"
+                                                        title="Letters and numbers only"
+                                                        value={form.username}
+                                                        onChange={setField('username')}
+                                                        disabled={saving}
+                                                    />
+                                                </div>
+                                            </label>
                                         </div>
-                                    </label>
-                                    <label className="field">
-                                        <span className="field-label">Username *</span>
-                                        <div className="input-prefix-wrap has-icon">
-                                            <span className="input-prefix input-prefix-icon" aria-hidden="true">
-                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                    <circle cx="12" cy="8" r="4" />
-                                                    <path d="M4 21a8 8 0 0 1 16 0" />
-                                                </svg>
-                                            </span>
-                                            <input
-                                                type="text"
-                                                required
-                                                minLength={3}
-                                                maxLength={255}
-                                                pattern="[A-Za-z0-9]+"
-                                                title="Letters and numbers only"
-                                                value={form.username}
-                                                onChange={setField('username')}
-                                                disabled={saving}
-                                            />
-                                        </div>
-                                    </label>
-                                </div>
 
-                                <div className="field-row">
-                                    <div className="field">
-                                        <span className="field-label">Email</span>
-                                        <div className="readonly-field">
-                                            {maskEmail(user?.email)}
+                                        <div className="field-row">
+                                            <div className="field">
+                                                <span className="field-label">Email</span>
+                                                <div className="readonly-field">
+                                                    {maskEmail(user?.email)}
+                                                </div>
+                                            </div>
+                                            <div className="field">
+                                                <span className="field-label">Role</span>
+                                                <div className="readonly-field">
+                                                    {user?.role === 'admin' ? 'Store Admin' : (user?.role ?? '—')}
+                                                </div>
+                                            </div>
                                         </div>
-                                    </div>
-                                    <div className="field">
-                                        <span className="field-label">Role</span>
-                                        <div className="readonly-field">
-                                            {user?.role === 'admin' ? 'Store Admin' : (user?.role ?? '—')}
-                                        </div>
-                                    </div>
-                                </div>
 
-                                <div className="account-section">
-                                    <div className="account-section-title" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                            <span>Password</span>
-                                            <small className="muted">Verify your email with a code to set a new password.</small>
+                                        <div className="account-section">
+                                            <div className="account-section-title" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                                    <span>Password</span>
+                                                    <small className="muted">Verify your email with a code to set a new password.</small>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    className="btn btn-ghost"
+                                                    disabled={saving}
+                                                    onClick={openPasswordModal}
+                                                >
+                                                    Change password
+                                                </button>
+                                            </div>
                                         </div>
-                                        <button
-                                            type="button"
-                                            className="btn btn-ghost"
-                                            disabled={saving}
-                                            onClick={openPasswordModal}
-                                        >
-                                            Change password
-                                        </button>
-                                    </div>
-                                </div>
 
-                                <div className="modal-actions modal-actions-end">
-                                    <button type="button" className="btn btn-ghost" onClick={onClose} disabled={saving}>
-                                        Cancel
-                                    </button>
-                                    <button type="submit" className="btn btn-primary" disabled={saving}>
-                                        {saving ? 'Saving…' : 'Save changes'}
-                                    </button>
-                                </div>
-                            </form>
+                                        <div className="modal-actions modal-actions-end">
+                                            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={saving}>
+                                                Cancel
+                                            </button>
+                                            <button type="submit" className="btn btn-primary" disabled={saving}>
+                                                {saving ? 'Saving…' : 'Save changes'}
+                                            </button>
+                                        </div>
+                                    </form>
+                                </>
+                            ) : (
+                                <>
+                                    <header className="settings-pane-head">
+                                        <h4>Change password</h4>
+                                        <p className="muted">
+                                            {passwordStep === 'email'
+                                                ? 'Step 1 of 3 — Verify your account email to continue.'
+                                                : passwordStep === 'code'
+                                                    ? 'Step 2 of 3 — Enter the 6-digit verification code sent to your email.'
+                                                    : 'Step 3 of 3 — Create a new password for your account.'}
+                                        </p>
+                                    </header>
+
+                                    {passwordStep === 'email' && (
+                                        <form className="form" onSubmit={handleSendPasswordCode}>
+                                            <div className="field">
+                                                <span className="field-label">Registered email</span>
+                                                <div className="readonly-field">{maskEmail(user?.email)}</div>
+                                            </div>
+                                            <label className="field">
+                                                <span className="field-label">Enter your complete email *</span>
+                                                <input
+                                                    type="email"
+                                                    required
+                                                    autoFocus
+                                                    placeholder="Enter your complete email address"
+                                                    value={verifyEmailInput}
+                                                    onChange={(e) => {
+                                                        setVerifyEmailInput(e.target.value);
+                                                        setAccountError(null);
+                                                    }}
+                                                    disabled={sendingPwCode}
+                                                />
+                                            </label>
+                                            <div className="modal-actions modal-actions-end">
+                                                <button type="button" className="btn btn-ghost" onClick={closePasswordModal} disabled={sendingPwCode}>
+                                                    Back
+                                                </button>
+                                                <button type="submit" className="btn btn-primary" disabled={sendingPwCode || !verifyEmailInput.trim()}>
+                                                    {sendingPwCode ? 'Sending…' : 'Send code'}
+                                                </button>
+                                            </div>
+                                        </form>
+                                    )}
+
+                                    {passwordStep === 'code' && (
+                                        <form className="form" onSubmit={handleVerifyPasswordCode}>
+                                            <label className="field">
+                                                <span className="field-label">Verification code *</span>
+                                                <input
+                                                    type="text"
+                                                    required
+                                                    autoFocus
+                                                    inputMode="numeric"
+                                                    maxLength={6}
+                                                    placeholder="Enter 6-digit code"
+                                                    value={passwordCode}
+                                                    onChange={(e) => {
+                                                        setPasswordCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                                                        setAccountError(null);
+                                                    }}
+                                                    disabled={verifyingPwCode || sendingPwCode}
+                                                />
+                                                {pwDemoCode && (
+                                                    <small className="muted">
+                                                        Demo mode (no email configured) — code: <strong>{pwDemoCode}</strong>
+                                                    </small>
+                                                )}
+                                            </label>
+                                            <div className="modal-actions modal-actions-end">
+                                                <button
+                                                    type="button"
+                                                    className="btn btn-ghost"
+                                                    onClick={() => {
+                                                        setPasswordStep('email');
+                                                        setPasswordCode('');
+                                                        setPwDemoCode(null);
+                                                        setAccountError(null);
+                                                    }}
+                                                    disabled={verifyingPwCode || sendingPwCode}
+                                                >
+                                                    Back
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="btn btn-ghost"
+                                                    onClick={handleSendPasswordCode}
+                                                    disabled={sendingPwCode || verifyingPwCode}
+                                                >
+                                                    {sendingPwCode ? 'Sending…' : 'Resend'}
+                                                </button>
+                                                <button type="submit" className="btn btn-primary" disabled={verifyingPwCode || passwordCode.length !== 6}>
+                                                    {verifyingPwCode ? 'Verifying…' : 'Verify code'}
+                                                </button>
+                                            </div>
+                                        </form>
+                                    )}
+
+                                    {passwordStep === 'fields' && (
+                                        <form className="form" onSubmit={handlePasswordModalSubmit}>
+                                            <label className="field">
+                                                <span className="field-label">
+                                                    New password *
+                                                    <InfoTip text="At least 16 characters with uppercase, lowercase, a special symbol, and a number." />
+                                                </span>
+                                                <div className="input-with-action">
+                                                    <input
+                                                        type={showPassword ? 'text' : 'password'}
+                                                        required
+                                                        autoFocus
+                                                        minLength={16}
+                                                        maxLength={30}
+                                                        autoComplete="new-password"
+                                                        placeholder="******"
+                                                        value={pwForm.password}
+                                                        onChange={(e) => {
+                                                            setPwForm((cur) => ({ ...cur, password: e.target.value }));
+                                                            setAccountError(null);
+                                                        }}
+                                                        disabled={savingPassword}
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        className="input-action"
+                                                        onClick={() => setShowPassword((visible) => !visible)}
+                                                        disabled={savingPassword}
+                                                    >
+                                                        {showPassword ? 'Hide' : 'Show'}
+                                                    </button>
+                                                </div>
+                                                <div className="pw-strength" aria-live="polite">
+                                                    <ul className="pw-rules">
+                                                        {passwordRules.map((rule) => (
+                                                            <li key={rule.key} className={`pw-rule${rule.met ? ' is-met' : ''}`}>
+                                                                <span className="pw-check-dot" aria-hidden="true">
+                                                                    {rule.met && (
+                                                                        <svg viewBox="0 0 12 12" fill="none">
+                                                                            <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
+                                                                        </svg>
+                                                                    )}
+                                                                </span>
+                                                                <span>{rule.label}</span>
+                                                            </li>
+                                                        ))}
+                                                    </ul>
+                                                </div>
+                                            </label>
+
+                                            <label className="field">
+                                                <span className="field-label">
+                                                    Confirm new password *
+                                                    <InfoTip text="Re-enter the new password to confirm it." />
+                                                </span>
+                                                <div className="input-with-action">
+                                                    <input
+                                                        type={showConfirm ? 'text' : 'password'}
+                                                        required
+                                                        minLength={16}
+                                                        maxLength={30}
+                                                        autoComplete="new-password"
+                                                        placeholder="******"
+                                                        value={pwForm.password_confirmation}
+                                                        onChange={(e) => {
+                                                            setPwForm((cur) => ({ ...cur, password_confirmation: e.target.value }));
+                                                            setAccountError(null);
+                                                        }}
+                                                        disabled={savingPassword}
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        className="input-action"
+                                                        onClick={() => setShowConfirm((visible) => !visible)}
+                                                        disabled={savingPassword}
+                                                    >
+                                                        {showConfirm ? 'Hide' : 'Show'}
+                                                    </button>
+                                                </div>
+                                                <div
+                                                    className={`pw-match${
+                                                        passwordsMatch ? ' is-met' : hasConfirm ? ' is-mismatch' : ''
+                                                    }`}
+                                                    aria-live="polite"
+                                                >
+                                                    <span className="pw-check-dot" aria-hidden="true">
+                                                        {passwordsMatch && (
+                                                            <svg viewBox="0 0 12 12" fill="none">
+                                                                <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
+                                                            </svg>
+                                                        )}
+                                                        {hasConfirm && !passwordsMatch && (
+                                                            <svg viewBox="0 0 12 12" fill="none">
+                                                                <path d="M3.5 3.5 8.5 8.5M8.5 3.5 3.5 8.5" />
+                                                            </svg>
+                                                        )}
+                                                    </span>
+                                                    <span>
+                                                        {hasConfirm && !passwordsMatch
+                                                            ? 'Passwords do not match'
+                                                            : 'Passwords match'}
+                                                    </span>
+                                                </div>
+                                            </label>
+
+                                            <div className="modal-actions modal-actions-end">
+                                                <button type="button" className="btn btn-ghost" onClick={closePasswordModal} disabled={savingPassword}>
+                                                    Back
+                                                </button>
+                                                <button type="submit" className="btn btn-primary" disabled={savingPassword}>
+                                                    {savingPassword ? 'Updating…' : 'Update password'}
+                                                </button>
+                                            </div>
+                                        </form>
+                                    )}
+                                </>
+                            )}
                         </div>
                     )}
 
@@ -1427,221 +1645,6 @@ export default function SystemDialog({ onClose, onSaved, onCleared, onDevModeCha
                 </div>
             </div>
         </Modal>
-            {passwordModalOpen && (
-                <Modal
-                    title="Change password"
-                    subtitle={
-                        passwordStep === 'email'
-                            ? 'Verify your account email to continue.'
-                            : passwordStep === 'code'
-                                ? 'Enter the 6-digit verification code sent to your email.'
-                                : 'Create a new password for your account.'
-                    }
-                    loading={sendingPwCode || verifyingPwCode || savingPassword}
-                    onClose={closePasswordModal}
-                >
-                    {passwordStep === 'email' && (
-                        <form className="form" onSubmit={handleSendPasswordCode}>
-                            <div className="field">
-                                <span className="field-label">Registered email</span>
-                                <div className="readonly-field">{maskEmail(user?.email)}</div>
-                            </div>
-                            <label className="field">
-                                <span className="field-label">Enter your complete email *</span>
-                                <input
-                                    type="email"
-                                    required
-                                    autoFocus
-                                    placeholder="Enter your complete email address"
-                                    value={verifyEmailInput}
-                                    onChange={(e) => {
-                                        setVerifyEmailInput(e.target.value);
-                                        setAccountError(null);
-                                    }}
-                                    disabled={sendingPwCode}
-                                />
-                            </label>
-                            <div className="modal-actions modal-actions-end">
-                                <button type="button" className="btn btn-ghost" onClick={closePasswordModal} disabled={sendingPwCode}>
-                                    Cancel
-                                </button>
-                                <button type="submit" className="btn btn-primary" disabled={sendingPwCode || !verifyEmailInput.trim()}>
-                                    {sendingPwCode ? 'Sending…' : 'Send code'}
-                                </button>
-                            </div>
-                        </form>
-                    )}
-
-                    {passwordStep === 'code' && (
-                        <form className="form" onSubmit={handleVerifyPasswordCode}>
-                            <label className="field">
-                                <span className="field-label">Verification code *</span>
-                                <input
-                                    type="text"
-                                    required
-                                    autoFocus
-                                    inputMode="numeric"
-                                    maxLength={6}
-                                    placeholder="Enter 6-digit code"
-                                    value={passwordCode}
-                                    onChange={(e) => {
-                                        setPasswordCode(e.target.value.replace(/\D/g, '').slice(0, 6));
-                                        setAccountError(null);
-                                    }}
-                                    disabled={verifyingPwCode || sendingPwCode}
-                                />
-                                {pwDemoCode && (
-                                    <small className="muted">
-                                        Demo mode (no email configured) — code: <strong>{pwDemoCode}</strong>
-                                    </small>
-                                )}
-                            </label>
-                            <div className="modal-actions modal-actions-end">
-                                <button
-                                    type="button"
-                                    className="btn btn-ghost"
-                                    onClick={() => {
-                                        setPasswordStep('email');
-                                        setPasswordCode('');
-                                        setPwDemoCode(null);
-                                        setAccountError(null);
-                                    }}
-                                    disabled={verifyingPwCode || sendingPwCode}
-                                >
-                                    Back
-                                </button>
-                                <button
-                                    type="button"
-                                    className="btn btn-ghost"
-                                    onClick={handleSendPasswordCode}
-                                    disabled={sendingPwCode || verifyingPwCode}
-                                >
-                                    {sendingPwCode ? 'Sending…' : 'Resend'}
-                                </button>
-                                <button type="submit" className="btn btn-primary" disabled={verifyingPwCode || passwordCode.length !== 6}>
-                                    {verifyingPwCode ? 'Verifying…' : 'Verify code'}
-                                </button>
-                            </div>
-                        </form>
-                    )}
-
-                    {passwordStep === 'fields' && (
-                        <form className="form" onSubmit={handlePasswordModalSubmit}>
-                            <label className="field">
-                                <span className="field-label">
-                                    New password *
-                                    <InfoTip text="At least 16 characters with uppercase, lowercase, a special symbol, and a number." />
-                                </span>
-                                <div className="input-with-action">
-                                    <input
-                                        type={showPassword ? 'text' : 'password'}
-                                        required
-                                        autoFocus
-                                        minLength={16}
-                                        maxLength={30}
-                                        autoComplete="new-password"
-                                        placeholder="******"
-                                        value={pwForm.password}
-                                        onChange={(e) => {
-                                            setPwForm((cur) => ({ ...cur, password: e.target.value }));
-                                            setAccountError(null);
-                                        }}
-                                        disabled={savingPassword}
-                                    />
-                                    <button
-                                        type="button"
-                                        className="input-action"
-                                        onClick={() => setShowPassword((visible) => !visible)}
-                                        disabled={savingPassword}
-                                    >
-                                        {showPassword ? 'Hide' : 'Show'}
-                                    </button>
-                                </div>
-                                <div className="pw-strength" aria-live="polite">
-                                    <ul className="pw-rules">
-                                        {passwordRules.map((rule) => (
-                                            <li key={rule.key} className={`pw-rule${rule.met ? ' is-met' : ''}`}>
-                                                <span className="pw-check-dot" aria-hidden="true">
-                                                    {rule.met && (
-                                                        <svg viewBox="0 0 12 12" fill="none">
-                                                            <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
-                                                        </svg>
-                                                    )}
-                                                </span>
-                                                <span>{rule.label}</span>
-                                            </li>
-                                        ))}
-                                    </ul>
-                                </div>
-                            </label>
-
-                            <label className="field">
-                                <span className="field-label">
-                                    Confirm new password *
-                                    <InfoTip text="Re-enter the new password to confirm it." />
-                                </span>
-                                <div className="input-with-action">
-                                    <input
-                                        type={showConfirm ? 'text' : 'password'}
-                                        required
-                                        minLength={16}
-                                        maxLength={30}
-                                        autoComplete="new-password"
-                                        placeholder="******"
-                                        value={pwForm.password_confirmation}
-                                        onChange={(e) => {
-                                            setPwForm((cur) => ({ ...cur, password_confirmation: e.target.value }));
-                                            setAccountError(null);
-                                        }}
-                                        disabled={savingPassword}
-                                    />
-                                    <button
-                                        type="button"
-                                        className="input-action"
-                                        onClick={() => setShowConfirm((visible) => !visible)}
-                                        disabled={savingPassword}
-                                    >
-                                        {showConfirm ? 'Hide' : 'Show'}
-                                    </button>
-                                </div>
-                                <div
-                                    className={`pw-match${
-                                        passwordsMatch ? ' is-met' : hasConfirm ? ' is-mismatch' : ''
-                                    }`}
-                                    aria-live="polite"
-                                >
-                                    <span className="pw-check-dot" aria-hidden="true">
-                                        {passwordsMatch && (
-                                            <svg viewBox="0 0 12 12" fill="none">
-                                                <path d="M2.5 6.2 4.9 8.6 9.5 3.6" />
-                                            </svg>
-                                        )}
-                                        {hasConfirm && !passwordsMatch && (
-                                            <svg viewBox="0 0 12 12" fill="none">
-                                                <path d="M3.5 3.5 8.5 8.5M8.5 3.5 3.5 8.5" />
-                                            </svg>
-                                        )}
-                                    </span>
-                                    <span>
-                                        {hasConfirm && !passwordsMatch
-                                            ? 'Passwords do not match'
-                                            : 'Passwords match'}
-                                    </span>
-                                </div>
-                            </label>
-
-                            <div className="modal-actions modal-actions-end">
-                                <button type="button" className="btn btn-ghost" onClick={closePasswordModal} disabled={savingPassword}>
-                                    Cancel
-                                </button>
-                                <button type="submit" className="btn btn-primary" disabled={savingPassword}>
-                                    {savingPassword ? 'Updating…' : 'Update password'}
-                                </button>
-                            </div>
-                        </form>
-                    )}
-                </Modal>
-            )}
             {restoreConfirm && (
                 <ConfirmDialog
                     tone="warning"
